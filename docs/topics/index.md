@@ -27,6 +27,12 @@ Immutable {class}`~libvt.snapshot.Snapshot` captures, {attr}`~libvt.terminal.Ter
 Three decoupled testing systems built on snapshots: {mod}`libvt.testing`, {mod}`libvt.pytest_plugin` (`libvt[pytest]`), and {mod}`libvt.contrib.syrupy` (`libvt[syrupy]`).
 :::
 
+:::{grid-item-card} Test an Interactive Game
+:link: interactive-game
+:link-type: doc
+Drive a text adventure on a PTY, verify its window size and replay a winning screen.
+:::
+
 :::{grid-item-card} Synchronized Output & `asyncio`
 :link: sync-and-asyncio
 :link-type: doc
@@ -55,6 +61,7 @@ Differences in terminal construction, coordinates, alternate screens, and query 
 architecture
 snapshots
 testing
+interactive-game
 sync-and-asyncio
 protocols-and-input
 migrating-from-pyte

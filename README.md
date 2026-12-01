@@ -67,6 +67,9 @@ breaking API changes; pin `libvt>=0.0.1a6,<0.1` while the package is pre-1.0.
 
 ## Quickstart
 
+For a complete PTY walkthrough,
+[play, test, and replay The Last Beacon](docs/topics/interactive-game.md).
+
 ### Feed bytes and inspect immutable snapshots
 
 Each call to [`feed()`][feed] updates the screen. Read live text and cursor
