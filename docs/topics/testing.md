@@ -479,6 +479,32 @@ with no dependency on `syrupy` or any other snapshot tool:
 >>> test_parser_actions(vt_parser)  # doctest: +HIDE
 ```
 
+(topics-testing-fzf)=
+
+### Select or cancel in fzf
+
+[fzf](https://github.com/junegunn/fzf) reads candidates from standard input,
+draws its picker on the controlling terminal, and writes the accepted record
+to standard output. Use {func}`~libvt.aio.open_pty` for the screen and redirect
+the records to files. These two channels let the test check what the user
+highlighted *and* what the calling program receives.
+
+The test uses [pytest-asyncio](https://pytest-asyncio.readthedocs.io/).
+Install fzf on a POSIX host, then run both outcomes from the repository root.
+
+```console
+$ uv run pytest tests/test_fzf_cookbook.py
+```
+
+```{literalinclude} ../../tests/test_fzf_cookbook.py
+:language: python
+:start-at: import asyncio
+:end-before: pytestmark =
+```
+
+Down highlights the second Cedar record. Enter returns that line with a
+newline. Escape exits with status 130 and leaves the selection file empty.
+
 ---
 
 ## Syrupy `.ambr` adapter (`libvt.contrib.syrupy`)

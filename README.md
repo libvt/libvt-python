@@ -186,6 +186,9 @@ and POSIX `vt_pty` fixtures with no snapshot-tool dependencies:
 >>> test_prompt(libvt.Terminal)
 ```
 
+The [fzf cookbook test](tests/test_fzf_cookbook.py) checks both
+the highlighted row and the record the picker returns on Enter or Escape.
+
 ### Persist `.ambr` snapshots (`libvt[syrupy]`)
 
 [`libvt.contrib.syrupy`][contrib_syrupy] (`libvt[syrupy]`) adapts
