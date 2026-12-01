@@ -11,6 +11,32 @@ or use it to test terminal programs.
 Requires Python 3.12 or later (CPython and PyPy). Written in Python, with type
 annotations and no runtime dependencies.
 
+## Drive a terminal program
+
+On POSIX, use [`open_pty()`][open_pty] to launch a program, send input, and
+wait for a response on its screen. The child prints `Taken: key` after it
+reads the command.
+
+```python
+>>> import asyncio
+>>> import os
+>>> import sys
+>>> from libvt.aio import open_pty
+
+>>> async def take_key() -> None:
+...     child = "print('Quay'); print('Taken: ' + input())"
+...     async with open_pty([sys.executable, "-u", "-c", child]) as session:
+...         await session.wait_for("Quay", timeout=5)
+...         session.paste("key")
+...         session.send_key("enter")
+...         await session.wait_for(
+...             lambda screen: "Taken: key" in screen.lines, timeout=5
+...         )
+
+>>> if os.name == "posix":
+...     asyncio.run(take_key())
+```
+
 ## Installation
 
 Install with `uv`:
@@ -213,6 +239,7 @@ guides and API reference are at [libvt.git-pull.com](https://libvt.git-pull.com/
 
 MIT License. See [LICENSE](LICENSE).
 
+[open_pty]: https://libvt.git-pull.com/api/aio/pty/#libvt.aio.open_pty
 [feed]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Terminal.feed
 [committed]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Terminal.committed
 [viewport]: https://libvt.git-pull.com/api/snapshot/#libvt.snapshot.Snapshot.viewport
