@@ -53,10 +53,13 @@ Cancel copy mode, resize the attached PTY, and wait for tmux to report the new
 client and window dimensions. Query `#{pane_top}` and `#{pane_left}` again.
 For this single-client, unpanned window with status at the top, add the
 one-row status line and the pane origin to the target's local row and column.
+Here `PIN` holds the target's `(row, column)` inside the picker.
 
-```python
-outer_row = 1 + pane_top + local_row
-outer_col = pane_left + local_col
+```{literalinclude} ../../examples/tmux_screens.py
+:language: python
+:start-at: outer_row = 1 + top + PIN[0]
+:end-at: outer_col = left + PIN[1]
+:dedent: 20
 ```
 
 Use zero-based rows and columns for {class}`~libvt.input.MouseEvent`. The
