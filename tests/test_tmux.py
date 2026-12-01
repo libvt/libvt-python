@@ -7,6 +7,7 @@ import pathlib
 import selectors
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -24,6 +25,7 @@ from libvt.contrib.tmux import (
     build_tmux_capture_command,
     decode_tmux_capture,
     parse_flagged_line,
+    parse_tmux_version,
     tmux_profile,
     unescape_tmux_control_output,
 )
@@ -2078,3 +2080,42 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
 
     with pytest.raises(ProtocolError, match=r"3\.2"):
         TmuxPaneSync("%0", tmux_version="3.1c").watch_process()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="attached tmux requires a POSIX PTY")
+@pytest.mark.parametrize("stale", [False, True])
+def test_attached_tmux_screen_example(tmp_path: pathlib.Path, stale: bool) -> None:
+    """Exercise the guide against a real attached client and a stale origin."""
+    binary = shutil.which(os.environ.get("TMUX_BIN", "tmux"))
+    if binary is None:
+        pytest.skip("tmux binary not installed")
+    version = subprocess.check_output([binary, "-V"], text=True, timeout=5).strip()
+    if parse_tmux_version(version) < (3, 1):
+        pytest.skip("The example requires tmux 3.1 or newer")
+    commands = subprocess.check_output(
+        [binary, "-S", str(tmp_path / "s"), "list-commands", "capture-pane"],
+        text=True,
+        timeout=5,
+    )
+    flags = commands.partition("[")[2].partition("]")[0]
+    if "N" not in flags:
+        pytest.skip("tmux capture-pane -N is unavailable")
+    script = pathlib.Path(__file__).resolve().parents[1] / "examples/tmux_screens.py"
+    args = [sys.executable, str(script), "--tmux", binary]
+    if stale:
+        args.append("--stale-origin")
+    result = subprocess.run(
+        args, capture_output=True, text=True, timeout=30, check=False
+    )
+    if stale:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "Picker reported release row=2 col=11" in result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "app pane: ARCHIVE LIVE" in result.stdout
+        assert "attached copy mode: Ledger entry 00" in result.stdout
+        assert "Picker received press, release and key at (2, 3)" in result.stdout
+
+        assert ("mode capture at scroll offset: Ledger entry 00" in result.stdout) == (
+            "M" in flags
+        )
