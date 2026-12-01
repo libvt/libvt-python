@@ -27,6 +27,10 @@ PIN = (2, 3)
 
 
 def _guest(role: str) -> None:
+    if sys.platform == "win32":
+        msg = "The tmux example requires a POSIX terminal"
+        raise NotImplementedError(msg)
+
     import tty
 
     if role == "archive":
