@@ -154,6 +154,10 @@ def redraw(game: Game, draft: str, size: os.terminal_size) -> None:
 @contextmanager
 def raw_terminal() -> Generator[None]:
     """Restore terminal modes and the primary screen on exit."""
+    if sys.platform == "win32":
+        message = "Full-screen play requires a POSIX terminal"
+        raise NotImplementedError(message)
+
     import termios
     import tty
 
