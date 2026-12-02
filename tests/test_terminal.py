@@ -37,10 +37,11 @@ from libvt.profiles import (
     LINUX_CONSOLE_PROFILE,
     XTERM_PROFILE,
 )
-from libvt.screen import CursorShape, RowView, ScrollRegion
+from libvt.screen import CursorShape, RowView, ScrollRegion, format_rows_text
 from libvt.style import AnsiColor, Hyperlink
 from libvt.terminal import (
     FlightRecorder,
+    Formatter,
     OutputFormat,
     ResyncReason,
     ScreenDelta,
@@ -1667,3 +1668,113 @@ def test_backward_tab_uses_the_host_wrap_latch(profile: Profile, keeps: bool) ->
     assert (terminal.cursor.col, terminal.cursor.pending_wrap) == (8, keeps)
     terminal.feed(b"X")
     assert terminal.lines == (("123456789abz", "X") if keeps else ("12345678Xabz", ""))
+
+
+def test_unwrapped_text_and_formatter_unwrap() -> None:
+    """``unwrapped_text`` and ``Formatter(unwrap=True)`` join soft-wrapped chains."""
+    # 1. ASCII mid-word wrap + styled/hyperlink HTML coalescing across wrap boundary.
+    term = libvt.Terminal(rows=3, cols=8)
+    term.feed(b"hello world")
+    snap = term.committed
+    assert term.text == "hello wo\nrld"
+    assert term.unwrapped_text == "hello world"
+    assert term.screen.unwrapped_text == "hello world"
+    assert snap.unwrapped_text == "hello world"
+    assert snap.format(OutputFormat.PLAIN) == "hello wo\nrld"
+    assert snap.format(OutputFormat.PLAIN, unwrap=True) == "hello world"
+    assert Formatter(OutputFormat.PLAIN, unwrap=True).format_snapshot(snap) == (
+        "hello world"
+    )
+    assert snap.format(OutputFormat.HTML) == (
+        '<pre class="libvt-screen">\nhello wo\nrld\n\n</pre>'
+    )
+    assert snap.format(OutputFormat.HTML, unwrap=True) == (
+        '<pre class="libvt-screen">\nhello world\n\n</pre>'
+    )
+
+    styled = libvt.Terminal(rows=2, cols=8)
+    styled.feed(
+        b"\x1b[1;31m\x1b]8;;https://example.com\x07hello world\x1b]8;;\x07\x1b[0m",
+    )
+    assert styled.committed.format(OutputFormat.HTML, unwrap=True) == (
+        '<pre class="libvt-screen">\n'
+        '<a href="https://example.com">'
+        '<span style="font-weight:bold;color:rgb(205,0,0)">hello world</span>'
+        "</a>\n"
+        "</pre>"
+    )
+
+    # 2. Wide CJK wrap with SPACER_HEAD (no phantom space on viewport or FrozenRow).
+    cjk = libvt.Terminal(rows=2, cols=5, scrollback=10)
+    cjk.feed("abcd中".encode())
+    cjk_snap = cjk.committed
+    assert cjk_snap[0, 4].width_role == WidthRole.SPACER_HEAD
+    assert cjk.unwrapped_text == "abcd中"
+    assert cjk.screen.unwrapped_text == "abcd中"
+    assert cjk_snap.unwrapped_text == "abcd中"
+    assert cjk_snap.format(OutputFormat.PLAIN, unwrap=True) == "abcd中"
+    assert cjk_snap.format(OutputFormat.HTML, unwrap=True) == (
+        '<pre class="libvt-screen">\nabcd中\n</pre>'
+    )
+    cjk.feed(b"\r\nrow2\r\nrow3")
+    assert format_rows_text(cjk.screen._history.freeze(), unwrap=True) == "abcd中"
+
+    # 3. CUP / cursor-jump gap before wrap.
+    cup = libvt.Terminal(rows=2, cols=6)
+    cup.feed(b"ab\x1b[6Gxy")
+    cup_snap = cup.committed
+    assert cup.unwrapped_text == "ab   xy"
+    assert cup.screen.unwrapped_text == "ab   xy"
+    assert cup_snap.unwrapped_text == "ab   xy"
+    assert cup_snap.format(OutputFormat.PLAIN, unwrap=True) == "ab   xy"
+    assert cup_snap.format(OutputFormat.HTML, unwrap=True) == (
+        '<pre class="libvt-screen">\nab   xy\n</pre>'
+    )
+
+    # 4. Trimmed wrapped=True row from tmux capture-pane + written trailing spaces.
+    cap_gap = decode_tmux_capture(
+        ["W ab", "- GH"],
+        rows=2,
+        cols=6,
+        flagged=True,
+        trim_trailing=True,
+    )
+    assert cap_gap.snapshot.text == "ab\nGH"
+    assert cap_gap.snapshot.unwrapped_text == "ab    GH"
+    assert cap_gap.terminal.unwrapped_text == "ab    GH"
+    assert cap_gap.terminal.screen.unwrapped_text == "ab    GH"
+    assert cap_gap.snapshot.format(OutputFormat.PLAIN, unwrap=True) == "ab    GH"
+    assert cap_gap.snapshot.format(OutputFormat.HTML, unwrap=True) == (
+        '<pre class="libvt-screen">\nab    GH\n</pre>'
+    )
+
+    cap_trail = decode_tmux_capture(
+        ["W ab", "- "],
+        rows=2,
+        cols=6,
+        flagged=True,
+        trim_trailing=True,
+    )
+    assert cap_trail.snapshot.unwrapped_text == "ab"
+    assert cap_trail.snapshot.format(OutputFormat.PLAIN, unwrap=True) == "ab"
+    assert cap_trail.snapshot.format(OutputFormat.HTML, unwrap=True) == (
+        '<pre class="libvt-screen">\nab\n</pre>'
+    )
+
+    prompt_t = libvt.Terminal(rows=2, cols=8)
+    prompt_t.feed(b"12345678prompt$ ")
+    assert prompt_t.committed.unwrapped_text == "12345678prompt$ "
+    assert prompt_t.committed.format(OutputFormat.PLAIN, unwrap=True) == (
+        "12345678prompt$ "
+    )
+
+    # 5. Hard linebreak isolation.
+    hard = libvt.Terminal(rows=3, cols=10)
+    hard.feed(b"alpha\r\nbeta")
+    hard_snap = hard.committed
+    assert hard_snap.unwrapped_text == "alpha\nbeta"
+    assert "alphabeta" not in hard_snap.unwrapped_text
+    assert hard_snap.format(OutputFormat.PLAIN, unwrap=True) == "alpha\nbeta"
+    assert hard_snap.format(OutputFormat.HTML, unwrap=True) == (
+        '<pre class="libvt-screen">\nalpha\nbeta\n\n</pre>'
+    )

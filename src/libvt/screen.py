@@ -949,9 +949,75 @@ class RegionView(collections.abc.Sequence[RowView]):
         )
 
 
-def format_rows_text(rows: collections.abc.Sequence[RowLike]) -> str:
-    """Format *rows* as newline-joined text omitting trailing blank lines."""
-    lines = [r.rstrip_text() for r in rows]
+def format_rows_text(
+    rows: collections.abc.Sequence[RowLike],
+    *,
+    unwrap: bool = False,
+) -> str:
+    r"""Format *rows* as newline-joined text omitting trailing blank lines.
+
+    Parameters
+    ----------
+    rows : collections.abc.Sequence[RowLike]
+        Viewport or scrollback rows to format.
+    unwrap : bool
+        When ``True``, join contiguous ``row.wrapped`` continuation rows onto
+        the same logical line without inserting ``"\n"``.
+
+    Returns
+    -------
+    str
+        Rendered text with trailing blank lines omitted.
+
+    Examples
+    --------
+    >>> term = Terminal(rows=2, cols=8)
+    >>> term.feed(b"hello world")
+    >>> term.screen.text, term.screen.unwrapped_text
+    ('hello wo\nrld', 'hello world')
+    """
+    n = len(rows)
+    if not unwrap or n < 2 or not any(rows[i].wrapped for i in range(n - 1)):
+        fast_lines = [r.rstrip_text() for r in rows]
+        while fast_lines and fast_lines[-1] == "":
+            fast_lines.pop()
+        return "\n".join(fast_lines)
+
+    lines: list[str] = []
+    i = 0
+    while i < n:
+        r = rows[i]
+        if not (r.wrapped and i + 1 < n):
+            lines.append(r.rstrip_text())
+            i += 1
+            continue
+        parts: list[str] = []
+        pending_blanks = 0
+        while True:
+            r = rows[i]
+            if r.text_used > 0:
+                if pending_blanks > 0:
+                    parts.append(" " * pending_blanks)
+                    pending_blanks = 0
+                parts.append(r.rstrip_text())
+            if r.wrapped and i + 1 < n:
+                eff_cols = (
+                    r.cols - 1
+                    if (
+                        r.cols > 0
+                        and raw_width_bits(r.attr_at(r.cols - 1))
+                        == int(WidthRole.SPACER_HEAD)
+                    )
+                    else r.cols
+                )
+                if r.text_used < eff_cols:
+                    pending_blanks += eff_cols - r.text_used
+                i += 1
+            else:
+                i += 1
+                break
+        lines.append("".join(parts))
+
     while lines and lines[-1] == "":
         lines.pop()
     return "\n".join(lines)
@@ -1337,6 +1403,22 @@ class Screen:
     def text(self) -> str:
         """Return visible screen text with trailing blank rows omitted."""
         return format_rows_text(self._rows)
+
+    @property
+    def unwrapped_text(self) -> str:
+        r"""Return visible screen text with soft-wrapped rows joined.
+
+        Contiguous ``row.wrapped`` rows join without ``"\n"`` while hard
+        linebreaks stay ``"\n"`` and trailing blank rows are omitted.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"hello world\r\nok")
+        >>> term.screen.unwrapped_text
+        'hello world\nok'
+        """
+        return format_rows_text(self._rows, unwrap=True)
 
     @t.overload
     def __getitem__(self, key: int) -> RowView: ...

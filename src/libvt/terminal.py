@@ -1074,6 +1074,22 @@ class Snapshot:
         """
         return format_rows_text(self._rows)
 
+    @property
+    def unwrapped_text(self) -> str:
+        r"""Return visible snapshot text with soft-wrapped rows joined.
+
+        Contiguous ``row.wrapped`` rows join without ``"\n"`` while hard
+        linebreaks stay ``"\n"`` and trailing blank rows are omitted.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"hello world\r\nok")
+        >>> term.committed.unwrapped_text
+        'hello world\nok'
+        """
+        return format_rows_text(self._rows, unwrap=True)
+
     @t.overload
     def __getitem__(self, key: int) -> RowView: ...
 
@@ -1116,6 +1132,7 @@ class Snapshot:
         *,
         policy: Policy = DEFAULT_POLICY,
         profile: Profile = DEFAULT_PROFILE,
+        unwrap: bool = False,
     ) -> str:
         r"""Render this snapshot using :class:`Formatter`.
 
@@ -1133,6 +1150,9 @@ class Snapshot:
             URI and sequence policy applied when exporting hyperlinks or VT.
         profile : Profile, optional
             Terminal profile governing width rules during export.
+        unwrap : bool
+            When ``True``, join soft-wrapped continuation rows onto a single
+            line in ``PLAIN`` and ``HTML`` output.
 
         Returns
         -------
@@ -1142,11 +1162,11 @@ class Snapshot:
         Examples
         --------
         >>> from libvt.terminal import OutputFormat, Terminal
-        >>> term = Terminal(rows=1, cols=8)
-        >>> term.feed(b"\x1b[1;32mOK\x1b[0m")
+        >>> term = Terminal(rows=2, cols=8)
+        >>> term.feed(b"\x1b[1;32mhello world\x1b[0m")
         >>> snap = term.committed
-        >>> snap.format(OutputFormat.PLAIN)
-        'OK'
+        >>> snap.format(OutputFormat.PLAIN, unwrap=True)
+        'hello world'
         >>> "<span" in snap.format(OutputFormat.HTML)
         True
         """
@@ -1154,6 +1174,7 @@ class Snapshot:
             output_format,
             policy=policy,
             profile=profile,
+            unwrap=unwrap,
         ).format_snapshot(self)
 
     def to_dict(self) -> dict[str, t.Any]:
@@ -1378,22 +1399,34 @@ def _vt_wrap_position(
 
 
 class Formatter:
-    r"""Serialize a :class:`Snapshot` to text, VT, or HTML.
+    r"""Serialize a :class:`Snapshot` to plain text, VT sequences, or HTML.
 
     Replay VT output into a fresh :class:`Terminal` of the same size and
     profile.
     See :meth:`Snapshot.format` for the VT export contract.
 
+    Attributes
+    ----------
+    output_format : OutputFormat
+        Target export format (``PLAIN``, ``VT``, or ``HTML``).
+    policy : Policy
+        URI and sequence policy applied during export.
+    profile : Profile
+        Terminal profile governing width and appearance rules.
+    unwrap : bool
+        When ``True``, join soft-wrapped continuation rows onto a single line
+        in ``PLAIN`` and ``HTML`` output.
+
     Examples
     --------
     >>> from libvt.terminal import Formatter, OutputFormat, Terminal
-    >>> term = Terminal(rows=1, cols=8)
-    >>> term.feed(b"\x1b[31mERR\x1b[0m")
-    >>> Formatter(OutputFormat.PLAIN).format_snapshot(term.committed)
-    'ERR'
+    >>> term = Terminal(rows=2, cols=8)
+    >>> term.feed(b"\x1b[31mhello world\x1b[0m")
+    >>> Formatter(OutputFormat.PLAIN, unwrap=True).format_snapshot(term.committed)
+    'hello world'
     """
 
-    __slots__ = ("output_format", "policy", "profile")
+    __slots__ = ("output_format", "policy", "profile", "unwrap")
 
     def __init__(
         self,
@@ -1401,15 +1434,17 @@ class Formatter:
         *,
         policy: Policy = DEFAULT_POLICY,
         profile: Profile = DEFAULT_PROFILE,
+        unwrap: bool = False,
     ) -> None:
         self.output_format = output_format
         self.policy = policy
         self.profile = profile
+        self.unwrap = unwrap
 
     def format_snapshot(self, snapshot: Snapshot) -> str:
         """Render *snapshot* in :attr:`output_format`."""
         if self.output_format == OutputFormat.PLAIN:
-            return snapshot.text
+            return snapshot.unwrapped_text if self.unwrap else snapshot.text
         if self.output_format == OutputFormat.VT:
             return self._render_vt(snapshot)
         return self._render_html(snapshot)
@@ -1655,12 +1690,72 @@ class Formatter:
             UnderlineStyle.DOTTED: "dotted",
             UnderlineStyle.DASHED: "dashed",
         }
-        for row in snapshot._rows:
-            view = RowView(row)
+        n_rows = len(snapshot._rows)
+        r_idx = 0
+        while r_idx < n_rows:
+            chain_start = r_idx
+            if self.unwrap:
+                while snapshot._rows[r_idx].wrapped and r_idx + 1 < n_rows:
+                    r_idx += 1
+            chain_end = r_idx
+            r_idx += 1
+
+            last_text_idx = -1
+            if chain_end > chain_start:
+                for k in range(chain_end, chain_start - 1, -1):
+                    if snapshot._rows[k].text_used > 0:
+                        last_text_idx = k
+                        break
+
+            merged_runs: list[tuple[str, Style, Hyperlink | None]] = []
+            for k in range(chain_start, chain_end + 1):
+                row = snapshot._rows[k]
+                for run in RowView(row).runs:
+                    if not run.text:
+                        continue
+                    if (
+                        merged_runs
+                        and merged_runs[-1][1] == run.style
+                        and merged_runs[-1][2] == run.hyperlink
+                    ):
+                        prev_txt, _, _ = merged_runs[-1]
+                        merged_runs[-1] = (
+                            prev_txt + run.text,
+                            run.style,
+                            run.hyperlink,
+                        )
+                    else:
+                        merged_runs.append((run.text, run.style, run.hyperlink))
+                if k < last_text_idx:
+                    eff_cols = (
+                        row.cols - 1
+                        if (
+                            row.cols > 0
+                            and raw_width_bits(row.attr_at(row.cols - 1))
+                            == int(WidthRole.SPACER_HEAD)
+                        )
+                        else row.cols
+                    )
+                    prev_used = min(eff_cols, row.used)
+                    if prev_used < eff_cols:
+                        gap_txt = " " * (eff_cols - prev_used)
+                        if (
+                            merged_runs
+                            and merged_runs[-1][1] == DEFAULT_STYLE
+                            and merged_runs[-1][2] is None
+                        ):
+                            prev_txt, _, _ = merged_runs[-1]
+                            merged_runs[-1] = (
+                                prev_txt + gap_txt,
+                                DEFAULT_STYLE,
+                                None,
+                            )
+                        else:
+                            merged_runs.append((gap_txt, DEFAULT_STYLE, None))
+
             chunks: list[str] = []
-            for run in view.runs:
-                escaped = html.escape(run.text)
-                style = run.style
+            for run_text, style, hyperlink in merged_runs:
+                escaped = html.escape(run_text)
                 css: list[str] = []
                 background: str | None = None
                 if style.bold:
@@ -1718,10 +1813,10 @@ class Formatter:
                     if css
                     else escaped
                 )
-                if run.hyperlink is not None and (
-                    allow_unsafe or _is_safe_uri(run.hyperlink.uri)
+                if hyperlink is not None and (
+                    allow_unsafe or _is_safe_uri(hyperlink.uri)
                 ):
-                    href = html.escape(run.hyperlink.uri, quote=True)
+                    href = html.escape(hyperlink.uri, quote=True)
                     span = f'<a href="{href}">{span}</a>'
                 if style.hidden:
                     span = f'<span style="visibility:hidden">{span}</span>'
@@ -2838,6 +2933,19 @@ class Terminal:
     def text(self) -> str:
         """Return visible active-screen text with trailing blank rows omitted."""
         return self._screens.active.text
+
+    @property
+    def unwrapped_text(self) -> str:
+        r"""Return visible active-screen text with soft-wrapped rows joined.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"hello world\r\nok")
+        >>> term.unwrapped_text
+        'hello world\nok'
+        """
+        return self._screens.active.unwrapped_text
 
     @property
     def committed(self) -> Snapshot:

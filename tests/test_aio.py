@@ -1645,3 +1645,57 @@ async def test_pty_validates_startup_options_before_openpty(
     with pytest.raises(ValueError, match="unsupported parser encoding: 'latin-2'"):
         async with open_pty([sys.executable, "-c", "pass"], **options):
             pytest.fail("opened a PTY with an unsupported encoding")
+
+
+async def test_async_terminal_stream_wait_for_soft_wrapped_substring() -> None:
+    """``AsyncTerminalStream.wait_for`` matches strings split across soft wraps."""
+    reader = asyncio.StreamReader()
+    reader.feed_data(
+        b"fatal: could not read Username for 'http://127.0.0.1:44765': "
+        b"terminal prompts disabled\r\n",
+    )
+    reader.feed_eof()
+    async with AsyncTerminalStream(
+        reader,
+        terminal=libvt.Terminal(rows=3, cols=80),
+    ) as stream:
+        snap = await stream.wait_for("terminal prompts disabled", timeout=0.2)
+        assert snap[0].wrapped is True
+        assert "terminal prompts di\nsabled" in snap.text
+        assert "terminal prompts disabled" in snap.unwrapped_text
+
+    hard_reader = asyncio.StreamReader()
+    hard_reader.feed_data(b"alpha\r\nbeta\r\n")
+    hard_reader.feed_eof()
+    async with AsyncTerminalStream(
+        hard_reader,
+        terminal=libvt.Terminal(rows=3, cols=20),
+    ) as hard_stream:
+        hard_snap = await hard_stream.wait_for("alpha\nbeta", timeout=0.2)
+        assert hard_snap.unwrapped_text == "alpha\nbeta"
+        with pytest.raises(TerminalTimeoutError):
+            await hard_stream.wait_for("alphabeta", timeout=0.05, attach_note=False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_open_pty_wait_for_soft_wrapped_substring() -> None:
+    """``PtySession.wait_for`` matches strings split across soft-wrapped PTY rows."""
+    child_code = (
+        "import sys\n"
+        "sys.stdout.write("
+        "\"fatal: could not read Username for 'http://127.0.0.1:44765': "
+        'terminal prompts disabled\\nnext-line\\n"'
+        ")\n"
+        "sys.stdout.flush()\n"
+    )
+    async with open_pty(
+        (sys.executable, "-u", "-c", child_code),
+        rows=4,
+        cols=80,
+    ) as pty_sess:
+        snap = await pty_sess.wait_for("terminal prompts disabled", timeout=3.0)
+        await pty_sess.wait_for("next-line", timeout=3.0)
+        final_snap = pty_sess.terminal.committed
+        assert snap[0].wrapped is True
+        assert "terminal prompts disabled" in final_snap.unwrapped_text
+        assert "disablednext-line" not in final_snap.unwrapped_text
