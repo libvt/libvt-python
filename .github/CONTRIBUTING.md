@@ -166,7 +166,9 @@ Discuss a substantial change via an issue or ADR before making it.
 
 Update the docs when a change touches the public interface.
 
-Commit format is in [WRITING.md](WRITING.md#commits).
+Architecture, terminal-spec parity, layer boundaries, and review
+criteria are in [REVIEW.md](../REVIEW.md). Commit format is in
+[WRITING.md](WRITING.md#commits).
 
 ## Decorum
 

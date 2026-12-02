@@ -39,14 +39,33 @@ what was asked for.
   [.github/WRITING.md](.github/WRITING.md)
 - Environment, the gates, tests, documentation builds, releases, and
   pull requests: [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md)
+- Architecture, terminal-spec and reference-emulator study, layer
+  boundaries, existing-API audits, and anti-hack review criteria:
+  [REVIEW.md](REVIEW.md)
 
 Each of those is the single home for its subject. Where a rule seems to
 be stated twice, the file listed above is the one that governs.
+
+`.agents/skills/` (symlinked at `.claude/skills`) holds on-demand
+procedures (`libvt-study-issue`, `libvt-fix-issue`) that defer to
+`AGENTS.md`, [REVIEW.md](REVIEW.md), [.github/WRITING.md](.github/WRITING.md),
+and [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
 ## Change discipline
 
 - Make the smallest coherent change that solves the verified problem;
   keep unrelated cleanup out of it.
+- Audit `docs/project/public-api.md` and sibling surfaces (`Terminal`,
+  `Screen`, `Snapshot`, `RegionView`, `RowView`, `Formatter`, `render`,
+  `aio`, `testing`) before coding; `libvt` is pre-1.0 (`0.0.x`), so call
+  out flawed, asymmetric, or leaky APIs directly during planning rather
+  than routing around them with shims.
+- Ground terminal behavior in public specs and at least three permissive
+  reference implementations at source per [REVIEW.md](REVIEW.md).
+- Fix each problem in the layer that owns its invariant
+  ([REVIEW.md](REVIEW.md)); never leak test-serializer or adapter state
+  into core VT types, or scrape framework container formats inside
+  `libvt.testing`.
 - Reuse an existing file, helper, API, or test before adding a new one.
 - Add a file only for a durable boundary — a distinct responsibility,
   independent reuse, or splitting an oversized module — not for a
@@ -56,12 +75,14 @@ be stated twice, the file listed above is the one that governs.
   entry for every change to the public API, configuration, or output.
 - A passing gate is evidence only once it has been shown capable of
   failing. Pair a new test with a deliberate break that proves it bites.
-- Maintain strict clean-room MIT provenance: derive state transitions
-  and test vectors from public standards (ECMA-48, ITU T.416, Unicode
-  UAX #11 / #29, Paul Flo Williams' VT500 state diagram) and permissive
-  (`MIT`, `ISC`, `Apache-2.0`, `BSD`) references — never copy or
-  translate from `LGPL` or `GPL` terminal implementations (`pyte`,
-  `vte`/GTK, `asciinema`).
+- Maintain strict clean-room MIT provenance: verify `LICENSE` or
+  `COPYING` before opening any external checkout, derive state
+  transitions and test vectors from public standards (ECMA-48, DEC STD
+  070, ITU T.416, Unicode UAX #11 / #29, Paul Flo Williams' VT500 state
+  diagram) and permissive (`MIT`, `ISC`, `Apache-2.0`, `BSD`)
+  references, and never read, copy, or translate from `GPL`, `LGPL`,
+  `AGPL`, or `MPL` implementations (`kitty`, `pyte`, `libvte`,
+  `asciinema`, `fish-shell`, `helix`).
 
 Python >= 3.12 is the compatibility floor, and runtime dependencies stay
 empty (`dependencies = []`). Importing `libvt` performs no I/O and does
