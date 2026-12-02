@@ -754,10 +754,15 @@ def _absorb_2d_slack(
                 i += step
         return None
 
+    def _has_right_divider(start: int) -> bool:
+        return any(cells[k].ch in dividers for k in range(start, len(cells)))
+
     for rep_start, rep_end, _ in reversed(edits):
         if delta == 0:
             break
-        gap = _scan_gap(rep_end, 1) or _scan_gap(rep_start - 1, -1)
+        gap = _scan_gap(rep_end, 1)
+        if gap is None and _has_right_divider(rep_end):
+            gap = _scan_gap(rep_start - 1, -1)
         if gap is None:
             continue
         g_lo, g_hi = gap

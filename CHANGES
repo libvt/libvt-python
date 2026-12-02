@@ -6,6 +6,15 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Fixes
+
+#### Preserve indentation when scrubbing unbordered rows (#143)
+
+{func}`~libvt.testing.serialize_vt_snapshot` and {func}`~libvt.testing.vt_screen`
+keep leading indentation and inter-column spacing intact when scrubbing tokens
+near the end of unbordered rows, absorbing width deltas into leftward gaps only
+when a right box border bounds the cell.
+
 ## libvt 0.0.1a5 (2026-11-30)
 
 `libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and

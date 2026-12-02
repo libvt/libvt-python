@@ -245,6 +245,39 @@ def test_2d_alt_screen_tui_slack_absorption_preserves_borders() -> None:
     assert "│[API]  PID=<PID>          │" in s_unb_a
 
 
+def test_unbordered_cli_scrubber_preserves_indentation_and_trailing_gaps() -> None:
+    """Unbordered 1D rows never absorb scrubber width deltas into left gaps."""
+    t_indent = Terminal(rows=1, cols=80)
+    t_indent.feed(b"    Full debug log: /tmp/pytest-of-runner/pytest-12/sync.log")
+    s_indent = serialize_vt_snapshot(
+        vt_screen(t_indent, scrubbers=[(r"/tmp/\S+", "<LOG>")])
+    )
+    assert f"│    Full debug log: <LOG>{' ' * 55}│" in s_indent
+    assert "cursor=(0,25,vis=True)" in s_indent
+
+    rendered_durations: list[str] = []
+    for dur in (b"1.2s", b"10.2s", b"100.2s"):
+        t_row = Terminal(rows=1, cols=60)
+        t_row.feed(b"  - hung-repo  -> /work/hung-repo  (" + dur + b" elapsed)")
+        rendered_durations.append(
+            serialize_vt_snapshot(vt_screen(t_row, scrubbers=[(r"\d+\.\ds", "<DUR>")]))
+        )
+    assert rendered_durations[0] == rendered_durations[1] == rendered_durations[2]
+    assert (
+        "│  - hung-repo  -> /work/hung-repo  (<DUR> elapsed)          │"
+        in (rendered_durations[0])
+    )
+    assert "cursor=(0,50,vis=True)" in rendered_durations[0]
+
+    t_alt_full = Terminal(rows=1, cols=18)
+    t_alt_full.feed(b"\x1b[?1049h\x1b[H[API]  PID=2215012")
+    s_alt_full = serialize_vt_snapshot(
+        vt_screen(t_alt_full, scrubbers=[(r"PID=\d+", "PID=<PID>")])
+    )
+    assert "│[API]  PID=<PID>  │" in s_alt_full
+    assert "cursor=(0,16,vis=True)" in s_alt_full
+
+
 def test_vt_screen_styles_region_sync_hold_cjk_and_errors() -> None:
     """``vt_screen()``, ``Screen``, ``RegionView``, ``?2026`` hold, and errors."""
     t1 = Terminal(rows=3, cols=16)
