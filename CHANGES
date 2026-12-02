@@ -8,12 +8,12 @@ _Notes on the upcoming release will go here._
 
 ### Fixes
 
-#### Preserve indentation when scrubbing unbordered rows (#143)
+#### Preserve indentation and spacing when scrubbing unbordered rows (#144)
 
 {func}`~libvt.testing.serialize_vt_snapshot` and {func}`~libvt.testing.vt_screen`
-keep leading indentation and inter-column spacing intact when scrubbing tokens
-near the end of unbordered rows, absorbing width deltas into leftward gaps only
-when a right box border bounds the cell.
+keep leading indentation and non-adjacent inter-column spacing intact when
+scrubbing unbordered rows, while preserving vertical box dividers across
+multi-scrubber edits and tight 1-space or 0-space cell margins.
 
 ## libvt 0.0.1a5 (2026-11-30)
 

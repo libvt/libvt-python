@@ -660,6 +660,9 @@ def _scrub_cells(
     cells: list[_CellMeta],
     compiled: tuple[tuple[re.Pattern[str], str], ...],
     cursor_idx: int | None,
+    *,
+    mode_2027: bool = True,
+    profile: Profile = DEFAULT_PROFILE,
 ) -> tuple[list[_CellMeta], int | None, list[tuple[int, int, int]]]:
     cur = cursor_idx
     edits: list[tuple[int, int, int]] = []
@@ -672,8 +675,15 @@ def _scrub_cells(
         new_edits: list[tuple[int, int, int]] = []
         new_cur = cur
         pos = 0
-        for m in matches:
+        p_idx, n_prev = 0, len(edits)
+        for m_i, m in enumerate(matches):
             s, e = m.span()
+            next_s = matches[m_i + 1].start() if m_i + 1 < len(matches) else len(cells)
+            shift = len(out) - pos
+            while p_idx < n_prev and edits[p_idx][1] <= s:
+                ps, pe, pw = edits[p_idx]
+                new_edits.append((ps + shift, pe + shift, pw))
+                p_idx += 1
             out.extend(cells[pos:s])
             rep_start = len(out)
             sl = cells[s:e]
@@ -704,36 +714,54 @@ def _scrub_cells(
                 else:
                     out.append(_CellMeta(r_ch, f_st, f_lk))
             rep_end = len(out)
-            new_edits.append((rep_start, rep_end, new_n - old_n))
+            w_delta = _cells_width(
+                out[rep_start:rep_end],
+                mode_2027=mode_2027,
+                profile=profile,
+            ) - _cells_width(sl, mode_2027=mode_2027, profile=profile)
+            eff_start, eff_end = rep_start, rep_end
+            while p_idx < n_prev and edits[p_idx][0] < e:
+                ps, pe, pw = edits[p_idx]
+                w_delta += pw
+                eff_start = min(eff_start, rep_start - max(0, s - ps))
+                eff_end = max(eff_end, rep_end + min(max(0, pe - e), next_s - e))
+                p_idx += 1
+            new_edits.append((eff_start, eff_end, w_delta))
             if cur is not None:
                 if pos <= cur <= s:
                     new_cur = (rep_start - s) + cur
                 elif s < cur <= e:
                     new_cur = rep_end
             pos = e
+        tail_shift = len(out) - pos
         if cur is not None and cur > pos:
             new_cur = len(out) + (cur - pos)
         out.extend(cells[pos:])
+        while p_idx < n_prev:
+            ps, pe, pw = edits[p_idx]
+            new_edits.append((ps + tail_shift, pe + tail_shift, pw))
+            p_idx += 1
         cells, cur, edits = out, new_cur, new_edits
     return cells, cur, edits
+
+
+_BOX_DIVIDERS: t.Final[frozenset[str]] = frozenset("│┃║╎╏┆┇┊┋├┤╞╡╟╢╠╣┠┨┝┥▏▕▌▐")
+_GAP_STOP_CHARS: t.Final[frozenset[str]] = _BOX_DIVIDERS | {"|"}
 
 
 def _absorb_2d_slack(
     cells: list[_CellMeta],
     edits: list[tuple[int, int, int]],
     *,
-    target_cols: int,
+    fixed_row: bool,
     cursor_idx: int | None,
-    mode_2027: bool,
-    profile: Profile,
 ) -> tuple[list[_CellMeta], int | None]:
-    # Absorb token width deltas into >=2-space unstyled alignment gaps bounded by box
-    # dividers so 2D CSI H panels never wrap their right border onto the next row.
+    # Compensate per-edit display-width deltas inside box-bordered 2D cells (or
+    # immediately adjacent padding columns) without mutating unbordered prose gaps.
     cur = cursor_idx
-    delta = _cells_width(cells, mode_2027=mode_2027, profile=profile) - target_cols
-    if delta == 0 or not edits:
+    if not edits:
         return cells, cur
-    dividers = frozenset("│┃║╎╏┆┇┊┋")
+    work_edits = [[s, e, d] for s, e, d in edits]
 
     def _is_space(i: int) -> bool:
         c = cells[i]
@@ -741,7 +769,7 @@ def _absorb_2d_slack(
 
     def _scan_gap(start: int, step: int) -> tuple[int, int] | None:
         i, n = start, len(cells)
-        while 0 <= i < n and cells[i].ch not in dividers:
+        while 0 <= i < n and cells[i].ch not in _GAP_STOP_CHARS:
             if _is_space(i):
                 j = i
                 while 0 <= j < n and _is_space(j):
@@ -754,30 +782,98 @@ def _absorb_2d_slack(
                 i += step
         return None
 
-    def _has_right_divider(start: int) -> bool:
-        return any(cells[k].ch in dividers for k in range(start, len(cells)))
+    def _delete_spaces(hi: int, count: int) -> None:
+        nonlocal cur
+        del_lo = hi - count
+        del cells[del_lo:hi]
+        if cur is not None and cur > del_lo:
+            cur = max(del_lo, cur - count)
+        for we in work_edits:
+            if we[0] >= hi:
+                we[0] -= count
+            elif we[0] > del_lo:
+                we[0] = del_lo
+            if we[1] >= hi:
+                we[1] -= count
+            elif we[1] > del_lo:
+                we[1] = del_lo
 
-    for rep_start, rep_end, _ in reversed(edits):
-        if delta == 0:
-            break
-        gap = _scan_gap(rep_end, 1)
-        if gap is None and _has_right_divider(rep_end):
-            gap = _scan_gap(rep_start - 1, -1)
-        if gap is None:
+    def _insert_spaces(at: int, count: int) -> None:
+        nonlocal cur
+        cells[at:at] = [_CellMeta(" ", DEFAULT_STYLE, None)] * count
+        if cur is not None and cur >= at:
+            cur += count
+        for we in work_edits:
+            if we[0] >= at:
+                we[0] += count
+            if we[1] > at:
+                we[1] += count
+
+    for idx_e in range(len(work_edits) - 1, -1, -1):
+        rep_start, rep_end, rem = work_edits[idx_e]
+        if rem == 0:
             continue
-        g_lo, g_hi = gap
-        if delta > 0:
-            eat = min(delta, (g_hi - g_lo) - 1)
-            del cells[g_hi - eat : g_hi]
-            if cur is not None and cur > g_hi - eat:
-                cur = max(g_hi - eat, cur - eat)
-            delta -= eat
-        else:
-            add = -delta
-            cells[g_hi:g_hi] = [_CellMeta(" ", DEFAULT_STYLE, None)] * add
-            if cur is not None and cur >= g_hi:
-                cur += add
-            delta = 0
+        div_idx = next(
+            (k for k in range(rep_end, len(cells)) if cells[k].ch in _BOX_DIVIDERS),
+            None,
+        )
+        if div_idx is not None:
+            has_left_div = any(
+                cells[k].ch in _BOX_DIVIDERS for k in range(rep_start - 1, -1, -1)
+            )
+            if rem > 0:
+                while rem > 0 and (gap := _scan_gap(rep_end, 1)) is not None:
+                    eat = min(rem, (gap[1] - gap[0]) - 1)
+                    _delete_spaces(gap[1], eat)
+                    div_idx -= eat
+                    rem -= eat
+                if rem > 0 and has_left_div:
+                    while rem > 0 and (gap := _scan_gap(rep_start - 1, -1)) is not None:
+                        eat = min(rem, (gap[1] - gap[0]) - 1)
+                        _delete_spaces(gap[1], eat)
+                        rep_start, rep_end = work_edits[idx_e][0], work_edits[idx_e][1]
+                        div_idx -= eat
+                        rem -= eat
+                if rem > 0 and div_idx > rep_end and _is_space(div_idx - 1):
+                    _delete_spaces(div_idx, 1)
+                    rem -= 1
+            else:
+                add = -rem
+                if (gap := _scan_gap(rep_end, 1)) is not None:
+                    _insert_spaces(gap[1], add)
+                elif rep_end < div_idx and _is_space(rep_end):
+                    _insert_spaces(rep_end + 1, add)
+                elif has_left_div and (gap := _scan_gap(rep_start - 1, -1)) is not None:
+                    _insert_spaces(gap[1], add)
+                else:
+                    _insert_spaces(div_idx, add)
+            continue
+
+        j = rep_end
+        while j < len(cells) and _is_space(j):
+            j += 1
+        adj_gap = (rep_end, j) if j - rep_end >= 2 else None
+        if not fixed_row:
+            if rem > 0 and adj_gap is not None:
+                eat = min(rem, (adj_gap[1] - adj_gap[0]) - 1)
+                _delete_spaces(adj_gap[1], eat)
+            continue
+
+        eol_k = len(cells)
+        while eol_k > rep_end and _is_space(eol_k - 1):
+            eol_k -= 1
+        eol_gap = (eol_k, len(cells)) if len(cells) - eol_k >= 2 else None
+        gap = adj_gap or eol_gap
+        if rem > 0:
+            if gap is not None:
+                keep = 0 if gap[1] == len(cells) else 1
+                eat = min(rem, max(0, (gap[1] - gap[0]) - keep))
+                if eat > 0:
+                    _delete_spaces(gap[1], eat)
+            elif len(cells) > rep_end and _is_space(len(cells) - 1):
+                _delete_spaces(len(cells), 1)
+        elif adj_gap is not None and adj_gap[1] < len(cells):
+            _insert_spaces(adj_gap[1], -rem)
     return cells, cur
 
 
@@ -876,14 +972,18 @@ def _render_fixed_rows(
             else None
         )
         if compiled:
-            cells, c_in, edits = _scrub_cells(cells, compiled, c_in)
+            cells, c_in, edits = _scrub_cells(
+                cells,
+                compiled,
+                c_in,
+                mode_2027=mode_2027,
+                profile=profile,
+            )
             cells, c_in = _absorb_2d_slack(
                 cells,
                 edits,
-                target_cols=cols_n,
+                fixed_row=True,
                 cursor_idx=c_in,
-                mode_2027=mode_2027,
-                profile=profile,
             )
         packed, mapped = _wrap_or_pad_cells(
             cells,
@@ -1183,21 +1283,19 @@ def _serialize_extracted(
                     cur_idx = len(logical) + rel_idx
                 logical.extend(seg)
             if compiled:
-                pre_w = _cells_width(
+                logical, cur_idx, edits = _scrub_cells(
                     logical,
+                    compiled,
+                    cur_idx,
                     mode_2027=mode_2027,
                     profile=profile,
                 )
-                logical, cur_idx, edits = _scrub_cells(logical, compiled, cur_idx)
-                if c_end == c_start:
-                    logical, cur_idx = _absorb_2d_slack(
-                        logical,
-                        edits,
-                        target_cols=pre_w,
-                        cursor_idx=cur_idx,
-                        mode_2027=mode_2027,
-                        profile=profile,
-                    )
+                logical, cur_idx = _absorb_2d_slack(
+                    logical,
+                    edits,
+                    fixed_row=False,
+                    cursor_idx=cur_idx,
+                )
             packed, mapped = _wrap_or_pad_cells(
                 logical,
                 cols=cols_n,

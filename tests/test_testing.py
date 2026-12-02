@@ -277,6 +277,87 @@ def test_unbordered_cli_scrubber_preserves_indentation_and_trailing_gaps() -> No
     assert "│[API]  PID=<PID>  │" in s_alt_full
     assert "cursor=(0,16,vis=True)" in s_alt_full
 
+    retry_snaps: list[str] = []
+    for dur in (b"0.1s", b"10.2s", b"100.2s"):
+        t_retry = Terminal(rows=1, cols=60)
+        t_retry.feed(b"  - hung-repo  (" + dur + b" elapsed)  [retry]")
+        retry_snaps.append(
+            serialize_vt_snapshot(
+                vt_screen(t_retry, scrubbers=[(r"\d+\.\ds", "<DUR>")])
+            )
+        )
+    assert retry_snaps[0] == retry_snaps[1] == retry_snaps[2]
+    assert "│  - hung-repo  (<DUR> elapsed)  [retry]" in retry_snaps[0]
+
+    path_scrub = [(r"/(?:private/var/folders|tmp)/\S+", "<TMP>")]
+    t_short_log = Terminal(rows=2, cols=36)
+    t_short_log.feed(b"Saved /tmp/a  -- see details")
+    t_wrapped_log = Terminal(rows=2, cols=36)
+    t_wrapped_log.feed(
+        b"Saved /private/var/folders/zz/abcdef1234567890/a  -- see details"
+    )
+    s_short_log = serialize_vt_snapshot(vt_screen(t_short_log, scrubbers=path_scrub))
+    s_wrapped_log = serialize_vt_snapshot(
+        vt_screen(t_wrapped_log, scrubbers=path_scrub)
+    )
+    assert s_short_log == s_wrapped_log
+    assert "│Saved <TMP>  -- see details         │" in s_short_log
+
+    combo_scrub = [(r"pid=\d+", "pid=<PID>"), *path_scrub]
+    t_col_linux = Terminal(rows=2, cols=36)
+    t_col_linux.feed(b"pid=48210 /tmp/run-1")
+    t_col_macos = Terminal(rows=2, cols=36)
+    t_col_macos.feed(b"pid=9     /private/var/folders/zz/abcdef123456/run-1")
+    assert serialize_vt_snapshot(
+        vt_screen(t_col_linux, scrubbers=combo_scrub)
+    ) == serialize_vt_snapshot(vt_screen(t_col_macos, scrubbers=combo_scrub))
+
+    worker_snaps: list[str] = []
+    for pid_b in (b"9     ", b"48291 ", b"482910"):
+        t_w = Terminal(rows=3, cols=25)
+        t_w.feed(
+            b"\x1b[?1049h\x1b[H"
+            + "┌───────────────────────┐\r\n".encode()
+            + b"\xe2\x94\x82 worker  pid="
+            + pid_b
+            + b" OK \xe2\x94\x82\r\n"
+            + "└───────────────────────┘".encode()
+        )
+        worker_snaps.append(
+            serialize_vt_snapshot(vt_screen(t_w, scrubbers=[(r"pid=\d+", "pid=<PID>")]))
+        )
+    assert worker_snaps[0] == worker_snaps[1] == worker_snaps[2]
+
+    box_dur_snaps: list[str] = []
+    for dur_row in (
+        "│ (0.1s elapsed)     │",
+        "│ (10.2s elapsed)    │",
+        "│ (100.2s elapsed)   │",
+    ):
+        t_bd = Terminal(rows=1, cols=22)
+        t_bd.feed(f"\x1b[?1049h\x1b[H{dur_row}".encode())
+        box_dur_snaps.append(
+            serialize_vt_snapshot(vt_screen(t_bd, scrubbers=[(r"\d+\.\ds", "<DUR>")]))
+        )
+    assert box_dur_snaps[0] == box_dur_snaps[1] == box_dur_snaps[2]
+
+    t_tight_a = Terminal(rows=1, cols=34)
+    t_tight_a.feed("\x1b[?1049h\x1b[H│ path=/tmp/very/long/dir │ ok   │".encode())
+    t_tight_b = Terminal(rows=1, cols=34)
+    t_tight_b.feed("\x1b[?1049h\x1b[H│ path=/tmp/a             │ ok   │".encode())
+    assert serialize_vt_snapshot(
+        vt_screen(t_tight_a, scrubbers=path_scrub)
+    ) == serialize_vt_snapshot(vt_screen(t_tight_b, scrubbers=path_scrub))
+
+    multi_scrub = [(r"pid=\d+", "pid=<PID>"), (r"\d+\.\ds", "<DUR>")]
+    t_multi_a = Terminal(rows=1, cols=27)
+    t_multi_a.feed("\x1b[?1049h\x1b[H├ pid=9      │ 0.1s     ┤".encode())
+    t_multi_b = Terminal(rows=1, cols=27)
+    t_multi_b.feed("\x1b[?1049h\x1b[H├ pid=482910 │ 100.2s   ┤".encode())
+    assert serialize_vt_snapshot(
+        vt_screen(t_multi_a, scrubbers=multi_scrub)
+    ) == serialize_vt_snapshot(vt_screen(t_multi_b, scrubbers=multi_scrub))
+
 
 def test_vt_screen_styles_region_sync_hold_cjk_and_errors() -> None:
     """``vt_screen()``, ``Screen``, ``RegionView``, ``?2026`` hold, and errors."""
