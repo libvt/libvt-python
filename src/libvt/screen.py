@@ -1023,6 +1023,7 @@ class Screen:
         "_history",
         "_history_clear_at",
         "_history_clear_seq",
+        "_history_sever_seq",
         "_is_alt",
         "_max_image_dimension",
         "_max_images",
@@ -1036,7 +1037,6 @@ class Screen:
         "_tabstops",
         "_tabstops_sorted",
         "_top_margin_scrolls_to_history",
-        "_viewport_clear_at",
         "keyboard_stack",
         "scroll_region",
     )
@@ -1072,7 +1072,7 @@ class Screen:
         self._evicted_total: int = 0
         self._history_clear_at: int = 0
         self._history_clear_seq: int = 0
-        self._viewport_clear_at: int = 0
+        self._history_sever_seq: int = 0
         self._is_alt: bool = is_alt
         self._top_margin_scrolls_to_history: bool = (
             top_margin_scrolls_to_history and not is_alt
@@ -1192,7 +1192,6 @@ class Screen:
         self._history.clear()
         self._history_clear_at = self._scrolled_total
         self._history_clear_seq += 1
-        self._viewport_clear_at = self._scrolled_total
         if self._gfx is not None:
             self._gfx.clear_history(self._scrolled_total)
 
@@ -1227,15 +1226,49 @@ class Screen:
             return False
         return row_obj.clear_spacer_head(self._cols - 1)
 
+    def sever_incoming_wrap(self, row: int) -> None:
+        """Clear soft-wrap continuation into *row* from the preceding line.
+
+        Parameters
+        ----------
+        row : int
+            Zero-based viewport row index whose incoming soft-wrap link is
+            severed (``row == 0`` updates ``history[-1]`` when wrapped).
+        """
+        if row == 0:
+            if self._history.sever_last_wrap():
+                if self._on_mutate is not None:
+                    self._on_mutate(False)
+                self._history_sever_seq += 1
+                self._gen_counter.next()
+        elif 0 < row < len(self._rows):
+            prev = self._rows[row - 1]
+            if prev.wrapped or prev.has_wide:
+                if self._on_mutate is not None:
+                    self._on_mutate(False)
+                self._clear_row_spacer_head(prev)
+                prev.wrapped = False
+
     def heal_before_edit(self, row: int, col_start: int, col_end: int) -> None:
         """Repair cross-row ``SPACER_HEAD`` pairs before mutating cells."""
         if not (0 <= row < len(self._rows)):
             return
-        if col_start <= 1 and row > 0:
-            prev = self._rows[row - 1]
-            if self._clear_row_spacer_head(prev):
-                prev.wrapped = False
-                self._rows[row]._heal_wide_boundary(0)
+        if col_start <= 1:
+            if row > 0:
+                prev = self._rows[row - 1]
+                if self._clear_row_spacer_head(prev):
+                    prev.wrapped = False
+                    self._rows[row]._heal_wide_boundary(0)
+            elif (
+                len(self._history) > 0
+                and (last_h := self._history[-1]).cols > 0
+                and raw_width_bits(last_h.attr_at(last_h.cols - 1))
+                == int(WidthRole.SPACER_HEAD)
+                and self._history.sever_last_wrap()
+            ):
+                self._history_sever_seq += 1
+                self._gen_counter.next()
+                self._rows[0]._heal_wide_boundary(0)
         if col_end > self._cols - 1:
             cur = self._rows[row]
             if self._clear_row_spacer_head(cur):
@@ -1535,8 +1568,8 @@ class Screen:
                 )
         elif self._gfx is not None:
             self._gfx.clear_active_screen(self._scrolled_total, len(self._rows))
-        if not self._is_alt:
-            self._viewport_clear_at = self._scrolled_total
+        if last_used < 0 and not self._is_alt:
+            self.sever_incoming_wrap(0)
         for r in self._rows:
             r.reset_blank(self._cols, bce_word)
 
@@ -1566,12 +1599,6 @@ class Screen:
         all_pins: list[tuple[int, int]] = list(extra_pins)
         for _, g_abs, g_col in gfx_roots:
             all_pins.append((g_abs, g_col))
-        vp_clear_pin_idx: int | None = None
-        clear_rel = -1
-        if self._viewport_clear_at > 0:
-            vp_clear_pin_idx = len(all_pins)
-            all_pins.append((self._viewport_clear_at, 0))
-            clear_rel = self._viewport_clear_at - old_first_abs
 
         mapped_out: list[tuple[int, int] | None] = [None] * len(all_pins)
         pins_by_row: dict[int, list[tuple[int, int]]] = {}
@@ -1616,7 +1643,7 @@ class Screen:
                         continue
 
             group_start = idx
-            while idx + 1 < total and idx + 1 != clear_rel:
+            while idx + 1 < total:
                 cur_src = (
                     hist_rows[idx] if idx < hist_len else self._rows[idx - hist_len]
                 )
@@ -1865,10 +1892,6 @@ class Screen:
                 out_r, new_c = m_pair
                 final_pins.append((new_first_abs + out_r, new_c))
 
-        if vp_clear_pin_idx is not None:
-            clear_abs, clear_col = final_pins[vp_clear_pin_idx]
-            self._viewport_clear_at = max(0, clear_abs + (1 if clear_col > 0 else 0))
-
         if self._gfx is not None:
             remapped_gfx = [
                 (gfx_idx, final_pins[n_extra + k][0], final_pins[n_extra + k][1])
@@ -1995,10 +2018,11 @@ class Screen:
         """Clear all visible rows, margins, cursor, keyboard stack, and tabstops."""
         if self._on_mutate is not None:
             self._on_mutate(True)
+        if self._history.sever_last_wrap():
+            self._history_sever_seq += 1
         rows = len(self._rows)
         for r in self._rows:
             r.reset_blank(self._cols)
-        self._viewport_clear_at = self._scrolled_total
         self._cur_row = 0
         self._cur_col = 0
         self._cur_visible = True
@@ -2431,7 +2455,6 @@ class Screen:
             placements=self.placements,
             scrolled_total=0 if active_is_alt else self._scrolled_total,
             evicted_total=0 if active_is_alt else self._evicted_total,
-            viewport_clear_at=0 if active_is_alt else self._viewport_clear_at,
             profile=self._profile if profile is None else profile,
         )
 

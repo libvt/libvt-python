@@ -1402,6 +1402,29 @@ class _HistoryBuffer:
         self._snapshot = None
         return evicted
 
+    def sever_last_wrap(self) -> bool:
+        """Clear ``wrapped`` and trailing ``SPACER_HEAD`` on ``self[-1]`` via CoW."""
+        if self._len == 0:
+            return False
+        last = self[-1]
+        if not last.wrapped:
+            return False
+        thawed = last.thaw()
+        if thawed.cols > 0:
+            thawed.clear_spacer_head(thawed.cols - 1)
+        thawed.wrapped = False
+        severed = thawed.freeze()
+        raw = self._head_offset + (self._len - 1)
+        b_idx = raw >> _HISTORY_BLOCK_SHIFT
+        off = raw & _HISTORY_BLOCK_MASK
+        if b_idx < len(self._blocks):
+            blk = self._blocks[b_idx]
+            self._blocks[b_idx] = (*blk[:off], severed, *blk[off + 1 :])
+        else:
+            self._tail[off] = severed
+        self._snapshot = None
+        return True
+
     def freeze(self) -> _FrozenHistory:
         """Capture an ``O(1)`` CoW :class:`_FrozenHistory` snapshot."""
         if self._snapshot is not None:

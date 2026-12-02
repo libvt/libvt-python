@@ -653,7 +653,6 @@ def _make_snapshot(
     placements: tuple[ImagePlacement, ...] = (),
     scrolled_total: int | None = None,
     evicted_total: int | None = None,
-    viewport_clear_at: int = 0,
     profile: Profile = DEFAULT_PROFILE,
     pen: _VtPen = _DEFAULT_VT_PEN,
 ) -> Snapshot:
@@ -677,7 +676,6 @@ def _make_snapshot(
         if evicted_total is None
         else evicted_total
     )
-    snap._viewport_clear_at = 0 if active_is_alt else max(0, viewport_clear_at)
     snap.cursor = cursor
     snap.title = title
     snap.cwd = cwd
@@ -770,7 +768,6 @@ class Snapshot:
         "_rows",
         "_scroll_region",
         "_scrolled_total",
-        "_viewport_clear_at",
         "_vt_pen",
         "active_is_alt",
         "appearance",
@@ -795,7 +792,6 @@ class Snapshot:
     _rows: tuple[_Row, ...]
     _scroll_region: ScrollRegion
     _scrolled_total: int
-    _viewport_clear_at: int
     _vt_pen: _VtPen
     active_is_alt: bool
     appearance: Appearance
@@ -1520,7 +1516,7 @@ class Formatter:
                     cluster_state = CLUSTER_NONE
                 elif not eff_wrapped and row.text_used == 0 and cols > 0:
                     set_pen(_DEFAULT_VT_PEN)
-                    out.append(f" \x1b[{r_idx + 1};1H\x1b[K")
+                    out.append(f" \x1b[{r_idx + 1};1H\x1b[X")
                     cluster_state = CLUSTER_NONE
             if eff_wrapped:
                 has_spacer_head = (
@@ -2915,7 +2911,6 @@ class Terminal:
             placements=scr.placements,
             scrolled_total=scr._scrolled_total,
             evicted_total=scr._evicted_total,
-            viewport_clear_at=0 if active_alt else scr._viewport_clear_at,
             profile=self._profile,
             pen=_VtPen(self._style, self._hyperlink, self._protected),
         )
@@ -2936,7 +2931,7 @@ class Terminal:
             _SyncState(
                 terminal_id=self._terminal_id,
                 view=view,
-                epoch=self._epoch,
+                epoch=self._epoch + prim._history_sever_seq,
                 revision=self._screens._row_gen,
                 scrolled_total=prim._scrolled_total,
                 evicted_total=prim._evicted_total,
@@ -4884,6 +4879,7 @@ class Terminal:
                     self._docs_utf8_active = False
         elif intermediates == b"#" and final == 0x38:  # DECALN
             self._before_mutate()
+            scr.sever_incoming_wrap(0)
             fill = "E" * scr.cols
             for r in scr._rows:
                 r.reset_blank(scr.cols)
@@ -5272,8 +5268,6 @@ class Terminal:
             for r in range(scr.rows):
                 scr._rows[r].clear_range(0, scr.cols, bce_w, bce_e)
                 scr._rows[r].wrapped = False
-            if not self._screens.active_is_alt:
-                scr._viewport_clear_at = scr._scrolled_total
             if scr._gfx is not None:
                 scr._gfx.clear_active_screen(scr._scrolled_total, scr.rows)
             self._notify_erase(Rect(0, 0, scr.rows, scr.cols), EraseCause.ED)
@@ -5455,6 +5449,8 @@ class Terminal:
 
         if mode == 0:
             if not phantom:
+                if not selective and c_col == 0:
+                    scr.sever_incoming_wrap(c_row)
                 scr.heal_before_edit(c_row, c_col, scr.cols)
                 scr._rows[c_row].clear_range(
                     c_col,
@@ -5463,7 +5459,8 @@ class Terminal:
                     bce_e,
                     selective=selective,
                 )
-                scr._rows[c_row].wrapped = False
+                if not selective:
+                    scr._rows[c_row].wrapped = False
                 if not selective and scr._gfx is not None and scr._gfx.has_sixels:
                     scr._gfx.erase_sixel_rect(
                         row=c_row,
@@ -5475,6 +5472,8 @@ class Terminal:
                     )
                 self._notify_erase(Rect(c_row, c_col, 1, scr.cols - c_col), cause)
             for r in range(c_row + 1, scr.rows):
+                if not selective:
+                    scr.sever_incoming_wrap(r)
                 scr._rows[r].clear_range(0, scr.cols, bce_w, bce_e, selective=selective)
             if c_row + 1 < scr.rows:
                 if not selective and scr._gfx is not None and scr._gfx.has_sixels:
@@ -5493,7 +5492,11 @@ class Terminal:
         elif mode == 1:
             end_c = scr.cols if phantom else c_col + 1
             for r in range(c_row):
+                if not selective:
+                    scr.sever_incoming_wrap(r)
                 scr._rows[r].clear_range(0, scr.cols, bce_w, bce_e, selective=selective)
+            if not selective and end_c >= scr.cols:
+                scr.sever_incoming_wrap(c_row)
             scr.heal_before_edit(c_row, 0, end_c)
             scr._rows[c_row].clear_range(
                 0,
@@ -5502,6 +5505,8 @@ class Terminal:
                 bce_e,
                 selective=selective,
             )
+            if not selective and end_c >= scr.cols:
+                scr._rows[c_row].wrapped = False
             if not selective and scr._gfx is not None and scr._gfx.has_sixels:
                 if c_row > 0:
                     scr._gfx.erase_sixel_rect(
@@ -5525,6 +5530,8 @@ class Terminal:
             self._notify_erase(Rect(c_row, 0, 1, end_c), cause)
         elif mode == 2:
             for r in range(scr.rows):
+                if not selective:
+                    scr.sever_incoming_wrap(r)
                 scr._rows[r].clear_range(0, scr.cols, bce_w, bce_e, selective=selective)
             if not selective and scr._gfx is not None:
                 scr._gfx.clear_active_screen(scr._scrolled_total, scr.rows)
@@ -5534,24 +5541,11 @@ class Terminal:
                 scr.push_scrollback_and_clear(bce_w)
             else:
                 for r in range(scr.rows):
+                    scr.sever_incoming_wrap(r)
                     scr._rows[r].clear_range(0, scr.cols, bce_w, bce_e)
                 if scr._gfx is not None:
                     scr._gfx.clear_active_screen(scr._scrolled_total, scr.rows)
             self._notify_erase(Rect(0, 0, scr.rows, scr.cols), cause)
-        if (
-            not selective
-            and not self._screens.active_is_alt
-            and (
-                mode in (2, 22)
-                or (mode == 0 and c_row == 0 and c_col == 0 and not phantom)
-                or (
-                    mode == 1
-                    and c_row == scr.rows - 1
-                    and (phantom or c_col >= scr.cols - 1)
-                )
-            )
-        ):
-            scr._viewport_clear_at = scr._scrolled_total
         self._set_cursor(scr, c_row, c_col, pending_wrap=phantom)
 
     def _erase_line(
@@ -5573,6 +5567,8 @@ class Terminal:
         c_col = scr._cur_col
         sixel_pol = self._profile.screen.sixel_erase_policy
         if mode == 0:
+            if not selective and c_col == 0:
+                scr.sever_incoming_wrap(c_row)
             scr.heal_before_edit(c_row, c_col, scr.cols)
             scr._rows[c_row].clear_range(
                 c_col,
@@ -5581,7 +5577,8 @@ class Terminal:
                 bce_e,
                 selective=selective,
             )
-            scr._rows[c_row].wrapped = False
+            if not selective:
+                scr._rows[c_row].wrapped = False
             if not selective and scr._gfx is not None and scr._gfx.has_sixels:
                 scr._gfx.erase_sixel_rect(
                     row=c_row,
@@ -5594,6 +5591,8 @@ class Terminal:
             self._notify_erase(Rect(c_row, c_col, 1, scr.cols - c_col), cause)
         elif mode == 1:
             end_c = scr.cols if phantom else c_col + 1
+            if not selective and end_c >= scr.cols:
+                scr.sever_incoming_wrap(c_row)
             scr.heal_before_edit(c_row, 0, end_c)
             scr._rows[c_row].clear_range(
                 0,
@@ -5602,7 +5601,7 @@ class Terminal:
                 bce_e,
                 selective=selective,
             )
-            if end_c >= scr.cols:
+            if not selective and end_c >= scr.cols:
                 scr._rows[c_row].wrapped = False
             if not selective and scr._gfx is not None and scr._gfx.has_sixels:
                 scr._gfx.erase_sixel_rect(
@@ -5615,6 +5614,8 @@ class Terminal:
                 )
             self._notify_erase(Rect(c_row, 0, 1, end_c), cause)
         elif mode == 2:
+            if not selective:
+                scr.sever_incoming_wrap(c_row)
             scr.heal_before_edit(c_row, 0, scr.cols)
             scr._rows[c_row].clear_range(
                 0,
@@ -5623,6 +5624,8 @@ class Terminal:
                 bce_e,
                 selective=selective,
             )
+            if not selective:
+                scr._rows[c_row].wrapped = False
             if not selective and scr._gfx is not None and scr._gfx.has_sixels:
                 scr._gfx.erase_sixel_rect(
                     row=c_row,

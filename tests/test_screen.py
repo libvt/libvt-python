@@ -881,3 +881,79 @@ def test_screen_put_text_sixel_cluster_and_negative_col_invariants() -> None:
     assert prot_term.screen[0][0].protected is True
     assert prot_term.screen[0][2].protected is True
     assert prot_term.screen[0][1].protected is False
+
+
+def test_sever_dangling_wrap_on_erase_display_erase_line_decaln_and_edit() -> None:
+    """Full-row non-selective erases and row-0 wide edits sever dangling wraps."""
+    # ED 2 under DEFAULT_PROFILE clears in place and severs history[-1].wrapped
+    # without mutating earlier CoW snapshots (both _tail and 256-row _blocks).
+    for pad_rows in (0, 255):
+        term = libvt.Terminal(rows=2, cols=16, scrollback=512)
+        for idx in range(pad_rows):
+            term.feed(f"hist-{idx:03d}\r\n".encode())
+        term.feed(b"0123456789abcdefTAIL\r\nROW1")
+        pre_snap = term.snapshot()
+        assert pre_snap.history[-1].text == "0123456789abcdef"
+        assert pre_snap.history[-1].wrapped is True
+
+        rep_h = list(pre_snap.history)
+        rep_v = [pre_snap[i] for i in range(pre_snap.rows)]
+        tok = term.sync_token(view="working")
+
+        term.feed(b"\x1b[2J\x1b[HFresh\r\nDone")
+        post_snap = term.snapshot()
+        assert pre_snap.history[-1].wrapped is True
+        assert post_snap.history[-1].wrapped is False
+
+        delta = term.changes_since(tok, view="working")
+        delta.apply_rows(rep_h, rep_v)
+        assert rep_h == list(post_snap.history)
+        assert rep_v == [post_snap[i] for i in range(post_snap.rows)]
+
+        term.resize(rows=2, cols=32, reflow=True)
+        assert term.history[-1].text == "0123456789abcdef"
+        assert term.lines == ("Fresh", "Done")
+        _assert_grid_invariants(term)
+
+    # ED 0 at (0, 0), ED 1 through cols-1, EL 2, EL 0 at col 0, EL 1 at cols-1, DECALN.
+    for erase_seq, expected_row0 in (
+        (b"\x1b[H\x1b[JFresh", "Fresh"),
+        (b"\x1b[1;16H\x1b[1J\x1b[HFresh", "Fresh"),
+        (b"\x1b[2;1H\x1b[1J\x1b[HFresh", "Fresh"),
+        (b"\x1b[H\x1b[2KFresh", "Fresh"),
+        (b"\x1b[H\x1b[KFresh", "Fresh"),
+        (b"\x1b[1;16H\x1b[1K\x1b[HFresh", "Fresh"),
+        (b"\x1b#8", "E" * 16),
+    ):
+        t_case = libvt.Terminal(rows=3, cols=16)
+        t_case.feed(b"0123456789abcdefMID_0123456789abTAIL\r\nBOT")
+        assert t_case.history[-1].wrapped is True
+        assert t_case.screen[0].wrapped is True
+        t_case.feed(erase_seq)
+        assert t_case.history[-1].wrapped is False
+        assert t_case.screen[0].wrapped is False
+        assert t_case.lines[0] == expected_row0
+        t_case.resize(rows=3, cols=32, reflow=True)
+        all_lines = (*(r.text for r in t_case.history), *t_case.lines)
+        assert "0123456789abcdef" in all_lines
+        assert expected_row0 in all_lines
+        assert f"0123456789abcdef{expected_row0}" not in all_lines
+
+    # Wide SPACER_HEAD in history[-1] straddling onto row 0 heals on overwrite and ED 2.
+    for action, expected_r0 in (
+        (b"\x1b[HX", "X "),
+        (b"\x1b[1;2HX", " X"),
+        (b"\x1b[2J\x1b[HFresh", "Fresh"),
+    ):
+        t_wide = libvt.Terminal(rows=2, cols=5)
+        t_wide.feed("ABCD日\r\nok".encode())
+        pre_wide = t_wide.snapshot()
+        assert pre_wide.history[-1].wrapped is True
+        assert pre_wide.history[-1][4].width_role == WidthRole.SPACER_HEAD
+        t_wide.feed(action)
+        post_wide = t_wide.snapshot()
+        assert pre_wide.history[-1][4].width_role == WidthRole.SPACER_HEAD
+        assert post_wide.history[-1].wrapped is False
+        assert post_wide.history[-1][4].width_role == WidthRole.NARROW
+        assert t_wide.lines[0] == expected_r0.rstrip(" ")
+        _assert_grid_invariants(t_wide)

@@ -1123,7 +1123,6 @@ def _install_rows_into_screen(
             target._history.append(r_h.freeze())
     target._scrolled_total = hist_count
     target._evicted_total = dropped_hist
-    target._viewport_clear_at = 0
 
     view_rows = decoded_rows[hist_count : hist_count + rows]
     while len(view_rows) < rows:
