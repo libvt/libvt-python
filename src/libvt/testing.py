@@ -1286,13 +1286,58 @@ def _serialize_extracted(
     return f"{out}\nstyles:\n" + "\n".join(style_lines) if style_lines else out
 
 
-def _box_interior(line: str) -> str | None:
-    stripped = line[2:] if line[:2] in ("- ", "+ ", "  ") else line
-    if stripped.startswith("│") and ("│" in stripped[1:]):
-        end = stripped.rfind("│")
-        if end > 0:
-            return stripped[1:end]
+@dataclass(slots=True)
+class _ParsedVtSection:
+    header: str | None = None
+    box_cols: int | None = None
+    rows: list[tuple[str, str]] = field(default_factory=list)
+    styles: list[str] = field(default_factory=list)
+    has_styles_block: bool = False
+
+
+def _top_border_cols(line: str, *, diff_prefixed: bool = False) -> int | None:
+    rest = line[2:] if diff_prefixed and line[:2] in ("- ", "+ ", "  ") else line
+    trimmed = rest.lstrip(" ")
+    if trimmed.startswith("┌") and trimmed.endswith("┐") and len(trimmed) >= 2:
+        return len(trimmed) - 2
     return None
+
+
+def _box_interior(
+    line: str,
+    *,
+    diff_prefixed: bool = True,
+) -> tuple[str, str] | None:
+    rest = line[2:] if diff_prefixed and line[:2] in ("- ", "+ ", "  ") else line
+    trimmed = rest.lstrip(" ")
+    if trimmed.startswith("│") and ("│" in trimmed[1:]):
+        end = trimmed.rfind("│")
+        if end > 0 and trimmed[end + 1 :] in ("", "W"):
+            indent = rest[: len(rest) - len(trimmed)]
+            return indent, trimmed[1:end]
+    return None
+
+
+def _is_cjk_row(body: str, box_cols: int | None) -> bool:
+    if box_cols is None:
+        return False
+    clusters = list(segment_graphemes(body))
+    w1 = sum(display_width(cl) for cl in clusters)
+    if w1 < box_cols:
+        cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+        return sum(display_width(cl, profile=cjk) for cl in clusters) == box_cols
+    return False
+
+
+def _expand_row_cols(body: str, profile: Profile) -> list[str]:
+    cols: list[str] = []
+    for cl in segment_graphemes(body):
+        w = display_width(cl, profile=profile)
+        if w <= 0:
+            continue
+        cols.append(cl)
+        cols.extend("" for _ in range(w - 1))
+    return cols
 
 
 def _row_col_caret_and_summary(
@@ -1301,34 +1346,14 @@ def _row_col_caret_and_summary(
     row_idx: int,
     *,
     box_cols: int | None = None,
+    indent: str = "",
 ) -> tuple[str, str]:
-    def _is_cjk_profile(s: str) -> bool:
-        if box_cols is None:
-            return False
-        clusters = list(segment_graphemes(s))
-        w1 = sum(display_width(cl) for cl in clusters)
-        if w1 < box_cols:
-            cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
-            return sum(display_width(cl, profile=cjk) for cl in clusters) == box_cols
-        return False
-
     prof = (
         Profile(unicode=UnicodeBehavior(ambiguous_width=2))
-        if (_is_cjk_profile(old_body) or _is_cjk_profile(new_body))
+        if (_is_cjk_row(old_body, box_cols) or _is_cjk_row(new_body, box_cols))
         else DEFAULT_PROFILE
     )
-
-    def _expand(s: str) -> list[str]:
-        cols: list[str] = []
-        for cl in segment_graphemes(s):
-            w = display_width(cl, profile=prof)
-            if w <= 0:
-                continue
-            cols.append(cl)
-            cols.extend("" for _ in range(w - 1))
-        return cols
-
-    ec, ac = _expand(old_body), _expand(new_body)
+    ec, ac = _expand_row_cols(old_body, prof), _expand_row_cols(new_body, prof)
     max_len = max(len(ec), len(ac))
     diff_cols = [
         i
@@ -1342,7 +1367,88 @@ def _row_col_caret_and_summary(
     old_seg = "".join(ec[c0:c1])
     new_seg = "".join(ac[c0:c1])
     summary = f"row {row_idx} cols {c0}..{c1}: {old_seg!r} -> {new_seg!r}"
-    return f"  │{carets}│", summary
+    return f"  {indent}│{carets}│", summary
+
+
+def _parse_vt_sections(lines: list[str]) -> list[_ParsedVtSection]:
+    sections: list[_ParsedVtSection] = []
+    idx = 0
+    while idx < len(lines):
+        ln = lines[idx]
+        trimmed = ln.lstrip(" ")
+        if trimmed.startswith("size="):
+            sections.append(_ParsedVtSection(header=trimmed))
+            idx += 1
+            continue
+        if (cols := _top_border_cols(ln, diff_prefixed=False)) is not None:
+            if (
+                sections
+                and sections[-1].box_cols is None
+                and not sections[-1].rows
+                and not sections[-1].has_styles_block
+            ):
+                sections[-1].box_cols = cols
+            else:
+                sections.append(_ParsedVtSection(box_cols=cols))
+            idx += 1
+            continue
+        if (row := _box_interior(ln, diff_prefixed=False)) is not None:
+            if not sections:
+                sections.append(_ParsedVtSection())
+            sections[-1].rows.append(row)
+            idx += 1
+            continue
+        if trimmed == "styles:":
+            styles_indent = ln[: len(ln) - len(trimmed)]
+            if not sections or sections[-1].has_styles_block:
+                sections.append(_ParsedVtSection())
+            sec = sections[-1]
+            sec.has_styles_block = True
+            entry_prefix = f"{styles_indent}  "
+            idx += 1
+            while idx < len(lines):
+                st_ln = lines[idx]
+                st_trimmed = st_ln.lstrip(" ")
+                if (
+                    st_ln.startswith(entry_prefix)
+                    and st_trimmed
+                    and not st_trimmed.startswith("'''")
+                ):
+                    sec.styles.append(st_ln.strip())
+                    idx += 1
+                else:
+                    break
+            continue
+        idx += 1
+    return sections
+
+
+def _format_styles_summary(exp_norm: list[str], act_norm: list[str]) -> str | None:
+    if exp_norm == act_norm:
+        return None
+    exp_set = set(exp_norm)
+    act_set = set(act_norm)
+    exp_only = [s for s in exp_norm if s not in act_set]
+    act_only = [s for s in act_norm if s not in exp_set]
+    if not exp_only and not act_only:
+        exp_only = [
+            exp_norm[i]
+            for i in range(len(exp_norm))
+            if i >= len(act_norm) or exp_norm[i] != act_norm[i]
+        ]
+        act_only = [
+            act_norm[i]
+            for i in range(len(act_norm))
+            if i >= len(exp_norm) or act_norm[i] != exp_norm[i]
+        ]
+
+    def _fmt_side(side: list[str]) -> str:
+        if not side:
+            return "(none)"
+        head = ", ".join(side[:3])
+        return f"{head} (+{len(side) - 3} more)" if len(side) > 3 else head
+
+    return f"styles: {_fmt_side(exp_only)} -> {_fmt_side(act_only)}"
 
 
 def format_vt_diff_lines(
@@ -1395,56 +1501,74 @@ def format_vt_diff_lines(
     """
     exp_lines = snapshot_data.splitlines()
     act_lines = serialized_data.splitlines()
-    box_cols = next(
+    default_box_cols = next(
         (
-            len(ln) - 2
+            cols
             for ln in (*exp_lines, *act_lines)
-            if ln.startswith("┌") and ln.endswith("┐")
+            if (cols := _top_border_cols(ln, diff_prefixed=False)) is not None
         ),
         None,
     )
+    exp_sections = _parse_vt_sections(exp_lines)
+    act_sections = _parse_vt_sections(act_lines)
 
     summaries: list[str] = []
-    if exp_lines and act_lines and exp_lines[0] != act_lines[0]:
+    if exp_sections and act_sections:
+        for sec_e, sec_a in zip(exp_sections, act_sections, strict=False):
+            if (
+                sec_e.header is not None
+                and sec_a.header is not None
+                and sec_e.header != sec_a.header
+                and len(summaries) < 4
+            ):
+                summaries.append(f"header: {sec_e.header} -> {sec_a.header}")
+    elif (
+        not exp_sections
+        and not act_sections
+        and exp_lines
+        and act_lines
+        and exp_lines[0] != act_lines[0]
+    ):
         summaries.append(f"header: {exp_lines[0]} -> {act_lines[0]}")
 
-    exp_boxes = [b for ln in exp_lines if (b := _box_interior(ln)) is not None]
-    act_boxes = [b for ln in act_lines if (b := _box_interior(ln)) is not None]
-    caret_by_pair: dict[tuple[str, str], str] = {}
-    for r_idx in range(min(len(exp_boxes), len(act_boxes))):
-        if exp_boxes[r_idx] != act_boxes[r_idx]:
-            caret, summ = _row_col_caret_and_summary(
-                exp_boxes[r_idx],
-                act_boxes[r_idx],
-                r_idx,
-                box_cols=box_cols,
-            )
-            if caret:
-                caret_by_pair[(exp_boxes[r_idx], act_boxes[r_idx])] = caret
-            if summ and len(summaries) < 4:
-                summaries.append(summ)
+    caret_by_pair: dict[tuple[str, str, str], str] = {}
+    for sec_e, sec_a in zip(exp_sections, act_sections, strict=False):
+        sec_cols = (
+            sec_a.box_cols
+            if sec_a.box_cols is not None
+            else (sec_e.box_cols if sec_e.box_cols is not None else default_box_cols)
+        )
+        for r_idx in range(min(len(sec_e.rows), len(sec_a.rows))):
+            _, exp_body = sec_e.rows[r_idx]
+            act_indent, act_body = sec_a.rows[r_idx]
+            if exp_body != act_body:
+                caret, summ = _row_col_caret_and_summary(
+                    exp_body,
+                    act_body,
+                    r_idx,
+                    box_cols=sec_cols,
+                    indent=act_indent,
+                )
+                if caret:
+                    caret_by_pair[(act_indent, exp_body, act_body)] = caret
+                if summ and len(summaries) < 4:
+                    summaries.append(summ)
 
-    if "styles:" in exp_lines or "styles:" in act_lines:
-        exp_st = (
-            exp_lines[exp_lines.index("styles:") + 1 :]
-            if "styles:" in exp_lines
-            else []
-        )
-        act_st = (
-            act_lines[act_lines.index("styles:") + 1 :]
-            if "styles:" in act_lines
-            else []
-        )
-        if exp_st != act_st and len(summaries) < 5:
-            summaries.append(f"styles: {exp_st!r} -> {act_st!r}")
+    for sec_e, sec_a in zip(exp_sections, act_sections, strict=False):
+        st_summ = _format_styles_summary(sec_e.styles, sec_a.styles)
+        if st_summ is not None and len(summaries) < 5:
+            summaries.append(st_summ)
 
     raw = [ln for ln in difflib.ndiff(exp_lines, act_lines) if not ln.startswith("? ")]
     body_out: list[str] = []
+    active_box_cols = default_box_cols
     idx = 0
     while idx < len(raw):
         if raw[idx].startswith("  "):
             start = idx
             while idx < len(raw) and raw[idx].startswith("  "):
+                if (cols := _top_border_cols(raw[idx], diff_prefixed=True)) is not None:
+                    active_box_cols = cols
                 idx += 1
             block = raw[start:idx]
             if context_lines > 0:
@@ -1456,37 +1580,101 @@ def format_vt_diff_lines(
                     )
             continue
 
-        ln = raw[idx]
-        if ln.startswith("- ") and idx + 1 < len(raw) and raw[idx + 1].startswith("+ "):
-            nxt = raw[idx + 1]
-            if (
-                color
-                and snapshot_style_fn is not None
-                and received_style_fn is not None
-            ):
-                body_out.extend([snapshot_style_fn(ln), received_style_fn(nxt)])
-            else:
-                body_out.extend([ln, nxt])
-                b_old, b_new = _box_interior(ln), _box_interior(nxt)
-                if b_old is not None and b_new is not None:
-                    caret_ln = (
-                        caret_by_pair.get((b_old, b_new))
-                        or _row_col_caret_and_summary(
-                            b_old, b_new, 0, box_cols=box_cols
-                        )[0]
-                    )
-                    if caret_ln:
-                        body_out.append(caret_ln)
-            idx += 2
+        minus_start = idx
+        while idx < len(raw) and raw[idx].startswith("- "):
+            if (cols := _top_border_cols(raw[idx], diff_prefixed=True)) is not None:
+                active_box_cols = cols
+            idx += 1
+        minus_run = raw[minus_start:idx]
+
+        plus_start = idx
+        while idx < len(raw) and raw[idx].startswith("+ "):
+            if (cols := _top_border_cols(raw[idx], diff_prefixed=True)) is not None:
+                active_box_cols = cols
+            idx += 1
+        plus_run = raw[plus_start:idx]
+
+        if not minus_run and not plus_run:
+            body_out.append(raw[idx])
+            idx += 1
             continue
 
-        if color and snapshot_style_fn is not None and ln.startswith("- "):
-            body_out.append(snapshot_style_fn(ln))
-        elif color and received_style_fn is not None and ln.startswith("+ "):
-            body_out.append(received_style_fn(ln))
+        minus_rows = [b for ln in minus_run if (b := _box_interior(ln)) is not None]
+        plus_rows = [b for ln in plus_run if (b := _box_interior(ln)) is not None]
+        if (
+            minus_run
+            and plus_run
+            and len(minus_rows) == len(minus_run)
+            and len(plus_rows) == len(plus_run)
+            and len({ind for ind, _ in (*minus_rows, *plus_rows)}) == 1
+        ):
+            hunk_prof = (
+                Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+                if any(
+                    _is_cjk_row(body, active_box_cols)
+                    for _, body in (*minus_rows, *plus_rows)
+                )
+                else DEFAULT_PROFILE
+            )
+            widths = {
+                len(_expand_row_cols(body, hunk_prof))
+                for _, body in (*minus_rows, *plus_rows)
+            }
+            if len(widths) == 1:
+                color_pair = (
+                    color
+                    and snapshot_style_fn is not None
+                    and received_style_fn is not None
+                )
+                paired = min(len(minus_run), len(plus_run))
+                for i in range(paired):
+                    m_ln, p_ln = minus_run[i], plus_run[i]
+                    row_indent, b_old = minus_rows[i]
+                    _, b_new = plus_rows[i]
+                    if (
+                        color_pair
+                        and snapshot_style_fn is not None
+                        and received_style_fn is not None
+                    ):
+                        body_out.extend(
+                            [snapshot_style_fn(m_ln), received_style_fn(p_ln)]
+                        )
+                    else:
+                        body_out.extend([m_ln, p_ln])
+                        caret_ln = (
+                            caret_by_pair.get((row_indent, b_old, b_new))
+                            or _row_col_caret_and_summary(
+                                b_old,
+                                b_new,
+                                0,
+                                box_cols=active_box_cols,
+                                indent=row_indent,
+                            )[0]
+                        )
+                        if caret_ln:
+                            body_out.append(caret_ln)
+                if color_pair and snapshot_style_fn is not None:
+                    body_out.extend(
+                        snapshot_style_fn(m_ln) for m_ln in minus_run[paired:]
+                    )
+                else:
+                    body_out.extend(minus_run[paired:])
+                if color_pair and received_style_fn is not None:
+                    body_out.extend(
+                        received_style_fn(p_ln) for p_ln in plus_run[paired:]
+                    )
+                else:
+                    body_out.extend(plus_run[paired:])
+                continue
+
+        if color and snapshot_style_fn is not None:
+            body_out.extend(snapshot_style_fn(m_ln) for m_ln in minus_run)
         else:
-            body_out.append(ln)
-        idx += 1
+            body_out.extend(minus_run)
+        if color and received_style_fn is not None:
+            body_out.extend(received_style_fn(p_ln) for p_ln in plus_run)
+        else:
+            body_out.extend(plus_run)
 
     return [*summaries, *body_out] if summaries and context_lines > 0 else body_out
 

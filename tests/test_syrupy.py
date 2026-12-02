@@ -643,3 +643,73 @@ def test_snapshot_marker_follows_the_effective_fixture(tmp_path: pathlib.Path) -
     assert run.returncode == 0, run.stdout + run.stderr
     assert "2 passed, 1 deselected" in run.stdout
     assert "test_wrapped" in next(tmp_path.rglob("*.ambr")).read_text(encoding="utf-8")
+
+
+def test_vt_snapshot_extension_dict_and_multi_box_diff_lines() -> None:
+    """``VtSnapshotExtension.diff_lines`` pairs indented ``dict`` boxes."""
+    t_old = Terminal(rows=3, cols=24)
+    t_old.feed(
+        b"\x1b[32mCloning into alpha...\x1b[0m\r\nReceiving: 12%\r\nSyncing [0/2]"
+    )
+    t_new = Terminal(rows=3, cols=24)
+    t_new.feed(
+        b"\x1b[32m+ Synced alpha\x1b[0m\r\n"
+        b"\x1b[31mx Failed beta\x1b[0m\r\n"
+        b"Summary: 2 repos"
+    )
+
+    ext = VtSnapshotExtension()
+    lines = format_vt_diff_lines(
+        ext.serialize({"step": vt_screen(t_new)}),
+        ext.serialize({"step": vt_screen(t_old)}),
+    )
+    expected_hdr = (
+        "header: size=24x3 cursor=(2,13,vis=True) alt=False modes=[] -> "
+        "size=24x3 cursor=(2,16,vis=True) alt=False modes=[]"
+    )
+    assert lines[:5] == [
+        expected_hdr,
+        "row 0 cols 0..21: 'Cloning into alpha...' -> '+ Synced alpha       '",
+        "row 1 cols 0..14: 'Receiving: 12%' -> 'x Failed beta '",
+        "row 2 cols 1..16: 'yncing [0/2]   ' -> 'ummary: 2 repos'",
+        "styles: r0[0..21]: fg=green -> r0[0..14]: fg=green, r1[0..13]: fg=red",
+    ]
+    r0_idx = lines.index("-     │Cloning into alpha...   │")
+    assert lines[r0_idx : r0_idx + 9] == [
+        "-     │Cloning into alpha...   │",
+        "+     │+ Synced alpha          │",
+        "      │^^^^^^^^^^^^^ ^^^^^^^   │",
+        "-     │Receiving: 12%          │",
+        "+     │x Failed beta           │",
+        "      │^^^^ ^^^^^^^^^          │",
+        "-     │Syncing [0/2]           │",
+        "+     │Summary: 2 repos        │",
+        "      │ ^^^^^^^^^^^^^^^        │",
+    ]
+
+    ext_diff = list(
+        ext.diff_lines(
+            ext.serialize({"step": vt_screen(t_new)}),
+            ext.serialize({"step": vt_screen(t_old)}),
+        )
+    )
+    assert any(ln.startswith("header: size=24x3 ") for ln in ext_diff)
+    assert any(ln.startswith("row 0 cols 0..21: ") for ln in ext_diff)
+    assert any(ln.startswith("styles: r0[0..21]: fg=green -> ") for ln in ext_diff)
+    if not sys.stdout.isatty():
+        assert ext_diff == lines
+
+    t_fixed = Terminal(rows=2, cols=10)
+    t_fixed.feed(b"\x1b[32mREADY\x1b[0m\r\nok")
+    t_sec_old = Terminal(rows=2, cols=10)
+    t_sec_old.feed(b"\x1b[32mREADY\x1b[0m\r\nwait")
+    t_sec_new = Terminal(rows=2, cols=10)
+    t_sec_new.feed(b"\x1b[31mERROR\x1b[0m\r\ndone")
+
+    multi_lines = format_vt_diff_lines(
+        ext.serialize({"first": vt_screen(t_fixed), "second": vt_screen(t_sec_new)}),
+        ext.serialize({"first": vt_screen(t_fixed), "second": vt_screen(t_sec_old)}),
+    )
+    assert "row 0 cols 0..5: 'READY' -> 'ERROR'" in multi_lines
+    assert "row 1 cols 0..4: 'wait' -> 'done'" in multi_lines
+    assert "styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in multi_lines

@@ -809,6 +809,120 @@ def test_libvt_testing_serializer_runs_without_syrupy_or_pytest() -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_format_vt_diff_lines_multirow_pairing_and_style_deltas() -> None:
+    """Multi-row ``ndiff`` hunks pair row-by-row and ``styles:`` shows deltas."""
+    t_old = Terminal(rows=3, cols=24)
+    t_old.feed(
+        b"\x1b[32mCloning into alpha...\x1b[0m\r\nReceiving: 12%\r\nSyncing [0/2]"
+    )
+    t_new = Terminal(rows=3, cols=24)
+    t_new.feed(
+        b"\x1b[32m+ Synced alpha\x1b[0m\r\n"
+        b"\x1b[31mx Failed beta\x1b[0m\r\n"
+        b"Summary: 2 repos"
+    )
+
+    diff = format_vt_diff_lines(
+        serialize_vt_snapshot(t_new),
+        serialize_vt_snapshot(t_old),
+    )
+    expected_hdr = (
+        "header: size=24x3 cursor=(2,13,vis=True) alt=False modes=[] -> "
+        "size=24x3 cursor=(2,16,vis=True) alt=False modes=[]"
+    )
+    assert diff[:5] == [
+        expected_hdr,
+        "row 0 cols 0..21: 'Cloning into alpha...' -> '+ Synced alpha       '",
+        "row 1 cols 0..14: 'Receiving: 12%' -> 'x Failed beta '",
+        "row 2 cols 1..16: 'yncing [0/2]   ' -> 'ummary: 2 repos'",
+        "styles: r0[0..21]: fg=green -> r0[0..14]: fg=green, r1[0..13]: fg=red",
+    ]
+
+    r0_idx = diff.index("- │Cloning into alpha...   │")
+    assert diff[r0_idx : r0_idx + 9] == [
+        "- │Cloning into alpha...   │",
+        "+ │+ Synced alpha          │",
+        "  │^^^^^^^^^^^^^ ^^^^^^^   │",
+        "- │Receiving: 12%          │",
+        "+ │x Failed beta           │",
+        "  │^^^^ ^^^^^^^^^          │",
+        "- │Syncing [0/2]           │",
+        "+ │Summary: 2 repos        │",
+        "  │ ^^^^^^^^^^^^^^^        │",
+    ]
+
+    colored = format_vt_diff_lines(
+        serialize_vt_snapshot(t_new),
+        serialize_vt_snapshot(t_old),
+        color=True,
+        snapshot_style_fn=lambda s: f"OLD<{s}>",
+        received_style_fn=lambda s: f"NEW<{s}>",
+    )
+    c0_idx = colored.index("OLD<- │Cloning into alpha...   │>")
+    assert colored[c0_idx : c0_idx + 6] == [
+        "OLD<- │Cloning into alpha...   │>",
+        "NEW<+ │+ Synced alpha          │>",
+        "OLD<- │Receiving: 12%          │>",
+        "NEW<+ │x Failed beta           │>",
+        "OLD<- │Syncing [0/2]           │>",
+        "NEW<+ │Summary: 2 repos        │>",
+    ]
+
+    t_tall = Terminal(rows=4, cols=24)
+    t_tall.feed(
+        b"\x1b[32m+ Synced alpha\x1b[0m\r\n"
+        b"\x1b[31mx Failed beta\x1b[0m\r\n"
+        b"Summary: 2 repos\r\n"
+        b"Done."
+    )
+    diff_tall = format_vt_diff_lines(
+        serialize_vt_snapshot(t_tall),
+        serialize_vt_snapshot(t_old),
+    )
+    tall_idx = diff_tall.index("+ │Done.                   │")
+    assert not diff_tall[tall_idx + 1].lstrip(" ").startswith("│^")
+
+    t_many_a = Terminal(rows=5, cols=10)
+    t_many_a.feed(b"\x1b[1mKEEP\x1b[0m\r\n\x1b[31mA\x1b[0m")
+    t_many_b = Terminal(rows=5, cols=10)
+    t_many_b.feed(
+        b"\x1b[1mKEEP\x1b[0m\r\n"
+        b"\x1b[32mB\x1b[0m\r\n"
+        b"\x1b[33mC\x1b[0m\r\n"
+        b"\x1b[34mD\x1b[0m\r\n"
+        b"\x1b[35mE\x1b[0m"
+    )
+    diff_many = format_vt_diff_lines(
+        serialize_vt_snapshot(t_many_b),
+        serialize_vt_snapshot(t_many_a),
+    )
+    styles_ln = next(ln for ln in diff_many if ln.startswith("styles: "))
+    assert "KEEP" not in styles_ln and "r0[0..4]: bold" not in styles_ln
+    assert styles_ln == (
+        "styles: r1[0..1]: fg=red -> "
+        "r1[0..1]: fg=green, r2[0..1]: fg=yellow, r3[0..1]: fg=blue (+1 more)"
+    )
+
+    t_plain = Terminal(rows=1, cols=10)
+    t_plain.feed(b"PLAIN")
+    t_styled = Terminal(rows=1, cols=10)
+    t_styled.feed(b"\x1b[32mPLAIN\x1b[0m")
+    assert "styles: (none) -> r0[0..5]: fg=green" in format_vt_diff_lines(
+        serialize_vt_snapshot(t_styled),
+        serialize_vt_snapshot(t_plain),
+    )
+    assert "styles: r0[0..5]: fg=green -> (none)" in format_vt_diff_lines(
+        serialize_vt_snapshot(t_plain),
+        serialize_vt_snapshot(t_styled),
+    )
+    reordered_a = "styles:\n  r0[0..1]: fg=red\n  r1[0..1]: fg=blue"
+    reordered_b = "styles:\n  r1[0..1]: fg=blue\n  r0[0..1]: fg=red"
+    assert (
+        "styles: r0[0..1]: fg=red, r1[0..1]: fg=blue -> "
+        "r1[0..1]: fg=blue, r0[0..1]: fg=red"
+    ) in format_vt_diff_lines(reordered_b, reordered_a)
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("tmux") is None,
     reason="POSIX tmux binary required",

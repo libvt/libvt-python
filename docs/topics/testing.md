@@ -298,7 +298,7 @@ carets (or ANSI-styled lines when callbacks are supplied):
 ... )
 >>> print("\n".join(diff[:3]))
 row 0 cols 6..10: 'PASS' -> 'FAIL'
-styles: ['  r0[0..10]: fg=green'] -> ['  r0[0..10]: fg=red']
+styles: r0[0..10]: fg=green -> r0[0..10]: fg=red
   size=12x1 cursor=(0,10,vis=True) alt=False modes=[]
 ```
 
