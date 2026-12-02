@@ -7,6 +7,7 @@ import importlib.metadata
 import importlib.util
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -17,7 +18,7 @@ from libvt.contrib.syrupy import (
     get_vt_snapshot_extension,
 )
 from libvt.terminal import Snapshot, Terminal
-from libvt.testing import format_vt_diff_lines, vt_screen
+from libvt.testing import format_vt_diff_lines, serialize_vt_snapshot, vt_screen
 
 
 def _child_env() -> dict[str, str]:
@@ -146,6 +147,32 @@ def test_configure_lru_cache_and_nested_containers() -> None:
     assert c1 is c2
     assert c1.configure(scrubbers=())._scrubbers == ()
 
+    class _UnhashablePathLike:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __init__(self, raw: str) -> None:
+            self._raw = raw
+
+        def __fspath__(self) -> str:
+            return self._raw
+
+    p_dir = pathlib.PurePosixPath("/tmp/work[0]/c++")
+    cp1 = ext_cls.configure(scrubbers=[(p_dir, "<WORK>")])
+    cp2 = ext_cls.configure(
+        scrubbers=[(_UnhashablePathLike("/tmp/work[0]/c++"), "<WORK>")]
+    )
+    assert cp1 is cp2
+    t_path = Terminal(rows=1, cols=32)
+    t_path.feed_str("log=/tmp/work[0]/c++/run.log")
+    assert "│log=<WORK>/run.log" in cp1().serialize(t_path)
+
+    class _EmptyPath:
+        def __fspath__(self) -> str:
+            return ""
+
+    with pytest.raises(ValueError, match="must not be empty"):
+        ext_cls.configure(scrubbers=[(_EmptyPath(), "<TMP>")])
+
     t_prev = Terminal(rows=2, cols=14)
     t_prev.feed(b"Menu: [A]  B")
     t_next = Terminal(rows=2, cols=14)
@@ -166,6 +193,79 @@ def test_configure_lru_cache_and_nested_containers() -> None:
 
     with pytest.raises(AttributeError):
         _ = __import__("libvt.contrib.syrupy", fromlist=["_missing"])._missing
+
+
+def test_configure_pathlike_and_unhashable_scrubbers(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``VtSnapshotExtension.configure()`` normalizes ``PathLike`` scrubbers."""
+
+    class _UnhashablePath(os.PathLike[str]):
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+        def __fspath__(self) -> str:
+            return self.path
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, _UnhashablePath) and self.path == other.path
+
+    work_dir = tmp_path / "run[0]" / "c++"
+    unhashable = _UnhashablePath(os.fspath(work_dir))
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(unhashable)
+
+    win_tmp = pathlib.PureWindowsPath(r"C:\Temp\job")
+    scrubbers = [(unhashable, "<WORK>"), (win_tmp, "<WTMP>")]
+    ext_a = VtSnapshotExtension.configure(scrubbers=scrubbers)
+    ext_b = VtSnapshotExtension.configure(
+        scrubbers=[
+            (_UnhashablePath(os.fspath(work_dir)), "<WORK>"),
+            (pathlib.PureWindowsPath(r"c:\Temp\job"), "<WTMP>"),
+        ],
+    )
+    assert ext_a is ext_b
+    assert ext_a.configure() is ext_a
+    assert (
+        VtSnapshotExtension.configure(
+            scrubbers=[
+                (unhashable, "<WORK>"),
+                (pathlib.PureWindowsPath(r"C:\temp\job"), "<WTMP>"),
+            ]
+        )
+        is not ext_a
+    )
+
+    uri = "file:///C:/Temp/job"
+    lines = [f"work={work_dir}/run.log", "win=c:/Temp/job/a.log", f"uri={uri}/a.log"]
+    term = Terminal(rows=3, cols=2 * max(map(len, lines)))
+    term.feed_str("\r\n".join(lines))
+    rendered = ext_a().serialize(term)
+    assert rendered == serialize_vt_snapshot(term, scrubbers=scrubbers)
+    assert "│work=<WORK>/run.log" in rendered
+    assert "│win=<WTMP>/a.log" in rendered
+    assert f"│uri={uri}/a.log" in rendered
+    explicit = ext_a().serialize(vt_screen(term, scrubbers=[(re.escape(uri), "<URI>")]))
+    assert "│uri=<URI>/a.log" in explicit
+
+
+def test_configure_scrubber_pattern_validation() -> None:
+    """Reject invalid scrubbers before looking up the configured extension."""
+
+    class _EmptyPath:
+        def __fspath__(self) -> str:
+            return ""
+
+    class _BytesPath:
+        def __fspath__(self) -> bytes:
+            return b"/tmp/raw"
+
+    with pytest.raises(ValueError, match="must not be empty"):
+        VtSnapshotExtension.configure(scrubbers=[(_EmptyPath(), "<TMP>")])
+    with pytest.raises(TypeError, match="PathLike"):
+        VtSnapshotExtension.configure(scrubbers=[(_BytesPath(), "<TMP>")])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="scrubber"):
+        VtSnapshotExtension.configure(scrubbers=[(123, "<X>")])  # ty: ignore[invalid-argument-type]
 
 
 def test_default_pytest_truncation_pty_colors_and_ci_carets(

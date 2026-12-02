@@ -5,10 +5,12 @@ from __future__ import annotations
 import collections.abc
 import difflib
 import itertools
+import os
+import pathlib
 import re
 import textwrap
 import typing as t
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from libvt._ucd import (
     WidthRole,
@@ -403,7 +405,52 @@ class _SupportsCaptureVt(t.Protocol):
     def capture_vt(self) -> TmuxCaptureResult: ...
 
 
-type ScrubberSpec = tuple[str | re.Pattern[str], str]
+type ScrubberSpec = tuple[str | re.Pattern[str] | os.PathLike[str], str]
+
+
+_URI = re.compile(
+    r"(?<![A-Za-z0-9+./\\-])[A-Za-z][A-Za-z0-9+.-]*:"
+    r"""[^\s\x00-\x1f\x7f<>"\\^`{|}]*"""
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _PathPattern:
+    """Match a filesystem spelling in the text between URI tokens."""
+
+    pattern: re.Pattern[str]
+    drive_spelling: bool
+
+    def outside_uris(
+        self, text: str, before: str
+    ) -> collections.abc.Iterator[tuple[int, int]]:
+        scope = before + text
+        offset = len(before)
+        start = 0
+        for uri in _URI.finditer(scope, offset):
+            # A matching Windows drive can begin with the same bytes as a URI scheme.
+            if (
+                self.drive_spelling
+                and self.pattern.match(scope, uri.start())
+                and not scope.startswith("//", uri.start() + 2)
+            ):
+                continue
+            yield start, uri.start() - offset
+            start = uri.end() - offset
+        yield start, len(text)
+
+
+type _CompiledScrubbers = tuple[tuple[re.Pattern[str] | _PathPattern, str], ...]
+# A URI column can carry the start column of an ambiguous drive spelling.
+type _UriColumns = dict[int, int | None]
+
+
+@dataclass(slots=True)
+class _UriContext:
+    before: str = ""
+    columns: _UriColumns = field(default_factory=dict)
+
+
 type VtTarget = (
     Terminal
     | Snapshot
@@ -432,8 +479,8 @@ class VtScreenView:
         Optional baseline terminal or snapshot target; when set, serialization
         emits only the compact contextual delta from *diff* to *target*.
     scrubbers : tuple[ScrubberSpec, ...]
-        Regex ``(pattern, replacement)`` pairs applied on top of any caller or
-        extension scrubbers to the text of each visible row.
+        Regex or literal path pairs applied after caller or extension scrubbers.
+        The view resolves each path once. Equality uses the compiled rules.
     region : tuple[int, int, int, int] | None
         Optional ``(start_row, end_row, start_col, end_col)`` slice extracted
         from *target* (and *diff* when given) prior to serialization.
@@ -461,10 +508,17 @@ class VtScreenView:
 
     target: VtTarget
     diff: VtTarget | VtScreenView | None = None
-    scrubbers: tuple[ScrubberSpec, ...] = ()
+    scrubbers: tuple[ScrubberSpec, ...] = field(default=(), compare=False)
     region: tuple[int, int, int, int] | None = None
     include_styles: bool | None = None
     include_cursor_shape: bool | None = None
+    _compiled_scrubbers: _CompiledScrubbers = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Bind path providers for equality and for both frames of a diff."""
+        object.__setattr__(
+            self, "_compiled_scrubbers", _compile_scrubbers(self.scrubbers)
+        )
 
 
 def vt_screen(
@@ -486,7 +540,7 @@ def vt_screen(
         Previous terminal or snapshot state; when provided, serializes only the
         contextual diff between *diff* and *target* (``"(unchanged)"`` when equal).
     scrubbers : Sequence[ScrubberSpec], optional
-        Additional ``(pattern, replacement)`` scrubbers applied within each row.
+        Additional :type:`ScrubberSpec` pairs applied within each visible row.
     region : tuple[int, int, int, int] | None, optional
         Half-open ``(start_row, end_row, start_col, end_col)`` viewport slice.
         Replacement glyphs use the source frame's width settings.
@@ -528,13 +582,48 @@ class _CellMeta:
     source: tuple[int, Cell] | None = None
 
 
+def _compile_scrubber_pattern(
+    pat: str | re.Pattern[str] | os.PathLike[str],
+) -> re.Pattern[str] | _PathPattern:
+    if isinstance(pat, str):
+        return re.compile(pat)
+    if isinstance(pat, re.Pattern):
+        if not isinstance(pat.pattern, str):
+            msg = "Expected str regex pattern for scrubber, got bytes pattern"
+            raise TypeError(msg)
+        return pat
+    if isinstance(pat, os.PathLike):
+        raw: str | bytes = os.fspath(pat)
+        if not isinstance(raw, str):
+            msg = f"Expected str path from PathLike scrubber, got {type(raw).__name__}"
+            raise TypeError(msg)
+        if not raw:
+            msg = "PathLike scrubber path must not be empty"
+            raise ValueError(msg)
+        windows = isinstance(pat, pathlib.PureWindowsPath)
+        drive_spelling = (
+            raw[1:2] == ":"
+            and raw[0].isascii()
+            and raw[0].isalpha()
+            and (windows or raw[2:3] == "\\")
+        )
+        if windows:
+            parts = raw.replace("\\", "/").split("/")
+            pattern = r"[\\/]".join(re.escape(part) for part in parts)
+            if drive_spelling:
+                letter = raw[0].lower()
+                pattern = f"[{letter}{letter.upper()}]{pattern[1:]}"
+        else:
+            pattern = re.escape(raw)
+        return _PathPattern(re.compile(pattern), drive_spelling=drive_spelling)
+    msg = f"Expected str, re.Pattern, or os.PathLike scrubber, got {type(pat).__name__}"
+    raise TypeError(msg)
+
+
 def _compile_scrubbers(
     scrubbers: collections.abc.Sequence[ScrubberSpec],
-) -> tuple[tuple[re.Pattern[str], str], ...]:
-    return tuple(
-        (re.compile(pat) if isinstance(pat, str) else pat, repl)
-        for pat, repl in scrubbers
-    )
+) -> _CompiledScrubbers:
+    return tuple((_compile_scrubber_pattern(pat), repl) for pat, repl in scrubbers)
 
 
 def _format_style_token(style: Style, hyperlink: Hyperlink | None) -> str:
@@ -662,15 +751,142 @@ def _cursor_text_offset(
     return pos, max(0, target_col - col)
 
 
+def _captured_uri_contexts(
+    source: Snapshot | Screen | RegionView, first: int, stop: int, col_start: int
+) -> list[_UriContext]:
+    result = [_UriContext() for _ in range(first, stop)]
+    if not result:
+        return result
+
+    # Follow only recorded wraps in the source viewport.
+    rows = tuple(source) if isinstance(source, RegionView) else source
+    start = first
+    while start > 0 and rows[start - 1].wrapped:
+        start -= 1
+    end = stop
+    while end < source.rows and rows[end - 1].wrapped:
+        end += 1
+
+    chars: list[str] = []
+    positions: list[tuple[int, int]] = []
+    for r in range(start, end):
+        row = rows[r].full_row
+        used = row.used
+        context = result[r - first] if first <= r < stop else None
+        if context is not None:
+            context.before = chars[-1][-1:] if chars else ""
+            if col_start > used:
+                context.before = " "
+        for col in range(used):
+            cell = row[col]
+            if cell.width:
+                text = sanitize_terminal_text(cell.text)
+                chars.append(text)
+                positions.extend([(r, col)] * len(text))
+                if context is not None and col < col_start <= used and text:
+                    context.before = text[-1:]
+        if row.wrapped and r + 1 < end:
+            if used < len(row):
+                # An unwritten gap still separates tokens.
+                chars.append(" ")
+                positions.append((r, used))
+            continue
+
+        chain = "".join(chars)
+        for uri in _URI.finditer(chain):
+            origin_row, origin_col = positions[uri.start()]
+            explicit_uri = chain.startswith("//", uri.start() + 2)
+            for uri_row, uri_col in positions[uri.start() : uri.end()]:
+                if first <= uri_row < stop:
+                    columns = result[uri_row - first].columns
+                    columns[uri_col] = (
+                        origin_col
+                        if uri_row == origin_row and not explicit_uri
+                        else None
+                    )
+        chars.clear()
+        positions.clear()
+    return result
+
+
+def _captured_uri_overlap(
+    match: re.Match[str],
+    cells: list[_CellMeta],
+    uri_columns: _UriColumns,
+    col_start: int,
+    *,
+    drive_spelling: bool,
+) -> int | None:
+    first = cells[match.start()].source
+    drive_col = first[0] + col_start if drive_spelling and first is not None else None
+    for index in range(match.start(), match.end()):
+        source = cells[index].source
+        if source is None:
+            continue
+        col = source[0] + col_start
+        if col in uri_columns and (drive_col is None or uri_columns[col] != drive_col):
+            return index
+    return None
+
+
+def _path_matches(
+    pattern: _PathPattern,
+    text: str,
+    cells: list[_CellMeta],
+    context: _UriContext,
+    col_start: int,
+    *,
+    edited: bool,
+) -> collections.abc.Iterator[re.Match[str]]:
+    ranges = pattern.outside_uris(text, context.before) if edited else ((0, len(text)),)
+    for start, stop in ranges:
+        while (match := pattern.pattern.search(text, start, stop)) is not None:
+            overlap = (
+                _captured_uri_overlap(
+                    match,
+                    cells,
+                    context.columns,
+                    col_start,
+                    drive_spelling=pattern.drive_spelling,
+                )
+                if context.columns
+                else None
+            )
+            if overlap is None:
+                yield match
+                start = match.end()
+            else:
+                # An overlapping candidate can start past the protected cells.
+                start = (match.start() if pattern.drive_spelling else overlap) + 1
+
+
 def _scrub_cells(
     cells: list[_CellMeta],
-    compiled: tuple[tuple[re.Pattern[str], str], ...],
+    compiled: _CompiledScrubbers,
     cursor_idx: int | None,
+    *,
+    uri_context: _UriContext | None,
+    col_start: int,
 ) -> tuple[list[_CellMeta], int | None]:
+    original = cells
     cur = cursor_idx
     for pat, raw_repl in compiled:
         repl = sanitize_terminal_text(raw_repl)
-        matches = list(pat.finditer("".join(c.ch for c in cells)))
+        text = "".join(c.ch for c in cells)
+        if isinstance(pat, _PathPattern):
+            assert uri_context is not None
+            matches = list(
+                _path_matches(
+                    pat,
+                    text,
+                    cells,
+                    uri_context,
+                    col_start,
+                    edited=cells is not original and cells != original,
+                )
+            )
+        else:
+            matches = list(pat.finditer(text))
         if not matches:
             continue
         out: list[_CellMeta] = []
@@ -762,7 +978,8 @@ def _render_scrubbed_row(
 def _render_fixed_rows(
     view: Snapshot | Screen | RegionView,
     *,
-    compiled: tuple[tuple[re.Pattern[str], str], ...],
+    compiled: _CompiledScrubbers,
+    uri_rows: collections.abc.Sequence[_UriContext],
     cur_row: int | None,
     cur_col: int,
     include_styles: bool,
@@ -783,7 +1000,14 @@ def _render_fixed_rows(
             cursor_idx, extra = _cursor_text_offset(
                 cells, cur_col, mode_2027=mode_2027, profile=profile
             )
-        scrubbed, cursor_idx = _scrub_cells(cells, compiled, cursor_idx)
+        col_start = row.columns.start
+        scrubbed, cursor_idx = _scrub_cells(
+            cells,
+            compiled,
+            cursor_idx,
+            uri_context=uri_rows[r] if uri_rows else None,
+            col_start=col_start,
+        )
         if scrubbed != cells:
             text, spans, mapped = _render_scrubbed_row(
                 scrubbed,
@@ -797,7 +1021,6 @@ def _render_fixed_rows(
                 out_col = mapped
         else:
             text = sanitize_terminal_text(row.display_text)
-            col_start = row.columns.start
             spans = [
                 f"[{run.start_col - col_start}..{run.end_col - col_start}]: "
                 f"{_format_style_token(run.style, run.hyperlink)}"
@@ -873,7 +1096,8 @@ def serialize_vt_snapshot(
         or duck-typed pane wrapper exposing ``.terminal``, ``.snapshot()``, or
         ``.capture_vt()``.
     scrubbers : Sequence[ScrubberSpec], optional
-        Regex ``(pattern, replacement)`` pairs applied to each visible row.
+        Regex or literal path pairs applied to each visible row.
+        See :type:`ScrubberSpec` for path matching rules.
         Replacements shift the rest of that row and remap its cursor column.
         Insertions shift a cursor at the insertion point with its cell.
         Text is clipped to the captured width at glyph boundaries.
@@ -893,7 +1117,10 @@ def serialize_vt_snapshot(
     ------
     TypeError
         If *target* (or a :class:`VtScreenView`'s inner target) is not a supported
-        terminal, snapshot, screen, region, or pane wrapper.
+        terminal, snapshot, screen, region, or pane wrapper, or if a pattern has
+        an invalid type.
+    ValueError
+        If a path provider returns an empty string.
 
     Examples
     --------
@@ -911,56 +1138,12 @@ def serialize_vt_snapshot(
       r0[0..5]: bold fg=green
     """
     if isinstance(target, VtScreenView):
-        merged_scrubbers = (*scrubbers, *target.scrubbers)
-        eff_styles = (
-            include_styles if target.include_styles is None else target.include_styles
+        return _serialize_view(
+            target,
+            scrubbers=_compile_scrubbers(scrubbers),
+            include_cursor_shape=include_cursor_shape,
+            include_styles=include_styles,
         )
-        eff_shape = (
-            include_cursor_shape
-            if target.include_cursor_shape is None
-            else target.include_cursor_shape
-        )
-        cur_ext = _extract_target(target.target)
-        if cur_ext is None:
-            msg = (
-                "Expected Terminal, Snapshot, Screen, RegionView, or VT pane wrapper, "
-                f"got {type(target.target).__name__}"
-            )
-            raise TypeError(msg)
-        cur_str = _serialize_extracted(
-            cur_ext,
-            region=target.region,
-            scrubbers=merged_scrubbers,
-            include_cursor_shape=eff_shape,
-            include_styles=eff_styles,
-        )
-        if target.diff is not None:
-            base_ext = _extract_target(target.diff)
-            if base_ext is None:
-                msg = (
-                    "Expected Terminal, Snapshot, Screen, RegionView, or VT pane "
-                    f"wrapper for diff, got {type(target.diff).__name__}"
-                )
-                raise TypeError(msg)
-            base_str = _serialize_extracted(
-                base_ext,
-                region=target.region,
-                scrubbers=merged_scrubbers,
-                include_cursor_shape=eff_shape,
-                include_styles=eff_styles,
-            )
-            if cur_str == base_str:
-                return "(unchanged)"
-            return "\n".join(
-                format_vt_diff_lines(
-                    cur_str,
-                    base_str,
-                    color=False,
-                    context_lines=2,
-                )
-            )
-        return cur_str
-
     extracted = _extract_target(target)
     if extracted is None:
         msg = (
@@ -970,32 +1153,97 @@ def serialize_vt_snapshot(
         raise TypeError(msg)
     return _serialize_extracted(
         extracted,
-        scrubbers=scrubbers,
+        scrubbers=_compile_scrubbers(scrubbers),
         include_cursor_shape=include_cursor_shape,
         include_styles=include_styles,
     )
+
+
+def _serialize_view(
+    target: VtScreenView,
+    *,
+    scrubbers: _CompiledScrubbers,
+    include_cursor_shape: bool,
+    include_styles: bool,
+) -> str:
+    merged_scrubbers = (*scrubbers, *target._compiled_scrubbers)
+    eff_styles = (
+        include_styles if target.include_styles is None else target.include_styles
+    )
+    eff_shape = (
+        include_cursor_shape
+        if target.include_cursor_shape is None
+        else target.include_cursor_shape
+    )
+    cur_ext = _extract_target(target.target)
+    if cur_ext is None:
+        msg = (
+            "Expected Terminal, Snapshot, Screen, RegionView, or VT pane wrapper, "
+            f"got {type(target.target).__name__}"
+        )
+        raise TypeError(msg)
+    cur_str = _serialize_extracted(
+        cur_ext,
+        region=target.region,
+        scrubbers=merged_scrubbers,
+        include_cursor_shape=eff_shape,
+        include_styles=eff_styles,
+    )
+    if target.diff is not None:
+        base_ext = _extract_target(target.diff)
+        if base_ext is None:
+            msg = (
+                "Expected Terminal, Snapshot, Screen, RegionView, or VT pane "
+                f"wrapper for diff, got {type(target.diff).__name__}"
+            )
+            raise TypeError(msg)
+        base_str = _serialize_extracted(
+            base_ext,
+            region=target.region,
+            scrubbers=merged_scrubbers,
+            include_cursor_shape=eff_shape,
+            include_styles=eff_styles,
+        )
+        if cur_str == base_str:
+            return "(unchanged)"
+        return "\n".join(
+            format_vt_diff_lines(
+                cur_str,
+                base_str,
+                color=False,
+                context_lines=2,
+            )
+        )
+    return cur_str
 
 
 def _serialize_extracted(
     extracted: tuple[Snapshot | Screen | RegionView, set[str]],
     *,
     region: tuple[int, int, int, int] | None = None,
-    scrubbers: collections.abc.Sequence[ScrubberSpec] = (),
+    scrubbers: _CompiledScrubbers = (),
     include_cursor_shape: bool = False,
     include_styles: bool = True,
 ) -> str:
     source, unexposed = extracted
-    compiled = _compile_scrubbers(scrubbers)
     profile = DEFAULT_PROFILE if isinstance(source, RegionView) else source.profile
     mode_2027 = (
         not isinstance(source, Snapshot) or Mode.GRAPHEME_CLUSTERING in source.modes
     )
     view = source if region is None else _slice_view(source, region)
+    uri_rows: collections.abc.Sequence[_UriContext] = ()
+    if any(isinstance(pattern, _PathPattern) for pattern, _ in scrubbers):
+        first = (
+            0 if region is None else slice(region[0], region[1]).indices(source.rows)[0]
+        )
+        col_start = view.columns.start if isinstance(view, RegionView) else 0
+        uri_rows = _captured_uri_contexts(source, first, first + view.rows, col_start)
 
     if isinstance(view, RegionView):
         box, style_lines, _ = _render_fixed_rows(
             view,
-            compiled=compiled,
+            compiled=scrubbers,
+            uri_rows=uri_rows,
             cur_row=None,
             cur_col=0,
             include_styles=include_styles,
@@ -1014,7 +1262,8 @@ def _serialize_extracted(
     cursor = view.cursor
     box, style_lines, cur_col = _render_fixed_rows(
         view,
-        compiled=compiled,
+        compiled=scrubbers,
+        uri_rows=uri_rows,
         cur_row=cursor.row,
         cur_col=cursor.col,
         include_styles=include_styles,
@@ -1245,12 +1494,12 @@ def format_vt_diff_lines(
 def _convert_nested(
     value: object,
     *,
-    scrubbers: tuple[ScrubberSpec, ...],
+    scrubbers: _CompiledScrubbers,
     include_cursor_shape: bool,
     include_styles: bool,
 ) -> object:
     if isinstance(value, VtScreenView):
-        return serialize_vt_snapshot(
+        return _serialize_view(
             value,
             scrubbers=scrubbers,
             include_cursor_shape=include_cursor_shape,
