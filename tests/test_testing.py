@@ -923,6 +923,52 @@ def test_format_vt_diff_lines_multirow_pairing_and_style_deltas() -> None:
     ) in format_vt_diff_lines(reordered_b, reordered_a)
 
 
+def test_format_vt_diff_lines_nested_diff_boxes_and_strict_styles() -> None:
+    """Diffing ``vt_screen(..., diff=...)`` ignores inner ``^`` carets as rows."""
+    base = Terminal(rows=2, cols=16)
+    base.feed(b"[x] api   [ ] db\r\n1 selected")
+    step1 = Terminal(rows=2, cols=16)
+    step1.feed(b"[x] api   [x] db\r\n2 selected")
+    step2 = Terminal(rows=2, cols=16)
+    step2.feed(b"[ ] api   [x] db\r\n1 selected")
+
+    d1 = serialize_vt_snapshot(vt_screen(step1, diff=base))
+    d2 = serialize_vt_snapshot(vt_screen(step2, diff=base))
+    meta_diff = format_vt_diff_lines(d2, d1)
+    assert not any(ln.startswith("row ") and "^" in ln for ln in meta_diff)
+
+    step1_r0 = Terminal(rows=2, cols=16)
+    step1_r0.feed(b"[x] api   [x] db\r\n1 selected")
+    d1_r0 = serialize_vt_snapshot(vt_screen(step1_r0, diff=base))
+    adj_diff = format_vt_diff_lines(d2, d1_r0)
+    assert not any(ln.startswith("row ") for ln in adj_diff)
+    plus_caret_idx = adj_diff.index("+   │ ^         ^    │")
+    assert adj_diff[plus_caret_idx + 1] == "    │1 selected      │"
+
+    compact_d1 = "\n".join(
+        format_vt_diff_lines(
+            serialize_vt_snapshot(step1_r0),
+            serialize_vt_snapshot(base),
+            context_lines=0,
+        )
+    )
+    compact_d2 = "\n".join(
+        format_vt_diff_lines(
+            serialize_vt_snapshot(step2),
+            serialize_vt_snapshot(base),
+            context_lines=0,
+        )
+    )
+    compact_adj = format_vt_diff_lines(compact_d2, compact_d1)
+    assert compact_adj[-1] == "+   │ ^         ^    │"
+
+    non_vt_a = "dict({\n  'cfg': '''\n    styles:\n      theme: dark\n  ''',\n})"
+    non_vt_b = "dict({\n  'cfg': '''\n    styles:\n      theme: light\n  ''',\n})"
+    assert not any(
+        ln.startswith("styles:") for ln in format_vt_diff_lines(non_vt_b, non_vt_a)
+    )
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("tmux") is None,
     reason="POSIX tmux binary required",

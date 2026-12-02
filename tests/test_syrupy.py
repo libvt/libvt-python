@@ -710,6 +710,83 @@ def test_vt_snapshot_extension_dict_and_multi_box_diff_lines() -> None:
         ext.serialize({"first": vt_screen(t_fixed), "second": vt_screen(t_sec_new)}),
         ext.serialize({"first": vt_screen(t_fixed), "second": vt_screen(t_sec_old)}),
     )
-    assert "row 0 cols 0..5: 'READY' -> 'ERROR'" in multi_lines
-    assert "row 1 cols 0..4: 'wait' -> 'done'" in multi_lines
-    assert "styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in multi_lines
+    assert "[second] row 0 cols 0..5: 'READY' -> 'ERROR'" in multi_lines
+    assert "[second] row 1 cols 0..4: 'wait' -> 'done'" in multi_lines
+    assert "[second] styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in multi_lines
+
+
+def test_vt_snapshot_extension_diff_containers_labels_and_budgets() -> None:
+    """``dict`` ``diff=`` views, key-matched pairing, and independent budgets."""
+    ext = VtSnapshotExtension()
+    base = Terminal(rows=2, cols=16)
+    base.feed(b"[x] api   [ ] db\r\n1 selected")
+    step1 = Terminal(rows=2, cols=16)
+    step1.feed(b"[x] api   [x] db\r\n1 selected")
+    step2 = Terminal(rows=2, cols=16)
+    step2.feed(b"[ ] api   [x] db\r\n1 selected")
+
+    dict_diff = format_vt_diff_lines(
+        ext.serialize({"diff": vt_screen(step2, diff=base)}),
+        ext.serialize({"diff": vt_screen(step1, diff=base)}),
+    )
+    assert not any(
+        "row " in ln and "^" in ln
+        for ln in dict_diff
+        if not ln.startswith(("  ", "- ", "+ "))
+    )
+    caret_plus = dict_diff.index("+       │ ^         ^    │")
+    assert dict_diff[caret_plus + 1] == "        │1 selected      │"
+
+    t_sec_old = Terminal(rows=2, cols=10)
+    t_sec_old.feed(b"\x1b[32mREADY\x1b[0m\r\nwait")
+    t_sec_new = Terminal(rows=2, cols=10)
+    t_sec_new.feed(b"\x1b[31mERROR\x1b[0m\r\ndone")
+
+    flipped = format_vt_diff_lines(
+        ext.serialize(
+            {
+                "step1": vt_screen(step1, diff=base),
+                "step2": vt_screen(t_sec_new),
+            }
+        ),
+        ext.serialize(
+            {
+                "step1": vt_screen(base, diff=base),
+                "step2": vt_screen(t_sec_old),
+            }
+        ),
+    )
+    assert "[step2] row 0 cols 0..5: 'READY' -> 'ERROR'" in flipped
+    assert "[step2] row 1 cols 0..4: 'wait' -> 'done'" in flipped
+    assert "[step2] styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in flipped
+    assert not any(ln.startswith("[step1] row ") for ln in flipped)
+
+    list_diff = format_vt_diff_lines(
+        ext.serialize([vt_screen(base), vt_screen(t_sec_new)]),
+        ext.serialize([vt_screen(base), vt_screen(t_sec_old)]),
+    )
+    assert "[#1] row 0 cols 0..5: 'READY' -> 'ERROR'" in list_diff
+    assert "[#1] styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in list_diff
+
+    old_panes: dict[str, object] = {"note": "styles:\n  mode: a"}
+    new_panes: dict[str, object] = {"note": "styles:\n  mode: b"}
+    for idx in range(4):
+        p_old = Terminal(rows=1, cols=10)
+        p_old.feed(b"ok")
+        p_new = Terminal(rows=1, cols=10)
+        if idx < 3:
+            p_new.feed(b"ok ")
+        else:
+            p_new.feed(b"\x1b[31mFAIL\x1b[0m")
+        old_panes[f"p{idx}"] = vt_screen(p_old)
+        new_panes[f"p{idx}"] = vt_screen(p_new)
+
+    budget_lines = format_vt_diff_lines(
+        ext.serialize(new_panes),
+        ext.serialize(old_panes),
+    )
+    hdr_summs = [ln for ln in budget_lines if "header: " in ln]
+    assert len(hdr_summs) == 2
+    assert "[p3] row 0 cols 0..4: 'ok  ' -> 'FAIL'" in budget_lines
+    assert "[p3] styles: (none) -> r0[0..4]: fg=red" in budget_lines
+    assert not any(ln.startswith("[note]") for ln in budget_lines)

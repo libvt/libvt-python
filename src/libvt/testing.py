@@ -1286,13 +1286,39 @@ def _serialize_extracted(
     return f"{out}\nstyles:\n" + "\n".join(style_lines) if style_lines else out
 
 
+_CONTAINER_KEY_RE = re.compile(r"""^\s*(?:(['"])([^'"]+)\1|(\d+))\s*:\s*(.*)$""")
+_STYLE_SPAN_RE = re.compile(r"^r\d+\[\d+\.\.\d+\]: ")
+_DIFF_STYLE_LINE_RE = re.compile(r"^[-+]\s+r\d+\[\d+\.\.\d+\]: ")
+_DIFF_BOX_MARKER_PREFIXES = (
+    "- │",
+    "+ │",
+    "- ┌",
+    "+ ┌",
+    "- └",
+    "+ └",
+    "- size=",
+    "+ size=",
+    "- styles:",
+    "+ styles:",
+)
+_NESTED_CONTAINER_PREFIXES = (
+    "dict({",
+    "list([",
+    "tuple((",
+    "set({",
+    "frozenset({",
+)
+
+
 @dataclass(slots=True)
 class _ParsedVtSection:
+    label: str | None = None
     header: str | None = None
     box_cols: int | None = None
     rows: list[tuple[str, str]] = field(default_factory=list)
     styles: list[str] = field(default_factory=list)
     has_styles_block: bool = False
+    is_diff_box: bool = False
 
 
 def _top_border_cols(line: str, *, diff_prefixed: bool = False) -> int | None:
@@ -1301,6 +1327,12 @@ def _top_border_cols(line: str, *, diff_prefixed: bool = False) -> int | None:
     if trimmed.startswith("┌") and trimmed.endswith("┐") and len(trimmed) >= 2:
         return len(trimmed) - 2
     return None
+
+
+def _is_bottom_border(line: str, *, diff_prefixed: bool = False) -> bool:
+    rest = line[2:] if diff_prefixed and line[:2] in ("- ", "+ ", "  ") else line
+    trimmed = rest.lstrip(" ")
+    return trimmed.startswith("└") and trimmed.endswith("┘") and len(trimmed) >= 2
 
 
 def _box_interior(
@@ -1370,57 +1402,239 @@ def _row_col_caret_and_summary(
     return f"  {indent}│{carets}│", summary
 
 
-def _parse_vt_sections(lines: list[str]) -> list[_ParsedVtSection]:
+def _mark_section_as_diff(
+    sections: list[_ParsedVtSection],
+    entry_sec: _ParsedVtSection | None,
+    label: str | None,
+) -> _ParsedVtSection:
+    if entry_sec is None:
+        sec = _ParsedVtSection(label=label, is_diff_box=True)
+        sections.append(sec)
+        return sec
+    entry_sec.is_diff_box = True
+    entry_sec.header = None
+    entry_sec.rows.clear()
+    entry_sec.styles.clear()
+    return entry_sec
+
+
+def _parse_vt_sections(lines: list[str]) -> tuple[list[_ParsedVtSection], int]:
     sections: list[_ParsedVtSection] = []
+    container_entries = 0
+    in_triple_quote = False
+    current_label: str | None = None
+    in_box = False
+    box_indent: str | None = None
+    entry_is_diff = False
+    entry_sec: _ParsedVtSection | None = None
     idx = 0
     while idx < len(lines):
         ln = lines[idx]
         trimmed = ln.lstrip(" ")
+        if in_triple_quote and trimmed.startswith("'''"):
+            in_triple_quote = False
+            in_box = False
+            box_indent = None
+            current_label = None
+            entry_is_diff = False
+            entry_sec = None
+            idx += 1
+            continue
+        if not in_triple_quote and not in_box:
+            if (m := _CONTAINER_KEY_RE.match(ln)) is not None:
+                key_name = m.group(2) if m.group(2) is not None else m.group(3)
+                rhs = m.group(4).strip()
+                if rhs.startswith(_NESTED_CONTAINER_PREFIXES):
+                    current_label = None
+                else:
+                    container_entries += 1
+                    current_label = key_name
+                    entry_is_diff = False
+                    entry_sec = None
+                    if rhs == "'''":
+                        in_triple_quote = True
+                idx += 1
+                continue
+            if trimmed == "'''":
+                container_entries += 1
+                in_triple_quote = True
+                current_label = None
+                entry_is_diff = False
+                entry_sec = None
+                idx += 1
+                continue
+
+        if _is_bottom_border(ln, diff_prefixed=False):
+            in_box = False
+            box_indent = None
+            idx += 1
+            continue
+
+        if (
+            trimmed.startswith(_DIFF_BOX_MARKER_PREFIXES)
+            or _DIFF_STYLE_LINE_RE.match(trimmed) is not None
+        ):
+            entry_is_diff = True
+            entry_sec = _mark_section_as_diff(sections, entry_sec, current_label)
+            idx += 1
+            continue
+
         if trimmed.startswith("size="):
-            sections.append(_ParsedVtSection(header=trimmed))
-            idx += 1
-            continue
-        if (cols := _top_border_cols(ln, diff_prefixed=False)) is not None:
-            if (
-                sections
-                and sections[-1].box_cols is None
-                and not sections[-1].rows
-                and not sections[-1].has_styles_block
-            ):
-                sections[-1].box_cols = cols
+            if entry_is_diff:
+                entry_sec = _mark_section_as_diff(sections, entry_sec, current_label)
             else:
-                sections.append(_ParsedVtSection(box_cols=cols))
+                entry_sec = _ParsedVtSection(label=current_label, header=trimmed)
+                sections.append(entry_sec)
             idx += 1
             continue
+
+        if (cols := _top_border_cols(ln, diff_prefixed=False)) is not None:
+            in_box = True
+            box_indent = ln[: len(ln) - len(trimmed)]
+            if (
+                entry_sec is not None
+                and entry_sec.box_cols is None
+                and not entry_sec.rows
+                and not entry_sec.has_styles_block
+            ):
+                entry_sec.box_cols = cols
+            elif not entry_is_diff:
+                entry_sec = _ParsedVtSection(label=current_label, box_cols=cols)
+                sections.append(entry_sec)
+            else:
+                entry_sec = _mark_section_as_diff(sections, entry_sec, current_label)
+                entry_sec.box_cols = cols
+            idx += 1
+            continue
+
         if (row := _box_interior(ln, diff_prefixed=False)) is not None:
-            if not sections:
-                sections.append(_ParsedVtSection())
-            sections[-1].rows.append(row)
+            row_indent, _ = row
+            if in_box and box_indent is not None and row_indent != box_indent:
+                entry_is_diff = True
+                entry_sec = _mark_section_as_diff(sections, entry_sec, current_label)
+            elif not entry_is_diff:
+                if entry_sec is None:
+                    entry_sec = _ParsedVtSection(label=current_label)
+                    sections.append(entry_sec)
+                entry_sec.rows.append(row)
             idx += 1
             continue
+
         if trimmed == "styles:":
             styles_indent = ln[: len(ln) - len(trimmed)]
-            if not sections or sections[-1].has_styles_block:
-                sections.append(_ParsedVtSection())
-            sec = sections[-1]
-            sec.has_styles_block = True
             entry_prefix = f"{styles_indent}  "
             idx += 1
+            matched_styles: list[str] = []
+            saw_diff_style = False
             while idx < len(lines):
                 st_ln = lines[idx]
                 st_trimmed = st_ln.lstrip(" ")
+                if _DIFF_STYLE_LINE_RE.match(st_trimmed) is not None:
+                    saw_diff_style = True
+                    idx += 1
+                    continue
                 if (
                     st_ln.startswith(entry_prefix)
-                    and st_trimmed
-                    and not st_trimmed.startswith("'''")
+                    and _STYLE_SPAN_RE.match(st_trimmed) is not None
                 ):
-                    sec.styles.append(st_ln.strip())
+                    matched_styles.append(st_trimmed.rstrip())
                     idx += 1
                 else:
                     break
+            if saw_diff_style or entry_is_diff:
+                entry_is_diff = True
+                entry_sec = _mark_section_as_diff(sections, entry_sec, current_label)
+            elif matched_styles or entry_sec is not None:
+                if entry_sec is None or entry_sec.has_styles_block:
+                    entry_sec = _ParsedVtSection(label=current_label)
+                    sections.append(entry_sec)
+                entry_sec.has_styles_block = True
+                entry_sec.styles.extend(matched_styles)
+            continue
+
+        idx += 1
+    return sections, container_entries
+
+
+def _pair_vt_sections(
+    exp_sections: list[_ParsedVtSection],
+    act_sections: list[_ParsedVtSection],
+) -> list[tuple[str, _ParsedVtSection, _ParsedVtSection]]:
+    exp_labels = [s.label for s in exp_sections]
+    act_labels = [s.label for s in act_sections]
+    if (
+        exp_sections
+        and act_sections
+        and all(lbl is not None for lbl in exp_labels)
+        and all(lbl is not None for lbl in act_labels)
+        and len(set(exp_labels)) == len(exp_labels)
+        and len(set(act_labels)) == len(act_labels)
+    ):
+        exp_by_label = {s.label: s for s in exp_sections if s.label is not None}
+        return [
+            (s_a.label, exp_by_label[s_a.label], s_a)
+            for s_a in act_sections
+            if s_a.label is not None and s_a.label in exp_by_label
+        ]
+    return [
+        (
+            s_a.label
+            if s_a.label is not None and act_labels.count(s_a.label) == 1
+            else f"#{idx}",
+            s_e,
+            s_a,
+        )
+        for idx, (s_e, s_a) in enumerate(zip(exp_sections, act_sections, strict=False))
+    ]
+
+
+def _find_diff_box_line_indices(raw: list[str]) -> set[int]:
+    diff_indices: set[int] = set()
+    box_start: int | None = None
+    box_has_inner_diff = False
+    idx = 0
+    while idx < len(raw):
+        inner = raw[idx][2:].lstrip(" ")
+        if _top_border_cols(raw[idx], diff_prefixed=True) is not None:
+            if box_start is None:
+                box_start = idx
+                box_has_inner_diff = False
+            idx += 1
+            continue
+        if box_start is not None and inner.startswith(_DIFF_BOX_MARKER_PREFIXES):
+            box_has_inner_diff = True
+        if _is_bottom_border(raw[idx], diff_prefixed=True):
+            end = idx
+            while end + 1 < len(raw) and _is_bottom_border(
+                raw[end + 1], diff_prefixed=True
+            ):
+                end += 1
+            if box_start is not None and box_has_inner_diff:
+                diff_indices.update(range(box_start, end + 1))
+            box_start = None
+            box_has_inner_diff = False
+            idx = end + 1
             continue
         idx += 1
-    return sections
+
+    for k, ln in enumerate(raw):
+        if k in diff_indices:
+            continue
+        b = _box_interior(ln, diff_prefixed=True)
+        if b is None:
+            continue
+        _, body = b
+        if "^" in body and set(body) <= {" ", "^"}:
+            prev = k - 1
+            while prev >= 0:
+                pb = _box_interior(raw[prev], diff_prefixed=True)
+                if pb is not None and "^" in pb[1] and set(pb[1]) <= {" ", "^"}:
+                    prev -= 1
+                    continue
+                break
+            if prev >= 0 and raw[prev][2:].lstrip(" ").startswith(("+ │", "- │")):
+                diff_indices.add(k)
+    return diff_indices
 
 
 def _format_styles_summary(exp_norm: list[str], act_norm: list[str]) -> str | None:
@@ -1509,35 +1723,51 @@ def format_vt_diff_lines(
         ),
         None,
     )
-    exp_sections = _parse_vt_sections(exp_lines)
-    act_sections = _parse_vt_sections(act_lines)
+    exp_sections, exp_entries = _parse_vt_sections(exp_lines)
+    act_sections, act_entries = _parse_vt_sections(act_lines)
+    paired_sections = _pair_vt_sections(exp_sections, act_sections)
+    use_section_prefix = (
+        len(exp_sections) > 1
+        or len(act_sections) > 1
+        or exp_entries > 1
+        or act_entries > 1
+    )
 
-    summaries: list[str] = []
-    if exp_sections and act_sections:
-        for sec_e, sec_a in zip(exp_sections, act_sections, strict=False):
+    header_summaries: list[str] = []
+    if exp_sections or act_sections:
+        for tag, sec_e, sec_a in paired_sections:
+            if sec_e.is_diff_box or sec_a.is_diff_box:
+                continue
             if (
                 sec_e.header is not None
                 and sec_a.header is not None
                 and sec_e.header != sec_a.header
-                and len(summaries) < 4
+                and len(header_summaries) < 2
             ):
-                summaries.append(f"header: {sec_e.header} -> {sec_a.header}")
+                prefix = f"[{tag}] " if use_section_prefix else ""
+                header_summaries.append(
+                    f"{prefix}header: {sec_e.header} -> {sec_a.header}"
+                )
     elif (
-        not exp_sections
-        and not act_sections
+        exp_entries == 0
+        and act_entries == 0
         and exp_lines
         and act_lines
         and exp_lines[0] != act_lines[0]
     ):
-        summaries.append(f"header: {exp_lines[0]} -> {act_lines[0]}")
+        header_summaries.append(f"header: {exp_lines[0]} -> {act_lines[0]}")
 
+    row_summaries: list[str] = []
     caret_by_pair: dict[tuple[str, str, str], str] = {}
-    for sec_e, sec_a in zip(exp_sections, act_sections, strict=False):
+    for tag, sec_e, sec_a in paired_sections:
+        if sec_e.is_diff_box or sec_a.is_diff_box:
+            continue
         sec_cols = (
             sec_a.box_cols
             if sec_a.box_cols is not None
             else (sec_e.box_cols if sec_e.box_cols is not None else default_box_cols)
         )
+        prefix = f"[{tag}] " if use_section_prefix else ""
         for r_idx in range(min(len(sec_e.rows), len(sec_a.rows))):
             _, exp_body = sec_e.rows[r_idx]
             act_indent, act_body = sec_a.rows[r_idx]
@@ -1551,15 +1781,21 @@ def format_vt_diff_lines(
                 )
                 if caret:
                     caret_by_pair[(act_indent, exp_body, act_body)] = caret
-                if summ and len(summaries) < 4:
-                    summaries.append(summ)
+                if summ and len(row_summaries) < 4:
+                    row_summaries.append(f"{prefix}{summ}")
 
-    for sec_e, sec_a in zip(exp_sections, act_sections, strict=False):
+    style_summaries: list[str] = []
+    for tag, sec_e, sec_a in paired_sections:
+        if sec_e.is_diff_box or sec_a.is_diff_box:
+            continue
         st_summ = _format_styles_summary(sec_e.styles, sec_a.styles)
-        if st_summ is not None and len(summaries) < 5:
-            summaries.append(st_summ)
+        if st_summ is not None and len(style_summaries) < 2:
+            prefix = f"[{tag}] " if use_section_prefix else ""
+            style_summaries.append(f"{prefix}{st_summ}")
 
+    summaries = [*header_summaries, *row_summaries, *style_summaries]
     raw = [ln for ln in difflib.ndiff(exp_lines, act_lines) if not ln.startswith("? ")]
+    diff_box_indices = _find_diff_box_line_indices(raw)
     body_out: list[str] = []
     active_box_cols = default_box_cols
     idx = 0
@@ -1604,6 +1840,7 @@ def format_vt_diff_lines(
         if (
             minus_run
             and plus_run
+            and diff_box_indices.isdisjoint(range(minus_start, idx))
             and len(minus_rows) == len(minus_run)
             and len(plus_rows) == len(plus_run)
             and len({ind for ind, _ in (*minus_rows, *plus_rows)}) == 1
