@@ -8,12 +8,12 @@ _Notes on the upcoming release will go here._
 
 ### Fixes
 
-#### Preserve indentation and spacing when scrubbing unbordered rows (#144)
+#### Restrict 2D scrubber slack absorption to box-bordered cells (#144)
 
 {func}`~libvt.testing.serialize_vt_snapshot` and {func}`~libvt.testing.vt_screen`
-keep leading indentation and non-adjacent inter-column spacing intact when
-scrubbing unbordered rows, while preserving vertical box dividers across
-multi-scrubber edits and tight 1-space or 0-space cell margins.
+leave leading indentation and interior prose spacing untouched on primary
+autowrap streams and unbordered rows, absorbing scrubber width deltas only
+within box-bordered cells on fixed-row 2D screens (`alt=True` or `!DECAWM`).
 
 ## libvt 0.0.1a5 (2026-11-30)
 

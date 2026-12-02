@@ -245,8 +245,8 @@ def test_2d_alt_screen_tui_slack_absorption_preserves_borders() -> None:
     assert "│[API]  PID=<PID>          │" in s_unb_a
 
 
-def test_unbordered_cli_scrubber_preserves_indentation_and_trailing_gaps() -> None:
-    """Unbordered 1D rows never absorb scrubber width deltas into left gaps."""
+def test_2d_only_slack_preserves_primary_streams_and_bordered_2d_cells() -> None:
+    """Primary streams keep surrounding spaces; 2D slack applies only inside boxes."""
     t_indent = Terminal(rows=1, cols=80)
     t_indent.feed(b"    Full debug log: /tmp/pytest-of-runner/pytest-12/sync.log")
     s_indent = serialize_vt_snapshot(
@@ -254,28 +254,6 @@ def test_unbordered_cli_scrubber_preserves_indentation_and_trailing_gaps() -> No
     )
     assert f"│    Full debug log: <LOG>{' ' * 55}│" in s_indent
     assert "cursor=(0,25,vis=True)" in s_indent
-
-    rendered_durations: list[str] = []
-    for dur in (b"1.2s", b"10.2s", b"100.2s"):
-        t_row = Terminal(rows=1, cols=60)
-        t_row.feed(b"  - hung-repo  -> /work/hung-repo  (" + dur + b" elapsed)")
-        rendered_durations.append(
-            serialize_vt_snapshot(vt_screen(t_row, scrubbers=[(r"\d+\.\ds", "<DUR>")]))
-        )
-    assert rendered_durations[0] == rendered_durations[1] == rendered_durations[2]
-    assert (
-        "│  - hung-repo  -> /work/hung-repo  (<DUR> elapsed)          │"
-        in (rendered_durations[0])
-    )
-    assert "cursor=(0,50,vis=True)" in rendered_durations[0]
-
-    t_alt_full = Terminal(rows=1, cols=18)
-    t_alt_full.feed(b"\x1b[?1049h\x1b[H[API]  PID=2215012")
-    s_alt_full = serialize_vt_snapshot(
-        vt_screen(t_alt_full, scrubbers=[(r"PID=\d+", "PID=<PID>")])
-    )
-    assert "│[API]  PID=<PID>  │" in s_alt_full
-    assert "cursor=(0,16,vis=True)" in s_alt_full
 
     retry_snaps: list[str] = []
     for dur in (b"0.1s", b"10.2s", b"100.2s"):
@@ -303,15 +281,27 @@ def test_unbordered_cli_scrubber_preserves_indentation_and_trailing_gaps() -> No
     assert s_short_log == s_wrapped_log
     assert "│Saved <TMP>  -- see details         │" in s_short_log
 
-    combo_scrub = [(r"pid=\d+", "pid=<PID>"), *path_scrub]
-    t_col_linux = Terminal(rows=2, cols=36)
-    t_col_linux.feed(b"pid=48210 /tmp/run-1")
-    t_col_macos = Terminal(rows=2, cols=36)
-    t_col_macos.feed(b"pid=9     /private/var/folders/zz/abcdef123456/run-1")
-    assert serialize_vt_snapshot(
-        vt_screen(t_col_linux, scrubbers=combo_scrub)
-    ) == serialize_vt_snapshot(vt_screen(t_col_macos, scrubbers=combo_scrub))
+    # Symmetric unbordered primary rows preserve double-space gaps regardless of delta.
+    pid_scrub = [(r"pid=\d+", "pid=<PID>")]
+    t_sym_short = Terminal(rows=1, cols=20)
+    t_sym_short.feed(b"pid=42  OK")
+    t_sym_long = Terminal(rows=1, cols=20)
+    t_sym_long.feed(b"pid=123456  OK")
+    s_sym_short = serialize_vt_snapshot(vt_screen(t_sym_short, scrubbers=pid_scrub))
+    s_sym_long = serialize_vt_snapshot(vt_screen(t_sym_long, scrubbers=pid_scrub))
+    assert s_sym_short == s_sym_long
+    assert "│pid=<PID>  OK       │" in s_sym_short
 
+    # Unbordered alt-screen full-width row preserves interior spacing.
+    t_alt_full = Terminal(rows=1, cols=18)
+    t_alt_full.feed(b"\x1b[?1049h\x1b[H[API]  PID=2215012")
+    s_alt_full = serialize_vt_snapshot(
+        vt_screen(t_alt_full, scrubbers=[(r"PID=\d+", "PID=<PID>")])
+    )
+    assert "│[API]  PID=<PID>  │" in s_alt_full
+    assert "cursor=(0,16,vis=True)" in s_alt_full
+
+    # Tight 1-space and 0-space bordered 2D cells and multi-scrubber 2D rows.
     worker_snaps: list[str] = []
     for pid_b in (b"9     ", b"48291 ", b"482910"):
         t_w = Terminal(rows=3, cols=25)
@@ -323,31 +313,25 @@ def test_unbordered_cli_scrubber_preserves_indentation_and_trailing_gaps() -> No
             + b" OK \xe2\x94\x82\r\n"
             + "└───────────────────────┘".encode()
         )
-        worker_snaps.append(
-            serialize_vt_snapshot(vt_screen(t_w, scrubbers=[(r"pid=\d+", "pid=<PID>")]))
-        )
+        worker_snaps.append(serialize_vt_snapshot(vt_screen(t_w, scrubbers=pid_scrub)))
     assert worker_snaps[0] == worker_snaps[1] == worker_snaps[2]
 
-    box_dur_snaps: list[str] = []
-    for dur_row in (
-        "│ (0.1s elapsed)     │",
-        "│ (10.2s elapsed)    │",
-        "│ (100.2s elapsed)   │",
-    ):
-        t_bd = Terminal(rows=1, cols=22)
-        t_bd.feed(f"\x1b[?1049h\x1b[H{dur_row}".encode())
-        box_dur_snaps.append(
-            serialize_vt_snapshot(vt_screen(t_bd, scrubbers=[(r"\d+\.\ds", "<DUR>")]))
-        )
-    assert box_dur_snaps[0] == box_dur_snaps[1] == box_dur_snaps[2]
-
-    t_tight_a = Terminal(rows=1, cols=34)
-    t_tight_a.feed("\x1b[?1049h\x1b[H│ path=/tmp/very/long/dir │ ok   │".encode())
-    t_tight_b = Terminal(rows=1, cols=34)
-    t_tight_b.feed("\x1b[?1049h\x1b[H│ path=/tmp/a             │ ok   │".encode())
+    t_tight_1_a = Terminal(rows=1, cols=34)
+    t_tight_1_a.feed("\x1b[?1049h\x1b[H│ path=/tmp/very/long/dir │ ok   │".encode())
+    t_tight_1_b = Terminal(rows=1, cols=34)
+    t_tight_1_b.feed("\x1b[?1049h\x1b[H│ path=/tmp/a             │ ok   │".encode())
     assert serialize_vt_snapshot(
-        vt_screen(t_tight_a, scrubbers=path_scrub)
-    ) == serialize_vt_snapshot(vt_screen(t_tight_b, scrubbers=path_scrub))
+        vt_screen(t_tight_1_a, scrubbers=path_scrub)
+    ) == serialize_vt_snapshot(vt_screen(t_tight_1_b, scrubbers=path_scrub))
+
+    zero_margin_scrub = [(r"/tmp/[a-z/]+", "<TMP>")]
+    t_tight_0_a = Terminal(rows=1, cols=25)
+    t_tight_0_a.feed("\x1b[?1049h\x1b[H│path=/tmp/very/long/dir│".encode())
+    t_tight_0_b = Terminal(rows=1, cols=25)
+    t_tight_0_b.feed("\x1b[?1049h\x1b[H│path=/tmp/a            │".encode())
+    assert serialize_vt_snapshot(
+        vt_screen(t_tight_0_a, scrubbers=zero_margin_scrub)
+    ) == serialize_vt_snapshot(vt_screen(t_tight_0_b, scrubbers=zero_margin_scrub))
 
     multi_scrub = [(r"pid=\d+", "pid=<PID>"), (r"\d+\.\ds", "<DUR>")]
     t_multi_a = Terminal(rows=1, cols=27)
@@ -357,6 +341,15 @@ def test_unbordered_cli_scrubber_preserves_indentation_and_trailing_gaps() -> No
     assert serialize_vt_snapshot(
         vt_screen(t_multi_a, scrubbers=multi_scrub)
     ) == serialize_vt_snapshot(vt_screen(t_multi_b, scrubbers=multi_scrub))
+
+    composed_scrub = [(r"/tmp/[^/]+", "<TMP>"), (r"run-\d+", "run-<ID>")]
+    t_comp_a = Terminal(rows=1, cols=32)
+    t_comp_a.feed("\x1b[?1049h\x1b[H│ /tmp/abcdef123/run-1   OK │".encode())
+    t_comp_b = Terminal(rows=1, cols=32)
+    t_comp_b.feed("\x1b[?1049h\x1b[H│ /tmp/x/run-999999      OK │".encode())
+    assert serialize_vt_snapshot(
+        vt_screen(t_comp_a, scrubbers=composed_scrub)
+    ) == serialize_vt_snapshot(vt_screen(t_comp_b, scrubbers=composed_scrub))
 
 
 def test_vt_screen_styles_region_sync_hold_cjk_and_errors() -> None:
@@ -450,14 +443,14 @@ def test_libvt_testing_serializer_runs_without_syrupy_or_pytest() -> None:
         "from libvt import Terminal; "
         "from libvt.testing import ("
         "format_vt_diff_lines, serialize_vt_snapshot, vt_screen); "
-        "t1, t2 = Terminal(rows=1, cols=16), Terminal(rows=1, cols=16); "
-        "t1.feed(b'pid=48210 \\x1b[1;32mPASS\\x1b[0m'); "
-        "t2.feed(b'pid=9     \\x1b[1;31mFAIL\\x1b[0m'); "
+        "t1, t2 = Terminal(rows=1, cols=18), Terminal(rows=1, cols=18); "
+        "t1.feed('\\x1b[?1049h\\x1b[H│ pid=48210 \\x1b[1;32mPASS\\x1b[0m │'.encode()); "
+        "t2.feed('\\x1b[?1049h\\x1b[H│ pid=9     \\x1b[1;31mFAIL\\x1b[0m │'.encode()); "
         "sc = [(r'pid=\\d+', 'pid=<PID>')]; "
         "s1 = serialize_vt_snapshot(vt_screen(t1, scrubbers=sc)); "
         "s2 = serialize_vt_snapshot(vt_screen(t2, scrubbers=sc)); "
         "diff = format_vt_diff_lines(s2, s1); "
-        "assert \"row 0 cols 10..14: 'PASS' -> 'FAIL'\" in diff[0], diff"
+        "assert \"row 0 cols 12..16: 'PASS' -> 'FAIL'\" in diff[0], diff"
     )
     proc = subprocess.run(
         [sys.executable, "-c", script],
