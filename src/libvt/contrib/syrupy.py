@@ -71,15 +71,202 @@ def _build_extension_class(
     include_cursor_shape: bool = False,
     include_styles: bool = True,
 ) -> type[t.Any]:
+    import difflib
+    import re
+
     from libvt.testing import (
         VtScreenView,
         _compile_scrubbers,
         _convert_nested,
         _extract_target,
+        _raw_box_interior,
+        _row_col_caret_and_summary,
         _serialize_extracted,
         _serialize_view,
         format_vt_diff_lines,
     )
+
+    amber_open_re = re.compile(r"^(?P<indent>\s*)(?:(?P<key>.+?):\s*)?'''$")
+
+    def _unquote_key(raw_key: str) -> str:
+        k = raw_key.strip()
+        return k[1:-1] if len(k) >= 2 and k[0] == k[-1] and k[0] in ("'", '"') else k
+
+    def _parse_amber_vt(
+        lines: list[str],
+    ) -> tuple[dict[str, str], set[str], dict[int, int | None]]:
+        size_blocks: dict[str, str] = {}
+        vt_keys: set[str] = set()
+        line_cols: dict[int, int | None] = {}
+        anon_idx, i, n = 0, 0, len(lines)
+        while i < n:
+            m = amber_open_re.match(lines[i])
+            if m is None:
+                if "'(unchanged)'" in lines[i] and ":" in lines[i]:
+                    vt_keys.add(_unquote_key(lines[i].split(":", 1)[0]))
+                i += 1
+                continue
+            indent, raw_key = m.group("indent"), m.group("key")
+            j = i + 1
+            while j < n and not (
+                lines[j].startswith(f"{indent}'''")
+                and lines[j].strip() in ("'''", "''',")
+            ):
+                j += 1
+            if j >= n:
+                break
+            pad = f"{indent}  "
+            dedented = [ln.removeprefix(pad) for ln in lines[i + 1 : j]]
+            if raw_key is None:
+                key = f"#{anon_idx}"
+                anon_idx += 1
+            else:
+                key = _unquote_key(raw_key)
+            if dedented and dedented[0].startswith("size="):
+                size_blocks[key] = "\n".join(dedented)
+                vt_keys.add(key)
+                b_cols = next(
+                    (
+                        len(ln) - 2
+                        for ln in dedented
+                        if ln.startswith("┌") and ln.endswith("┐")
+                    ),
+                    None,
+                )
+                for lno in range(i + 1, j):
+                    line_cols[lno] = b_cols
+            elif any(ln.startswith(("- │", "+ │", "  ┌")) for ln in dedented):
+                vt_keys.add(key)
+            i = j + 1
+        return size_blocks, vt_keys, line_cols
+
+    def _indented_box(line: str) -> tuple[int, str] | None:
+        rest = line[2:]
+        stripped = rest.lstrip(" ")
+        body = _raw_box_interior(stripped)
+        if body is None:
+            return None
+        return 2 + len(rest) - len(stripped), body
+
+    def _diff_amber_vt_containers(
+        actual_str: str,
+        expected_str: str,
+        *,
+        color: bool,
+        context_lines: int = 2,
+    ) -> list[str] | None:
+        exp_lines = expected_str.splitlines()
+        act_lines = actual_str.splitlines()
+        exp_blocks, exp_keys, exp_lcols = _parse_amber_vt(exp_lines)
+        act_blocks, act_keys, act_lcols = _parse_amber_vt(act_lines)
+        all_keys = exp_keys | act_keys
+        if not all_keys:
+            return None
+        multi = len(all_keys) > 1
+        hdr_out: list[str] = []
+        body_summs: list[str] = []
+        for key, act_b in act_blocks.items():
+            exp_b = exp_blocks.get(key)
+            if exp_b is None or exp_b == act_b:
+                continue
+            prefix = f"[{key}] " if multi else ""
+            for s_ln in format_vt_diff_lines(
+                act_b, exp_b, color=False, context_lines=2
+            ):
+                if s_ln.startswith(("  ", "- ", "+ ")):
+                    break
+                if s_ln.startswith("header: "):
+                    if len(hdr_out) < 2:
+                        hdr_out.append(f"{prefix}{s_ln}")
+                else:
+                    body_summs.append(f"{prefix}{s_ln}")
+        summaries = [*hdr_out, *body_summs]
+
+        def _style_ln(ln: str) -> str:
+            if color and ln.startswith("- "):
+                return snap_style_fn(ln)
+            if color and ln.startswith("+ "):
+                return recv_style_fn(ln)
+            return ln
+
+        tagged: list[tuple[str, int | None, int | None]] = []
+        ei, ai = 0, 0
+        for ln in difflib.ndiff(exp_lines, act_lines):
+            if ln.startswith("? "):
+                continue
+            if ln.startswith("  "):
+                tagged.append((ln, ei, ai))
+                ei += 1
+                ai += 1
+            elif ln.startswith("- "):
+                tagged.append((ln, ei, None))
+                ei += 1
+            else:
+                tagged.append((ln, None, ai))
+                ai += 1
+
+        body_out: list[str] = []
+        idx = 0
+        while idx < len(tagged):
+            ln, e_no, _ = tagged[idx]
+            if ln.startswith("  "):
+                start = idx
+                while idx < len(tagged) and tagged[idx][0].startswith("  "):
+                    idx += 1
+                blk = [t_ln for t_ln, _, _ in tagged[start:idx]]
+                if context_lines > 0:
+                    body_out.extend(
+                        blk
+                        if len(blk) <= context_lines * 2
+                        else [*blk[:context_lines], "  ...", *blk[-context_lines:]]
+                    )
+                continue
+            if e_no is not None and e_no in exp_lcols and _indented_box(ln) is not None:
+                m_end = idx
+                while (
+                    m_end < len(tagged)
+                    and (me := tagged[m_end][1]) is not None
+                    and me in exp_lcols
+                    and _indented_box(tagged[m_end][0]) is not None
+                ):
+                    m_end += 1
+                p_end = m_end
+                while (
+                    p_end < len(tagged)
+                    and (pa := tagged[p_end][2]) is not None
+                    and pa in act_lcols
+                    and _indented_box(tagged[p_end][0]) is not None
+                ):
+                    p_end += 1
+                if p_end > m_end:
+                    m_run = tagged[idx:m_end]
+                    p_run = tagged[m_end:p_end]
+                    paired_n = min(len(m_run), len(p_run))
+                    for k in range(paired_n):
+                        lo_s, _, _ = m_run[k]
+                        ln_s, _, a_k = p_run[k]
+                        body_out.extend([_style_ln(lo_s), _style_ln(ln_s)])
+                        if not color:
+                            ob = _indented_box(lo_s)
+                            nb = _indented_box(ln_s)
+                            if ob is not None and nb is not None and a_k is not None:
+                                c_ln, _ = _row_col_caret_and_summary(
+                                    ob[1],
+                                    nb[1],
+                                    k,
+                                    box_cols=act_lcols.get(a_k),
+                                )
+                                if c_ln:
+                                    body_out.append(f"{' ' * nb[0]}{c_ln[2:]}")
+                    body_out.extend(
+                        _style_ln(r_ln)
+                        for r_ln, _, _ in (*m_run[paired_n:], *p_run[paired_n:])
+                    )
+                    idx = p_end
+                    continue
+            body_out.append(_style_ln(ln))
+            idx += 1
+        return [*summaries, *body_out] if summaries and context_lines > 0 else body_out
 
     amber_mod = importlib.import_module("syrupy.extensions.amber")
     term_mod = importlib.import_module("syrupy.terminal")
@@ -268,15 +455,25 @@ def _build_extension_class(
             >>> any("row 0 cols 0..4: 'PASS' -> 'FAIL'" in ln for ln in lines)
             True
             """
+            act_str = str(serialized_data)
+            exp_str = str(snapshot_data)
             color_on = bool(reset_fn("")) and sys.stdout.isatty()
-            for ln in format_vt_diff_lines(
-                str(serialized_data),
-                str(snapshot_data),
+            diff_out = _diff_amber_vt_containers(
+                act_str,
+                exp_str,
                 color=color_on,
                 context_lines=2,
-                snapshot_style_fn=snap_style_fn,
-                received_style_fn=recv_style_fn,
-            ):
+            )
+            if diff_out is None:
+                diff_out = format_vt_diff_lines(
+                    act_str,
+                    exp_str,
+                    color=color_on,
+                    context_lines=2,
+                    snapshot_style_fn=snap_style_fn,
+                    received_style_fn=recv_style_fn,
+                )
+            for ln in diff_out:
                 yield reset_fn(ln) if color_on else ln
 
     _VtSnapshotExtension.__module__ = __name__

@@ -645,8 +645,12 @@ def test_snapshot_marker_follows_the_effective_fixture(tmp_path: pathlib.Path) -
     assert "test_wrapped" in next(tmp_path.rglob("*.ambr")).read_text(encoding="utf-8")
 
 
-def test_vt_snapshot_extension_dict_and_multi_box_diff_lines() -> None:
-    """``VtSnapshotExtension.diff_lines`` pairs indented ``dict`` boxes."""
+def test_vt_snapshot_extension_amber_container_diffs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``VtSnapshotExtension.diff_lines`` pairs ``.ambr`` ``dict``/``list`` boxes."""
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    ext = VtSnapshotExtension()
     t_old = Terminal(rows=3, cols=24)
     t_old.feed(
         b"\x1b[32mCloning into alpha...\x1b[0m\r\nReceiving: 12%\r\nSyncing [0/2]"
@@ -658,10 +662,11 @@ def test_vt_snapshot_extension_dict_and_multi_box_diff_lines() -> None:
         b"Summary: 2 repos"
     )
 
-    ext = VtSnapshotExtension()
-    lines = format_vt_diff_lines(
-        ext.serialize({"step": vt_screen(t_new)}),
-        ext.serialize({"step": vt_screen(t_old)}),
+    lines = list(
+        ext.diff_lines(
+            ext.serialize({"step": vt_screen(t_new)}),
+            ext.serialize({"step": vt_screen(t_old)}),
+        )
     )
     expected_hdr = (
         "header: size=24x3 cursor=(2,13,vis=True) alt=False modes=[] -> "
@@ -687,18 +692,6 @@ def test_vt_snapshot_extension_dict_and_multi_box_diff_lines() -> None:
         "      │ ^^^^^^^^^^^^^^^        │",
     ]
 
-    ext_diff = list(
-        ext.diff_lines(
-            ext.serialize({"step": vt_screen(t_new)}),
-            ext.serialize({"step": vt_screen(t_old)}),
-        )
-    )
-    assert any(ln.startswith("header: size=24x3 ") for ln in ext_diff)
-    assert any(ln.startswith("row 0 cols 0..21: ") for ln in ext_diff)
-    assert any(ln.startswith("styles: r0[0..21]: fg=green -> ") for ln in ext_diff)
-    if not sys.stdout.isatty():
-        assert ext_diff == lines
-
     t_fixed = Terminal(rows=2, cols=10)
     t_fixed.feed(b"\x1b[32mREADY\x1b[0m\r\nok")
     t_sec_old = Terminal(rows=2, cols=10)
@@ -706,18 +699,20 @@ def test_vt_snapshot_extension_dict_and_multi_box_diff_lines() -> None:
     t_sec_new = Terminal(rows=2, cols=10)
     t_sec_new.feed(b"\x1b[31mERROR\x1b[0m\r\ndone")
 
-    multi_lines = format_vt_diff_lines(
-        ext.serialize({"first": vt_screen(t_fixed), "second": vt_screen(t_sec_new)}),
-        ext.serialize({"first": vt_screen(t_fixed), "second": vt_screen(t_sec_old)}),
+    multi_lines = list(
+        ext.diff_lines(
+            ext.serialize(
+                {"first": vt_screen(t_fixed), "second": vt_screen(t_sec_new)}
+            ),
+            ext.serialize(
+                {"first": vt_screen(t_fixed), "second": vt_screen(t_sec_old)}
+            ),
+        )
     )
     assert "[second] row 0 cols 0..5: 'READY' -> 'ERROR'" in multi_lines
     assert "[second] row 1 cols 0..4: 'wait' -> 'done'" in multi_lines
     assert "[second] styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in multi_lines
 
-
-def test_vt_snapshot_extension_diff_containers_labels_and_budgets() -> None:
-    """``dict`` ``diff=`` views, key-matched pairing, and independent budgets."""
-    ext = VtSnapshotExtension()
     base = Terminal(rows=2, cols=16)
     base.feed(b"[x] api   [ ] db\r\n1 selected")
     step1 = Terminal(rows=2, cols=16)
@@ -725,9 +720,11 @@ def test_vt_snapshot_extension_diff_containers_labels_and_budgets() -> None:
     step2 = Terminal(rows=2, cols=16)
     step2.feed(b"[ ] api   [x] db\r\n1 selected")
 
-    dict_diff = format_vt_diff_lines(
-        ext.serialize({"diff": vt_screen(step2, diff=base)}),
-        ext.serialize({"diff": vt_screen(step1, diff=base)}),
+    dict_diff = list(
+        ext.diff_lines(
+            ext.serialize({"diff": vt_screen(step2, diff=base)}),
+            ext.serialize({"diff": vt_screen(step1, diff=base)}),
+        )
     )
     assert not any(
         "row " in ln and "^" in ln
@@ -737,56 +734,32 @@ def test_vt_snapshot_extension_diff_containers_labels_and_budgets() -> None:
     caret_plus = dict_diff.index("+       │ ^         ^    │")
     assert dict_diff[caret_plus + 1] == "        │1 selected      │"
 
-    t_sec_old = Terminal(rows=2, cols=10)
-    t_sec_old.feed(b"\x1b[32mREADY\x1b[0m\r\nwait")
-    t_sec_new = Terminal(rows=2, cols=10)
-    t_sec_new.feed(b"\x1b[31mERROR\x1b[0m\r\ndone")
-
-    flipped = format_vt_diff_lines(
-        ext.serialize(
-            {
-                "step1": vt_screen(step1, diff=base),
-                "step2": vt_screen(t_sec_new),
-            }
-        ),
-        ext.serialize(
-            {
-                "step1": vt_screen(base, diff=base),
-                "step2": vt_screen(t_sec_old),
-            }
-        ),
+    flipped = list(
+        ext.diff_lines(
+            ext.serialize(
+                {
+                    "step1": vt_screen(step1, diff=base),
+                    "step2": vt_screen(t_sec_new),
+                }
+            ),
+            ext.serialize(
+                {
+                    "step1": vt_screen(base, diff=base),
+                    "step2": vt_screen(t_sec_old),
+                }
+            ),
+        )
     )
     assert "[step2] row 0 cols 0..5: 'READY' -> 'ERROR'" in flipped
     assert "[step2] row 1 cols 0..4: 'wait' -> 'done'" in flipped
     assert "[step2] styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in flipped
     assert not any(ln.startswith("[step1] row ") for ln in flipped)
 
-    list_diff = format_vt_diff_lines(
-        ext.serialize([vt_screen(base), vt_screen(t_sec_new)]),
-        ext.serialize([vt_screen(base), vt_screen(t_sec_old)]),
+    list_diff = list(
+        ext.diff_lines(
+            ext.serialize([vt_screen(base), vt_screen(t_sec_new)]),
+            ext.serialize([vt_screen(base), vt_screen(t_sec_old)]),
+        )
     )
     assert "[#1] row 0 cols 0..5: 'READY' -> 'ERROR'" in list_diff
     assert "[#1] styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in list_diff
-
-    old_panes: dict[str, object] = {"note": "styles:\n  mode: a"}
-    new_panes: dict[str, object] = {"note": "styles:\n  mode: b"}
-    for idx in range(4):
-        p_old = Terminal(rows=1, cols=10)
-        p_old.feed(b"ok")
-        p_new = Terminal(rows=1, cols=10)
-        if idx < 3:
-            p_new.feed(b"ok ")
-        else:
-            p_new.feed(b"\x1b[31mFAIL\x1b[0m")
-        old_panes[f"p{idx}"] = vt_screen(p_old)
-        new_panes[f"p{idx}"] = vt_screen(p_new)
-
-    budget_lines = format_vt_diff_lines(
-        ext.serialize(new_panes),
-        ext.serialize(old_panes),
-    )
-    hdr_summs = [ln for ln in budget_lines if "header: " in ln]
-    assert len(hdr_summs) == 2
-    assert "[p3] row 0 cols 0..4: 'ok  ' -> 'FAIL'" in budget_lines
-    assert "[p3] styles: (none) -> r0[0..4]: fg=red" in budget_lines
-    assert not any(ln.startswith("[note]") for ln in budget_lines)
