@@ -90,7 +90,8 @@ substring or callable predicate against the current committed snapshot,
 then at synchronized frame and read boundaries, expiring unclosed `?2026`
 holds after `sync_timeout` seconds. Substring predicates match against
 {attr}`Snapshot.unwrapped_text <libvt.terminal.Snapshot.unwrapped_text>` across
-soft-wrapped rows while preserving hard linebreaks (`"\n"`). On timeout or
+soft-wrapped rows while preserving hard linebreaks (`"\n"`) and multi-line
+{attr}`Snapshot.text <libvt.terminal.Snapshot.text>` matches. On timeout or
 premature EOF, both raise {exc}`~libvt.exc.TerminalTimeoutError` with the
 boxed screen and recent decoded input attached via `__notes__`:
 

@@ -119,7 +119,8 @@ A `Snapshot` supports the same zero-based `(row, col)` indexing and slicing as
 - {attr}`~libvt.terminal.Snapshot.lines` omits unwritten trailing blank cells,
   {attr}`~libvt.terminal.Snapshot.display_lines` pads every row to full column
   width with spaces (clipping split wide characters cleanly at slice edges),
-  and {attr}`~libvt.terminal.Snapshot.unwrapped_text` joins soft-wrapped
+  and {attr}`~libvt.terminal.Snapshot.unwrapped_text` (along with full-width
+  {attr}`~libvt.screen.RegionView.unwrapped_text` slices) joins soft-wrapped
   continuation rows while preserving hard linebreaks (`"\n"`):
 
 ```python

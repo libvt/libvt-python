@@ -676,6 +676,8 @@ def _make_snapshot(
         if evicted_total is None
         else evicted_total
     )
+    snap._text_cache = None
+    snap._unwrapped_text_cache = None
     snap.cursor = cursor
     snap.title = title
     snap.cwd = cwd
@@ -768,6 +770,8 @@ class Snapshot:
         "_rows",
         "_scroll_region",
         "_scrolled_total",
+        "_text_cache",
+        "_unwrapped_text_cache",
         "_vt_pen",
         "active_is_alt",
         "appearance",
@@ -792,6 +796,8 @@ class Snapshot:
     _rows: tuple[_Row, ...]
     _scroll_region: ScrollRegion
     _scrolled_total: int
+    _text_cache: str | None
+    _unwrapped_text_cache: str | None
     _vt_pen: _VtPen
     active_is_alt: bool
     appearance: Appearance
@@ -1072,7 +1078,11 @@ class Snapshot:
         >>> term.committed.text
         'top\nnext'
         """
-        return format_rows_text(self._rows)
+        cached = self._text_cache
+        if cached is None:
+            cached = format_rows_text(self._rows)
+            object.__setattr__(self, "_text_cache", cached)
+        return cached
 
     @property
     def unwrapped_text(self) -> str:
@@ -1088,7 +1098,11 @@ class Snapshot:
         >>> term.committed.unwrapped_text
         'hello world\nok'
         """
-        return format_rows_text(self._rows, unwrap=True)
+        cached = self._unwrapped_text_cache
+        if cached is None:
+            cached = format_rows_text(self._rows, unwrap=True)
+            object.__setattr__(self, "_unwrapped_text_cache", cached)
+        return cached
 
     @t.overload
     def __getitem__(self, key: int) -> RowView: ...
@@ -1700,11 +1714,12 @@ class Formatter:
             chain_end = r_idx
             r_idx += 1
 
-            last_text_idx = -1
+            last_content_idx = -1
             if chain_end > chain_start:
                 for k in range(chain_end, chain_start - 1, -1):
-                    if snapshot._rows[k].text_used > 0:
-                        last_text_idx = k
+                    rk = snapshot._rows[k]
+                    if rk.text_used > 0 or rk.used > 0:
+                        last_content_idx = k
                         break
 
             merged_runs: list[tuple[str, Style, Hyperlink | None]] = []
@@ -1726,7 +1741,7 @@ class Formatter:
                         )
                     else:
                         merged_runs.append((run.text, run.style, run.hyperlink))
-                if k < last_text_idx:
+                if k < last_content_idx:
                     eff_cols = (
                         row.cols - 1
                         if (
@@ -7456,14 +7471,38 @@ def render(
     cols: int = 80,
     profile: Profile = DEFAULT_PROFILE,
     newline_mode: bool = False,
+    unwrap: bool = False,
 ) -> str:
-    r"""Emulate *data* on a fresh ``(rows, cols)`` terminal and return ``text``.
+    r"""Emulate *data* on a fresh ``(rows, cols)`` terminal and return screen text.
+
+    Parameters
+    ----------
+    data : collections.abc.Buffer | str
+        Raw VT byte stream or UTF-8 string to feed.
+    rows : int
+        Screen height in rows.
+    cols : int
+        Screen width in columns.
+    profile : Profile
+        Compatibility profile governing emulation quirks.
+    newline_mode : bool
+        When ``True``, enable ANSI ``LNM`` (``LF`` implies ``CR``).
+    unwrap : bool
+        When ``True``, return :attr:`Terminal.unwrapped_text` with soft-wrapped
+        rows joined instead of :attr:`Terminal.text`.
+
+    Returns
+    -------
+    str
+        Rendered visible text with trailing blank rows omitted.
 
     Examples
     --------
     >>> import libvt
     >>> libvt.render(b"loading 10%\r\x1b[2Kloading 100%", rows=1, cols=20)
     'loading 100%'
+    >>> libvt.render(b"hello world", rows=2, cols=8, unwrap=True)
+    'hello world'
     """
     term = Terminal(
         rows=rows,
@@ -7476,7 +7515,7 @@ def render(
         term.feed_str(data)
     else:
         term.feed(data)
-    return term.text
+    return term.unwrapped_text if unwrap else term.text
 
 
 class _StripSink:

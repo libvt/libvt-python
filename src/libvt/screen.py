@@ -908,6 +908,32 @@ class RegionView(collections.abc.Sequence[RowView]):
             lines.pop()
         return "\n".join(lines)
 
+    @property
+    def unwrapped_text(self) -> str:
+        r"""Return newline-joined text, unwrapping full-width soft-wrapped rows.
+
+        Full-width row slices (such as ``snap[0:5]`` or
+        :meth:`~libvt.terminal.Snapshot.viewport`) join contiguous
+        ``row.wrapped`` rows without ``"\n"``; narrower column sub-rectangles
+        return :attr:`text`.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"hello world\r\nok")
+        >>> snap = term.committed
+        >>> snap[0:2].unwrapped_text, snap[0:2, 0:4].unwrapped_text
+        ('hello world', 'hell\nrld')
+        """
+        columns = self.columns
+        if (
+            len(self._rows) > 0
+            and columns.start == 0
+            and all(columns.stop >= r.cols for r in self._rows)
+        ):
+            return format_rows_text(self._rows, unwrap=True)
+        return self.text
+
     def __iter__(self) -> collections.abc.Iterator[RowView]:
         """Iterate over rows using the current rectangular extent."""
         columns = self.columns

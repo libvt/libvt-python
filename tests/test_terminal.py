@@ -1778,3 +1778,69 @@ def test_unwrapped_text_and_formatter_unwrap() -> None:
     assert hard_snap.format(OutputFormat.HTML, unwrap=True) == (
         '<pre class="libvt-screen">\nalpha\nbeta\n\n</pre>'
     )
+
+
+def test_formatter_html_unwrap_bce_continuation_gap() -> None:
+    """``Formatter(HTML, unwrap=True)`` keeps unwritten gap before BCE-only row."""
+    cap_bce = decode_tmux_capture(
+        ["W ab", "- \x1b[41m   \x1b[0m   "],
+        rows=2,
+        cols=6,
+        flagged=True,
+        trim_trailing=False,
+    )
+    snap = cap_bce.snapshot
+    assert (snap._rows[0].wrapped, snap._rows[0].text_used, snap._rows[0].used) == (
+        True,
+        2,
+        2,
+    )
+    assert (snap._rows[1].text_used, snap._rows[1].used) == (0, 3)
+    assert snap.format(OutputFormat.HTML, unwrap=True) == (
+        '<pre class="libvt-screen">\n'
+        'ab    <span style="background-color:rgb(205,0,0)">   </span>\n'
+        "</pre>"
+    )
+
+
+def test_snapshot_lazy_text_and_unwrapped_text_caching() -> None:
+    """``Snapshot.text`` and ``Snapshot.unwrapped_text`` cache ``str`` instances."""
+    term = libvt.Terminal(rows=3, cols=8)
+    term.feed(b"hello world\r\nnext")
+    snap = term.committed
+    assert snap.text == "hello wo\nrld\nnext"
+    assert snap.text is snap.text
+    assert snap.unwrapped_text == "hello world\nnext"
+    assert snap.unwrapped_text is snap.unwrapped_text
+    with pytest.raises(AttributeError):
+        snap._text_cache = "mutated"
+    with pytest.raises(AttributeError):
+        snap._unwrapped_text_cache = "mutated"
+
+
+def test_region_view_unwrapped_text_and_render_unwrap() -> None:
+    """``RegionView.unwrapped_text`` and ``libvt.render(unwrap=True)`` unwrap rows."""
+    term = libvt.Terminal(rows=2, cols=8, scrollback=10)
+    term.feed(b"hello world\r\nalpha\r\nbeta")
+    snap = term.committed
+
+    assert snap[0:2].unwrapped_text == "alpha\nbeta"
+    scrolled = snap.viewport(offset=2)
+    assert scrolled.unwrapped_text == "hello world"
+    assert scrolled[0:2].unwrapped_text == "hello world"
+    assert snap[0:0].unwrapped_text == ""
+
+    sub_t = libvt.Terminal(rows=3, cols=8)
+    sub_t.feed(b"hello world\r\nok")
+    sub_snap = sub_t.committed
+    assert sub_snap[0:2].unwrapped_text == "hello world"
+    assert sub_snap[0:2, 0:4].unwrapped_text == "hell\nrld"
+    assert sub_snap[0:2, 2:6].unwrapped_text == sub_snap[0:2, 2:6].text == "llo\nd"
+    assert sub_t.screen[0:2, 2:6].unwrapped_text == "llo\nd"
+
+    assert libvt.render(b"hello world\r\nok", rows=3, cols=8) == "hello wo\nrld\nok"
+    assert (
+        libvt.render(b"hello world\r\nok", rows=3, cols=8, unwrap=True)
+        == "hello world\nok"
+    )
+    assert libvt.render("abcd中", rows=2, cols=5, unwrap=True) == "abcd中"
