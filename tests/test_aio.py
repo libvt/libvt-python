@@ -1648,7 +1648,7 @@ async def test_pty_validates_startup_options_before_openpty(
 
 
 async def test_async_terminal_stream_wait_for_soft_wrapped_substring() -> None:
-    """``AsyncTerminalStream.wait_for`` matches strings split across soft wraps."""
+    """``AsyncTerminalStream.wait_for`` matches ``Snapshot.unwrapped_text``."""
     reader = asyncio.StreamReader()
     reader.feed_data(
         b"fatal: could not read Username for 'http://127.0.0.1:44765': "
@@ -1663,6 +1663,10 @@ async def test_async_terminal_stream_wait_for_soft_wrapped_substring() -> None:
         assert snap[0].wrapped is True
         assert "terminal prompts di\nsabled" in snap.text
         assert "terminal prompts disabled" in snap.unwrapped_text
+        with pytest.raises(TerminalTimeoutError):
+            await stream.wait_for(
+                "terminal prompts di\nsabled", timeout=0.05, attach_note=False
+            )
 
     hard_reader = asyncio.StreamReader()
     hard_reader.feed_data(b"alpha\r\nbeta\r\n")
@@ -1699,36 +1703,3 @@ async def test_open_pty_wait_for_soft_wrapped_substring() -> None:
         assert snap[0].wrapped is True
         assert "terminal prompts disabled" in final_snap.unwrapped_text
         assert "disablednext-line" not in final_snap.unwrapped_text
-
-
-async def test_wait_for_multiline_soft_wrapped_backward_compat() -> None:
-    """``wait_for`` preserves multi-line ``snap.text`` matches across soft wraps."""
-    reader = asyncio.StreamReader()
-    reader.feed_data(b"hello world\r\n")
-    reader.feed_eof()
-    async with AsyncTerminalStream(
-        reader,
-        terminal=libvt.Terminal(rows=3, cols=8),
-    ) as stream:
-        snap = await stream.wait_for("hello wo\nrld", timeout=0.2)
-        assert snap.unwrapped_text == "hello world"
-        assert snap.text == "hello wo\nrld"
-        with pytest.raises(TerminalTimeoutError):
-            await stream.wait_for("hello\nworld", timeout=0.05, attach_note=False)
-
-    if sys.platform != "win32":
-        child_code = "import sys\nsys.stdout.write('hello world\\nalpha\\nbeta\\n')\n"
-        async with open_pty(
-            (sys.executable, "-u", "-c", child_code),
-            rows=5,
-            cols=8,
-        ) as pty_sess:
-            await pty_sess.wait_for("beta", timeout=3.0)
-            pty_snap = await pty_sess.wait_for("hello wo\nrld", timeout=3.0)
-            assert pty_snap.unwrapped_text == "hello world\nalpha\nbeta"
-            with pytest.raises(TerminalTimeoutError):
-                await pty_sess.wait_for(
-                    "alphabeta",
-                    timeout=0.05,
-                    attach_note=False,
-                )

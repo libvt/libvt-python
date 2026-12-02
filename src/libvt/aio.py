@@ -296,8 +296,7 @@ class AsyncSession(t.Protocol):
         r"""Wait until *predicate* matches a committed ``Snapshot``.
 
         ``str`` predicates match against ``snapshot.unwrapped_text`` across
-        soft-wrapped rows while preserving hard linebreaks (``"\n"``) and
-        multi-line ``snapshot.text`` matches.
+        soft-wrapped rows while preserving hard linebreaks (``"\n"``).
         """
 
     async def aclose(self) -> object:
@@ -1392,10 +1391,9 @@ class AsyncTerminalStream:
         ----------
         predicate : collections.abc.Callable[[Snapshot], bool] | str
             Callable evaluated in the waiting task at read and synchronized
-            frame boundaries, or a substring matched against
+            frame boundaries, or a substring searched inside
             :attr:`~libvt.terminal.Snapshot.unwrapped_text` across soft-wrapped
-            rows (preserving hard ``"\n"`` linebreaks and multi-line
-            :attr:`~libvt.terminal.Snapshot.text` matches).
+            rows (preserving hard ``"\n"`` linebreaks).
         timeout : float
             Maximum wait duration in seconds before raising
             :exc:`~libvt.exc.TerminalTimeoutError`.
@@ -1417,12 +1415,7 @@ class AsyncTerminalStream:
         _validate_nonneg_seconds(timeout, "timeout")
 
         check = (
-            (
-                lambda snap: (
-                    predicate in snap.unwrapped_text
-                    or ("\n" in predicate and predicate in snap.text)
-                )
-            )
+            (lambda snap: predicate in snap.unwrapped_text)
             if isinstance(predicate, str)
             else predicate
         )
@@ -1991,10 +1984,9 @@ class PtySession:
         ----------
         predicate : collections.abc.Callable[[Snapshot], bool] | str
             Callable evaluated in the waiting task at read and synchronized
-            frame boundaries, or a substring matched against
+            frame boundaries, or a substring searched inside
             :attr:`~libvt.terminal.Snapshot.unwrapped_text` across soft-wrapped
-            rows (preserving hard ``"\n"`` linebreaks and multi-line
-            :attr:`~libvt.terminal.Snapshot.text` matches).
+            rows (preserving hard ``"\n"`` linebreaks).
         timeout : float
             Maximum wait duration in seconds before raising
             :exc:`~libvt.exc.TerminalTimeoutError`.
@@ -2015,12 +2007,7 @@ class PtySession:
         _validate_nonneg_seconds(timeout, "timeout")
 
         check = (
-            (
-                lambda snap: (
-                    predicate in snap.unwrapped_text
-                    or ("\n" in predicate and predicate in snap.text)
-                )
-            )
+            (lambda snap: predicate in snap.unwrapped_text)
             if isinstance(predicate, str)
             else predicate
         )

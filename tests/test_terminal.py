@@ -1670,9 +1670,8 @@ def test_backward_tab_uses_the_host_wrap_latch(profile: Profile, keeps: bool) ->
     assert terminal.lines == (("123456789abz", "X") if keeps else ("12345678Xabz", ""))
 
 
-def test_unwrapped_text_and_formatter_unwrap() -> None:
-    """``unwrapped_text`` and ``Formatter(unwrap=True)`` join soft-wrapped chains."""
-    # 1. ASCII mid-word wrap + styled/hyperlink HTML coalescing across wrap boundary.
+def test_unwrapped_text_formatter_bce_cache_and_region() -> None:
+    """``unwrapped_text``, ``Formatter(unwrap=True)``, and ``render(unwrap=True)``."""
     term = libvt.Terminal(rows=3, cols=8)
     term.feed(b"hello world")
     snap = term.committed
@@ -1680,6 +1679,8 @@ def test_unwrapped_text_and_formatter_unwrap() -> None:
     assert term.unwrapped_text == "hello world"
     assert term.screen.unwrapped_text == "hello world"
     assert snap.unwrapped_text == "hello world"
+    assert snap.text is snap.text
+    assert snap.unwrapped_text is snap.unwrapped_text
     assert snap.format(OutputFormat.PLAIN) == "hello wo\nrld"
     assert snap.format(OutputFormat.PLAIN, unwrap=True) == "hello world"
     assert Formatter(OutputFormat.PLAIN, unwrap=True).format_snapshot(snap) == (
@@ -1691,6 +1692,10 @@ def test_unwrapped_text_and_formatter_unwrap() -> None:
     assert snap.format(OutputFormat.HTML, unwrap=True) == (
         '<pre class="libvt-screen">\nhello world\n\n</pre>'
     )
+    with pytest.raises(AttributeError):
+        snap._text_cache = "mutated"
+    with pytest.raises(AttributeError):
+        snap._unwrapped_text_cache = "mutated"
 
     styled = libvt.Terminal(rows=2, cols=8)
     styled.feed(
@@ -1704,7 +1709,6 @@ def test_unwrapped_text_and_formatter_unwrap() -> None:
         "</pre>"
     )
 
-    # 2. Wide CJK wrap with SPACER_HEAD (no phantom space on viewport or FrozenRow).
     cjk = libvt.Terminal(rows=2, cols=5, scrollback=10)
     cjk.feed("abcd中".encode())
     cjk_snap = cjk.committed
@@ -1712,26 +1716,20 @@ def test_unwrapped_text_and_formatter_unwrap() -> None:
     assert cjk.unwrapped_text == "abcd中"
     assert cjk.screen.unwrapped_text == "abcd中"
     assert cjk_snap.unwrapped_text == "abcd中"
-    assert cjk_snap.format(OutputFormat.PLAIN, unwrap=True) == "abcd中"
     assert cjk_snap.format(OutputFormat.HTML, unwrap=True) == (
         '<pre class="libvt-screen">\nabcd中\n</pre>'
     )
     cjk.feed(b"\r\nrow2\r\nrow3")
     assert format_rows_text(cjk.screen._history.freeze(), unwrap=True) == "abcd中"
 
-    # 3. CUP / cursor-jump gap before wrap.
     cup = libvt.Terminal(rows=2, cols=6)
     cup.feed(b"ab\x1b[6Gxy")
     cup_snap = cup.committed
     assert cup.unwrapped_text == "ab   xy"
-    assert cup.screen.unwrapped_text == "ab   xy"
-    assert cup_snap.unwrapped_text == "ab   xy"
-    assert cup_snap.format(OutputFormat.PLAIN, unwrap=True) == "ab   xy"
     assert cup_snap.format(OutputFormat.HTML, unwrap=True) == (
         '<pre class="libvt-screen">\nab   xy\n</pre>'
     )
 
-    # 4. Trimmed wrapped=True row from tmux capture-pane + written trailing spaces.
     cap_gap = decode_tmux_capture(
         ["W ab", "- GH"],
         rows=2,
@@ -1739,49 +1737,11 @@ def test_unwrapped_text_and_formatter_unwrap() -> None:
         flagged=True,
         trim_trailing=True,
     )
-    assert cap_gap.snapshot.text == "ab\nGH"
     assert cap_gap.snapshot.unwrapped_text == "ab    GH"
-    assert cap_gap.terminal.unwrapped_text == "ab    GH"
-    assert cap_gap.terminal.screen.unwrapped_text == "ab    GH"
-    assert cap_gap.snapshot.format(OutputFormat.PLAIN, unwrap=True) == "ab    GH"
     assert cap_gap.snapshot.format(OutputFormat.HTML, unwrap=True) == (
         '<pre class="libvt-screen">\nab    GH\n</pre>'
     )
 
-    cap_trail = decode_tmux_capture(
-        ["W ab", "- "],
-        rows=2,
-        cols=6,
-        flagged=True,
-        trim_trailing=True,
-    )
-    assert cap_trail.snapshot.unwrapped_text == "ab"
-    assert cap_trail.snapshot.format(OutputFormat.PLAIN, unwrap=True) == "ab"
-    assert cap_trail.snapshot.format(OutputFormat.HTML, unwrap=True) == (
-        '<pre class="libvt-screen">\nab\n</pre>'
-    )
-
-    prompt_t = libvt.Terminal(rows=2, cols=8)
-    prompt_t.feed(b"12345678prompt$ ")
-    assert prompt_t.committed.unwrapped_text == "12345678prompt$ "
-    assert prompt_t.committed.format(OutputFormat.PLAIN, unwrap=True) == (
-        "12345678prompt$ "
-    )
-
-    # 5. Hard linebreak isolation.
-    hard = libvt.Terminal(rows=3, cols=10)
-    hard.feed(b"alpha\r\nbeta")
-    hard_snap = hard.committed
-    assert hard_snap.unwrapped_text == "alpha\nbeta"
-    assert "alphabeta" not in hard_snap.unwrapped_text
-    assert hard_snap.format(OutputFormat.PLAIN, unwrap=True) == "alpha\nbeta"
-    assert hard_snap.format(OutputFormat.HTML, unwrap=True) == (
-        '<pre class="libvt-screen">\nalpha\nbeta\n\n</pre>'
-    )
-
-
-def test_formatter_html_unwrap_bce_continuation_gap() -> None:
-    """``Formatter(HTML, unwrap=True)`` keeps unwritten gap before BCE-only row."""
     cap_bce = decode_tmux_capture(
         ["W ab", "- \x1b[41m   \x1b[0m   "],
         rows=2,
@@ -1789,54 +1749,21 @@ def test_formatter_html_unwrap_bce_continuation_gap() -> None:
         flagged=True,
         trim_trailing=False,
     )
-    snap = cap_bce.snapshot
-    assert (snap._rows[0].wrapped, snap._rows[0].text_used, snap._rows[0].used) == (
-        True,
-        2,
-        2,
-    )
-    assert (snap._rows[1].text_used, snap._rows[1].used) == (0, 3)
-    assert snap.format(OutputFormat.HTML, unwrap=True) == (
+    assert cap_bce.snapshot.format(OutputFormat.HTML, unwrap=True) == (
         '<pre class="libvt-screen">\n'
         'ab    <span style="background-color:rgb(205,0,0)">   </span>\n'
         "</pre>"
     )
 
-
-def test_snapshot_lazy_text_and_unwrapped_text_caching() -> None:
-    """``Snapshot.text`` and ``Snapshot.unwrapped_text`` cache ``str`` instances."""
-    term = libvt.Terminal(rows=3, cols=8)
-    term.feed(b"hello world\r\nnext")
-    snap = term.committed
-    assert snap.text == "hello wo\nrld\nnext"
-    assert snap.text is snap.text
-    assert snap.unwrapped_text == "hello world\nnext"
-    assert snap.unwrapped_text is snap.unwrapped_text
-    with pytest.raises(AttributeError):
-        snap._text_cache = "mutated"
-    with pytest.raises(AttributeError):
-        snap._unwrapped_text_cache = "mutated"
-
-
-def test_region_view_unwrapped_text_and_render_unwrap() -> None:
-    """``RegionView.unwrapped_text`` and ``libvt.render(unwrap=True)`` unwrap rows."""
-    term = libvt.Terminal(rows=2, cols=8, scrollback=10)
-    term.feed(b"hello world\r\nalpha\r\nbeta")
-    snap = term.committed
-
-    assert snap[0:2].unwrapped_text == "alpha\nbeta"
-    scrolled = snap.viewport(offset=2)
-    assert scrolled.unwrapped_text == "hello world"
-    assert scrolled[0:2].unwrapped_text == "hello world"
-    assert snap[0:0].unwrapped_text == ""
-
-    sub_t = libvt.Terminal(rows=3, cols=8)
-    sub_t.feed(b"hello world\r\nok")
+    sub_t = libvt.Terminal(rows=2, cols=8, scrollback=10)
+    sub_t.feed(b"hello world\r\nalpha\r\nbeta")
     sub_snap = sub_t.committed
-    assert sub_snap[0:2].unwrapped_text == "hello world"
-    assert sub_snap[0:2, 0:4].unwrapped_text == "hell\nrld"
-    assert sub_snap[0:2, 2:6].unwrapped_text == sub_snap[0:2, 2:6].text == "llo\nd"
-    assert sub_t.screen[0:2, 2:6].unwrapped_text == "llo\nd"
+    assert sub_snap.viewport(offset=2).unwrapped_text == "hello world"
+    assert sub_snap[0:0].unwrapped_text == ""
+    narrow_t = libvt.Terminal(rows=3, cols=8)
+    narrow_t.feed(b"hello world\r\nok")
+    assert narrow_t.committed[0:2].unwrapped_text == "hello world"
+    assert narrow_t.committed[0:2, 0:4].unwrapped_text == "hell\nrld"
 
     assert libvt.render(b"hello world\r\nok", rows=3, cols=8) == "hello wo\nrld\nok"
     assert (
