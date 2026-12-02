@@ -1042,6 +1042,59 @@ def serialize_vt_snapshot(
     )
 
 
+def _repack_chain(
+    chain_rows: collections.abc.Sequence[RowView],
+    *,
+    cols_n: int,
+    compiled: tuple[tuple[re.Pattern[str], str], ...],
+    cursor_pos: tuple[int, int] | None,
+    mode_2027: bool,
+    profile: Profile,
+) -> tuple[list[tuple[str, bool, list[str]]], tuple[int, int] | None]:
+    last_i = len(chain_rows) - 1
+    logical: list[_CellMeta] = []
+    cur_idx: int | None = None
+    for r_i, rv in enumerate(chain_rows):
+        seg = _row_to_cells(
+            rv,
+            trim_trailing_unstyled=not rv.wrapped and r_i == last_i,
+        )
+        if cursor_pos is not None and r_i == cursor_pos[0]:
+            rel_idx = _display_col_to_char_idx(
+                seg,
+                cursor_pos[1],
+                pad_spaces=True,
+                mode_2027=mode_2027,
+                profile=profile,
+            )
+            cur_idx = len(logical) + rel_idx
+        logical.extend(seg)
+    if compiled:
+        pre_w = _cells_width(
+            logical,
+            mode_2027=mode_2027,
+            profile=profile,
+        )
+        logical, cur_idx, edits = _scrub_cells(logical, compiled, cur_idx)
+        if len(chain_rows) == 1:
+            logical, cur_idx = _absorb_2d_slack(
+                logical,
+                edits,
+                target_cols=pre_w,
+                cursor_idx=cur_idx,
+                mode_2027=mode_2027,
+                profile=profile,
+            )
+    return _wrap_or_pad_cells(
+        logical,
+        cols=cols_n,
+        allow_wrap=True,
+        cursor_idx=cur_idx,
+        mode_2027=mode_2027,
+        profile=profile,
+    )
+
+
 def _serialize_extracted(
     extracted: tuple[object, set[str]],
     *,
@@ -1110,8 +1163,8 @@ def _serialize_extracted(
             profile=profile,
         )
     else:
-        # Coalesce only contiguous soft-wrapped chains so OS path-length wraps match
-        # without resurrecting scrollback rows cleared by ED 2 (Ctrl-L).
+        # Coalesce soft-wrapped chains; pull scrollback only when a full viewport's
+        # wrap collapses so ED 2 (Ctrl-L) history stays isolated.
         prefix_hist: list[RowView] = []
         h_idx = len(hist_rows) - 1
         while h_idx >= 0 and hist_rows[h_idx].wrapped:
@@ -1136,8 +1189,10 @@ def _serialize_extracted(
                 default=0,
             ),
         )
+        vp_full = rows_n > 0 and last_active == len(combined) - 1
         active_rows = combined[: last_active + 1]
         repacked: list[tuple[str, bool, list[str]]] = []
+        collapsed_rows = 0
         idx = 0
         while idx < len(active_rows):
             c_start = idx
@@ -1145,51 +1200,50 @@ def _serialize_extracted(
                 idx += 1
             c_end = idx
             idx += 1
-            logical: list[_CellMeta] = []
-            cur_idx: int | None = None
-            for r_i in range(c_start, c_end + 1):
-                seg = _row_to_cells(
-                    active_rows[r_i],
-                    trim_trailing_unstyled=not active_rows[r_i].wrapped
-                    and r_i == c_end,
-                )
-                if r_i == cur_combined_row:
-                    rel_idx = _display_col_to_char_idx(
-                        seg,
-                        cur_col,
-                        pad_spaces=True,
-                        mode_2027=mode_2027,
-                        profile=profile,
-                    )
-                    cur_idx = len(logical) + rel_idx
-                logical.extend(seg)
-            if compiled:
-                pre_w = _cells_width(
-                    logical,
-                    mode_2027=mode_2027,
-                    profile=profile,
-                )
-                logical, cur_idx, edits = _scrub_cells(logical, compiled, cur_idx)
-                if c_end == c_start:
-                    logical, cur_idx = _absorb_2d_slack(
-                        logical,
-                        edits,
-                        target_cols=pre_w,
-                        cursor_idx=cur_idx,
-                        mode_2027=mode_2027,
-                        profile=profile,
-                    )
-            packed, mapped = _wrap_or_pad_cells(
-                logical,
-                cols=cols_n,
-                allow_wrap=True,
-                cursor_idx=cur_idx,
+            chain_cur = (
+                (cur_combined_row - c_start, cur_col)
+                if c_start <= cur_combined_row <= c_end
+                else None
+            )
+            packed, mapped = _repack_chain(
+                active_rows[c_start : c_end + 1],
+                cols_n=cols_n,
+                compiled=compiled,
+                cursor_pos=chain_cur,
                 mode_2027=mode_2027,
                 profile=profile,
             )
+            collapsed_rows += max(0, (c_end - c_start + 1) - len(packed))
             if mapped is not None:
                 cur_row, cur_col = len(repacked) + mapped[0], mapped[1]
             repacked.extend(packed)
+
+        if vp_full and collapsed_rows > 0 and len(repacked) < rows_n and h_idx >= 0:
+            pulled_chunks: list[list[tuple[str, bool, list[str]]]] = []
+            needed = rows_n - len(repacked)
+            pulled_count = 0
+            while pulled_count < needed and h_idx >= 0:
+                end_h = h_idx
+                start_h = end_h
+                while start_h > 0 and hist_rows[start_h - 1].wrapped:
+                    start_h -= 1
+                h_idx = start_h - 1
+                hist_packed, _ = _repack_chain(
+                    hist_rows[start_h : end_h + 1],
+                    cols_n=cols_n,
+                    compiled=compiled,
+                    cursor_pos=None,
+                    mode_2027=mode_2027,
+                    profile=profile,
+                )
+                pulled_chunks.append(hist_packed)
+                pulled_count += len(hist_packed)
+            if pulled_chunks:
+                pulled_rows = [
+                    row for chunk in reversed(pulled_chunks) for row in chunk
+                ]
+                repacked = pulled_rows + repacked
+                cur_row += len(pulled_rows)
 
         if len(repacked) > rows_n:
             drop = len(repacked) - rows_n

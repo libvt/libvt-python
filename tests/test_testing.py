@@ -200,6 +200,73 @@ def test_cli_stream_scrollback_wrap_without_ctrl_l_history_bleed() -> None:
     assert "cursor=(1,5,vis=True)" in cleared_snap
 
 
+def test_scrubbed_soft_wrap_restores_displaced_top_rows() -> None:
+    """Scrubbed path soft-wraps pull displaced top rows without ``Ctrl-L`` bleed."""
+    scrubs = [(r"/(?:private/var/folders|tmp)/\S+", "<TMP>")]
+
+    t_lin = Terminal(rows=3, cols=36)
+    t_lin.feed(
+        b"Summary: \x1b[1;31m1 failed\x1b[0m\r\n"
+        b"Log: \x1b[36m/tmp/run-1/sync.log\x1b[0m\r\n"
+        b"Done"
+    )
+    t_mac = Terminal(rows=3, cols=36)
+    t_mac.feed(
+        b"Summary: \x1b[1;31m1 failed\x1b[0m\r\n"
+        b"Log: \x1b[36m/private/var/folders/zz/abcdef123456/sync.log\x1b[0m\r\n"
+        b"Done"
+    )
+    out_lin = serialize_vt_snapshot(vt_screen(t_lin, scrubbers=scrubs))
+    out_mac = serialize_vt_snapshot(vt_screen(t_mac, scrubbers=scrubs))
+    assert out_mac == out_lin
+    assert "cursor=(2,4,vis=True)" in out_mac
+    assert "│Summary: 1 failed                   │" in out_mac
+    assert "│Log: <TMP>                          │" in out_mac
+    assert "│Done                                │" in out_mac
+    assert "  r0[9..17]: bold fg=red" in out_mac
+    assert "  r1[5..10]: fg=cyan" in out_mac
+
+    t_lin_2p = Terminal(rows=4, cols=36)
+    t_lin_2p.feed(b"Older\r\nHeader\r\nPath1: /tmp/a\r\nPath2: /tmp/b\r\nDone")
+    t_mac_2p = Terminal(rows=4, cols=36)
+    t_mac_2p.feed(
+        b"Older\r\nHeader\r\n"
+        b"Path1: /private/var/folders/zz/abcdef123456/a\r\n"
+        b"Path2: /private/var/folders/zz/abcdef123456/b\r\n"
+        b"Done"
+    )
+    out_lin_2p = serialize_vt_snapshot(t_lin_2p, scrubbers=scrubs)
+    out_mac_2p = serialize_vt_snapshot(t_mac_2p, scrubbers=scrubs)
+    assert out_mac_2p == out_lin_2p
+    assert "Older" not in out_mac_2p
+    assert "│Header                              │" in out_mac_2p
+    assert "cursor=(3,4,vis=True)" in out_mac_2p
+
+    t_lin_3p = Terminal(rows=4, cols=36)
+    t_lin_3p.feed(b"Header\r\nPath1: /tmp/a\r\nPath2: /tmp/b\r\nPath3: /tmp/c")
+    t_mac_3p = Terminal(rows=4, cols=36)
+    t_mac_3p.feed(
+        b"Header\r\n"
+        b"Path1: /private/var/folders/zz/abcdef123456/a\r\n"
+        b"Path2: /private/var/folders/zz/abcdef123456/b\r\n"
+        b"Path3: /private/var/folders/zz/abcdef123456/c"
+    )
+    assert serialize_vt_snapshot(t_mac_3p, scrubbers=scrubs) == serialize_vt_snapshot(
+        t_lin_3p,
+        scrubbers=scrubs,
+    )
+
+    t_clear = Terminal(rows=4, cols=36)
+    for i in range(3):
+        t_clear.feed(f"old-history-{i}\r\n".encode())
+    t_clear.feed(
+        b"\x1b[2J\x1b[HLog: /private/var/folders/zz/abcdef123456/sync.log\r\nDone"
+    )
+    cleared_snap = serialize_vt_snapshot(t_clear, scrubbers=scrubs)
+    assert "old-history" not in cleared_snap
+    assert "cursor=(1,4,vis=True)" in cleared_snap
+
+
 def test_2d_alt_screen_tui_slack_absorption_preserves_borders() -> None:
     """2D ``CSI H`` TUIs absorb token width delta without wrapping borders."""
     t_clock = Terminal(rows=3, cols=33)
