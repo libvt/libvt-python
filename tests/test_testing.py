@@ -257,7 +257,7 @@ def test_scrubbed_soft_wrap_restores_displaced_top_rows() -> None:
     )
 
     t_clear = Terminal(rows=4, cols=36)
-    for i in range(3):
+    for i in range(5):
         t_clear.feed(f"old-history-{i}\r\n".encode())
     t_clear.feed(
         b"\x1b[2J\x1b[HLog: /private/var/folders/zz/abcdef123456/sync.log\r\nDone"
@@ -265,6 +265,82 @@ def test_scrubbed_soft_wrap_restores_displaced_top_rows() -> None:
     cleared_snap = serialize_vt_snapshot(t_clear, scrubbers=scrubs)
     assert "old-history" not in cleared_snap
     assert "cursor=(1,4,vis=True)" in cleared_snap
+
+
+def test_ed2_viewport_watermark_isolates_history_on_full_wrapped_screens() -> None:
+    """``ED 2`` watermark bounds pullback across profiles and ``reflow=True``."""
+    scrubs = [(r"/(?:private/var/folders|tmp)/\S+", "<TMP>")]
+    mac_3row = b"Log: /private/var/folders/zz/" + (b"a" * 40) + b"/sync.log"
+    lin_1row = b"Log: /tmp/run-1/sync.log"
+
+    for prof in (Profile(), tmux_profile()):
+        t_lin_a = Terminal(rows=4, cols=36, profile=prof)
+        t_mac_a = Terminal(rows=4, cols=36, profile=prof)
+        for term in (t_lin_a, t_mac_a):
+            for i in range(5):
+                term.feed(f"old-history-{i}\r\n".encode())
+            term.feed(b"old-history-wrap-" + (b"x" * 30))
+        t_lin_a.feed(b"\x1b[2J\x1b[H" + lin_1row + b"\r\nDone")
+        t_mac_a.feed(b"\x1b[2J\x1b[H" + mac_3row + b"\r\nDone")
+        assert len(t_mac_a.committed.history) >= 2
+        out_lin_a = serialize_vt_snapshot(t_lin_a, scrubbers=scrubs)
+        out_mac_a = serialize_vt_snapshot(t_mac_a, scrubbers=scrubs)
+        assert out_mac_a == out_lin_a
+        assert "old-history" not in out_mac_a
+        assert "cursor=(1,4,vis=True)" in out_mac_a
+        assert serialize_vt_snapshot(
+            t_mac_a.screen, scrubbers=scrubs
+        ) == serialize_vt_snapshot(t_lin_a.screen, scrubbers=scrubs)
+
+        t_lin_b = Terminal(rows=4, cols=36, profile=prof)
+        t_mac_b = Terminal(rows=4, cols=36, profile=prof)
+        for term in (t_lin_b, t_mac_b):
+            for i in range(5):
+                term.feed(f"old-history-{i}\r\n".encode())
+            term.feed(b"old-history-wrap-" + (b"x" * 30))
+        t_lin_b.feed(b"\x1b[2J\x1b[HHeader\r\n" + lin_1row + b"\r\nDone")
+        t_mac_b.feed(b"\x1b[2J\x1b[HHeader\r\n" + mac_3row + b"\r\nDone")
+        out_lin_b = serialize_vt_snapshot(t_lin_b, scrubbers=scrubs)
+        out_mac_b = serialize_vt_snapshot(t_mac_b, scrubbers=scrubs)
+        assert out_mac_b == out_lin_b
+        assert "old-history" not in out_mac_b
+        assert "│Header                              │" in out_mac_b
+        assert "cursor=(2,4,vis=True)" in out_mac_b
+
+        mac_4row = b"Log: /private/var/folders/" + (b"a" * 80) + b"/sync.log"
+        t_narrow = Terminal(rows=4, cols=44, profile=prof)
+        for i in range(5):
+            t_narrow.feed(f"old-history-{i}-".encode() + (b"z" * 26) + b"\r\n")
+        t_narrow.feed(b"\x1b[2J\x1b[HHeader\r\n" + mac_4row)
+        t_narrow.resize(rows=4, cols=36, reflow=True)
+        t_ref_narrow = Terminal(rows=4, cols=36, profile=prof)
+        t_ref_narrow.feed(b"Header\r\n" + lin_1row)
+        out_narrow = serialize_vt_snapshot(t_narrow, scrubbers=scrubs)
+        assert out_narrow == serialize_vt_snapshot(t_ref_narrow, scrubbers=scrubs)
+        assert "old-history" not in out_narrow
+
+        t_widen = Terminal(rows=4, cols=28, profile=prof)
+        for i in range(5):
+            t_widen.feed(f"old-history-{i}-".encode() + (b"w" * 18) + b"\r\n")
+        t_widen.feed(b"\x1b[2J\x1b[HHeader\r\n" + mac_3row + b"\r\nDone")
+        t_widen.resize(rows=4, cols=36, reflow=True)
+        t_ref_widen = Terminal(rows=4, cols=36, profile=prof)
+        t_ref_widen.feed(b"Header\r\n" + lin_1row + b"\r\nDone")
+        out_widen = serialize_vt_snapshot(t_widen, scrubbers=scrubs)
+        assert out_widen == serialize_vt_snapshot(t_ref_widen, scrubbers=scrubs)
+        assert "old-history" not in out_widen
+
+    for clear_seq in (
+        b"\x1b[H\x1b[J",
+        b"\x1b[4;36H\x1b[1J\x1b[H",
+        b"\x1b[22J\x1b[H",
+        b"\x1bc",
+    ):
+        t_seq = Terminal(rows=4, cols=36)
+        for i in range(5):
+            t_seq.feed(f"old-history-{i}\r\n".encode())
+        t_seq.feed(clear_seq + mac_3row + b"\r\nDone")
+        assert "old-history" not in serialize_vt_snapshot(t_seq, scrubbers=scrubs)
 
 
 def test_2d_alt_screen_tui_slack_absorption_preserves_borders() -> None:

@@ -653,6 +653,7 @@ def _make_snapshot(
     placements: tuple[ImagePlacement, ...] = (),
     scrolled_total: int | None = None,
     evicted_total: int | None = None,
+    viewport_clear_at: int = 0,
     profile: Profile = DEFAULT_PROFILE,
     pen: _VtPen = _DEFAULT_VT_PEN,
 ) -> Snapshot:
@@ -676,6 +677,7 @@ def _make_snapshot(
         if evicted_total is None
         else evicted_total
     )
+    snap._viewport_clear_at = 0 if active_is_alt else max(0, viewport_clear_at)
     snap.cursor = cursor
     snap.title = title
     snap.cwd = cwd
@@ -768,6 +770,7 @@ class Snapshot:
         "_rows",
         "_scroll_region",
         "_scrolled_total",
+        "_viewport_clear_at",
         "_vt_pen",
         "active_is_alt",
         "appearance",
@@ -792,6 +795,7 @@ class Snapshot:
     _rows: tuple[_Row, ...]
     _scroll_region: ScrollRegion
     _scrolled_total: int
+    _viewport_clear_at: int
     _vt_pen: _VtPen
     active_is_alt: bool
     appearance: Appearance
@@ -2911,6 +2915,7 @@ class Terminal:
             placements=scr.placements,
             scrolled_total=scr._scrolled_total,
             evicted_total=scr._evicted_total,
+            viewport_clear_at=0 if active_alt else scr._viewport_clear_at,
             profile=self._profile,
             pen=_VtPen(self._style, self._hyperlink, self._protected),
         )
@@ -5267,6 +5272,8 @@ class Terminal:
             for r in range(scr.rows):
                 scr._rows[r].clear_range(0, scr.cols, bce_w, bce_e)
                 scr._rows[r].wrapped = False
+            if not self._screens.active_is_alt:
+                scr._viewport_clear_at = scr._scrolled_total
             if scr._gfx is not None:
                 scr._gfx.clear_active_screen(scr._scrolled_total, scr.rows)
             self._notify_erase(Rect(0, 0, scr.rows, scr.cols), EraseCause.ED)
@@ -5531,6 +5538,20 @@ class Terminal:
                 if scr._gfx is not None:
                     scr._gfx.clear_active_screen(scr._scrolled_total, scr.rows)
             self._notify_erase(Rect(0, 0, scr.rows, scr.cols), cause)
+        if (
+            not selective
+            and not self._screens.active_is_alt
+            and (
+                mode in (2, 22)
+                or (mode == 0 and c_row == 0 and c_col == 0 and not phantom)
+                or (
+                    mode == 1
+                    and c_row == scr.rows - 1
+                    and (phantom or c_col >= scr.cols - 1)
+                )
+            )
+        ):
+            scr._viewport_clear_at = scr._scrolled_total
         self._set_cursor(scr, c_row, c_col, pending_wrap=phantom)
 
     def _erase_line(

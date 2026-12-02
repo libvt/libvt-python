@@ -1036,6 +1036,7 @@ class Screen:
         "_tabstops",
         "_tabstops_sorted",
         "_top_margin_scrolls_to_history",
+        "_viewport_clear_at",
         "keyboard_stack",
         "scroll_region",
     )
@@ -1071,6 +1072,7 @@ class Screen:
         self._evicted_total: int = 0
         self._history_clear_at: int = 0
         self._history_clear_seq: int = 0
+        self._viewport_clear_at: int = 0
         self._is_alt: bool = is_alt
         self._top_margin_scrolls_to_history: bool = (
             top_margin_scrolls_to_history and not is_alt
@@ -1190,6 +1192,7 @@ class Screen:
         self._history.clear()
         self._history_clear_at = self._scrolled_total
         self._history_clear_seq += 1
+        self._viewport_clear_at = self._scrolled_total
         if self._gfx is not None:
             self._gfx.clear_history(self._scrolled_total)
 
@@ -1532,6 +1535,8 @@ class Screen:
                 )
         elif self._gfx is not None:
             self._gfx.clear_active_screen(self._scrolled_total, len(self._rows))
+        if not self._is_alt:
+            self._viewport_clear_at = self._scrolled_total
         for r in self._rows:
             r.reset_blank(self._cols, bce_word)
 
@@ -1561,6 +1566,12 @@ class Screen:
         all_pins: list[tuple[int, int]] = list(extra_pins)
         for _, g_abs, g_col in gfx_roots:
             all_pins.append((g_abs, g_col))
+        vp_clear_pin_idx: int | None = None
+        clear_rel = -1
+        if self._viewport_clear_at > 0:
+            vp_clear_pin_idx = len(all_pins)
+            all_pins.append((self._viewport_clear_at, 0))
+            clear_rel = self._viewport_clear_at - old_first_abs
 
         mapped_out: list[tuple[int, int] | None] = [None] * len(all_pins)
         pins_by_row: dict[int, list[tuple[int, int]]] = {}
@@ -1605,7 +1616,7 @@ class Screen:
                         continue
 
             group_start = idx
-            while idx + 1 < total:
+            while idx + 1 < total and idx + 1 != clear_rel:
                 cur_src = (
                     hist_rows[idx] if idx < hist_len else self._rows[idx - hist_len]
                 )
@@ -1854,6 +1865,10 @@ class Screen:
                 out_r, new_c = m_pair
                 final_pins.append((new_first_abs + out_r, new_c))
 
+        if vp_clear_pin_idx is not None:
+            clear_abs, clear_col = final_pins[vp_clear_pin_idx]
+            self._viewport_clear_at = max(0, clear_abs + (1 if clear_col > 0 else 0))
+
         if self._gfx is not None:
             remapped_gfx = [
                 (gfx_idx, final_pins[n_extra + k][0], final_pins[n_extra + k][1])
@@ -1983,6 +1998,7 @@ class Screen:
         rows = len(self._rows)
         for r in self._rows:
             r.reset_blank(self._cols)
+        self._viewport_clear_at = self._scrolled_total
         self._cur_row = 0
         self._cur_col = 0
         self._cur_visible = True
@@ -2415,6 +2431,7 @@ class Screen:
             placements=self.placements,
             scrolled_total=0 if active_is_alt else self._scrolled_total,
             evicted_total=0 if active_is_alt else self._evicted_total,
+            viewport_clear_at=0 if active_is_alt else self._viewport_clear_at,
             profile=self._profile if profile is None else profile,
         )
 

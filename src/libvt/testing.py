@@ -1163,11 +1163,15 @@ def _serialize_extracted(
             profile=profile,
         )
     else:
-        # Coalesce soft-wrapped chains; pull scrollback only when a full viewport's
-        # wrap collapses so ED 2 (Ctrl-L) history stays isolated.
+        # Coalesce soft-wrapped chains; bound scrollback pullback by the last
+        # full-viewport clear watermark so ED 2 (Ctrl-L) history stays isolated.
+        scrolled_tot = getattr(view, "scrolled_total", len(hist_rows))
+        vp_clear_at = getattr(view, "_viewport_clear_at", 0)
+        first_abs = max(0, scrolled_tot - len(hist_rows))
+        min_hist_idx = max(0, vp_clear_at - first_abs)
         prefix_hist: list[RowView] = []
         h_idx = len(hist_rows) - 1
-        while h_idx >= 0 and hist_rows[h_idx].wrapped:
+        while h_idx >= min_hist_idx and hist_rows[h_idx].wrapped:
             prefix_hist.append(hist_rows[h_idx])
             h_idx -= 1
         prefix_hist.reverse()
@@ -1218,14 +1222,19 @@ def _serialize_extracted(
                 cur_row, cur_col = len(repacked) + mapped[0], mapped[1]
             repacked.extend(packed)
 
-        if vp_full and collapsed_rows > 0 and len(repacked) < rows_n and h_idx >= 0:
+        if (
+            vp_full
+            and collapsed_rows > 0
+            and len(repacked) < rows_n
+            and h_idx >= min_hist_idx
+        ):
             pulled_chunks: list[list[tuple[str, bool, list[str]]]] = []
             needed = rows_n - len(repacked)
             pulled_count = 0
-            while pulled_count < needed and h_idx >= 0:
+            while pulled_count < needed and h_idx >= min_hist_idx:
                 end_h = h_idx
                 start_h = end_h
-                while start_h > 0 and hist_rows[start_h - 1].wrapped:
+                while start_h > min_hist_idx and hist_rows[start_h - 1].wrapped:
                     start_h -= 1
                 h_idx = start_h - 1
                 hist_packed, _ = _repack_chain(
