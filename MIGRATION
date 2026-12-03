@@ -149,6 +149,15 @@ attachment. `terminal` holds the last screen when the pane moves away and
 is `None` when the pane was never attached. Send `resync()` through a control
 client attached to a session that contains the pane.
 
+### Boxed snapshot scrubbers match one row at a time (#149)
+
+Set the child process's `TMPDIR` and choose viewport dimensions that keep
+dynamic values on one row before passing them to
+{func}`~libvt.testing.vt_screen`. Match padding explicitly when masking a
+fixed-width field. For logical text from a line-oriented command, scrub
+the output of {func}`~libvt.terminal.strip`. Use {ref}`topics-testing`
+for runnable examples.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

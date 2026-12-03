@@ -1,7 +1,7 @@
 # `libvt.testing`
 
 Tool-agnostic visual screen assertions, boxed VT + `SGR` snapshot
-serialization, regime-aware dynamic-value scrubbing, and diff formatting with
+serialization, row-local scrubbing, and diff formatting with
 no runtime dependencies:
 
 ```python

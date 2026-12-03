@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections.abc
 import difflib
+import itertools
 import re
 import textwrap
 import typing as t
@@ -19,7 +20,7 @@ from libvt.codec import format_explain
 from libvt.config import DEFAULT_PROFILE, Profile, UnicodeBehavior
 from libvt.exc import ScreenAssertionError
 from libvt.modes import ALT_SCREEN_MODES, TRANSIENT_SNAPSHOT_MODES, Mode
-from libvt.screen import RegionView, RowRun, RowView, Screen
+from libvt.screen import Cell, RegionView, RowView, Screen
 from libvt.style import (
     DEFAULT_STYLE,
     AnsiColor,
@@ -432,7 +433,7 @@ class VtScreenView:
         emits only the compact contextual delta from *diff* to *target*.
     scrubbers : tuple[ScrubberSpec, ...]
         Regex ``(pattern, replacement)`` pairs applied on top of any caller or
-        extension scrubbers using regime-aware width normalization.
+        extension scrubbers to the text of each visible row.
     region : tuple[int, int, int, int] | None
         Optional ``(start_row, end_row, start_col, end_col)`` slice extracted
         from *target* (and *diff* when given) prior to serialization.
@@ -485,9 +486,10 @@ def vt_screen(
         Previous terminal or snapshot state; when provided, serializes only the
         contextual diff between *diff* and *target* (``"(unchanged)"`` when equal).
     scrubbers : Sequence[ScrubberSpec], optional
-        Additional ``(pattern, replacement)`` scrubbers applied for this view.
+        Additional ``(pattern, replacement)`` scrubbers applied within each row.
     region : tuple[int, int, int, int] | None, optional
         Half-open ``(start_row, end_row, start_col, end_col)`` viewport slice.
+        Replacement glyphs use the source frame's width settings.
     include_styles : bool | None, optional
         Override whether the ``styles:`` footer is emitted.
     include_cursor_shape : bool | None, optional
@@ -505,7 +507,7 @@ def vt_screen(
     >>> term = Terminal(rows=2, cols=16)
     >>> term.feed(b"pid=4821  OK")
     >>> view = vt_screen(term, scrubbers=[(r"pid=\d+", "pid=<PID>")])
-    >>> "│pid=<PID> OK    │" in serialize_vt_snapshot(view)
+    >>> "│pid=<PID>  OK   │" in serialize_vt_snapshot(view)
     True
     """
     return VtScreenView(
@@ -523,6 +525,7 @@ class _CellMeta:
     ch: str
     style: Style
     hyperlink: Hyperlink | None
+    source: tuple[int, Cell] | None = None
 
 
 def _compile_scrubbers(
@@ -590,73 +593,87 @@ def _canonical_modes(enabled: collections.abc.Set[Mode]) -> list[str]:
     return tokens
 
 
-def _row_to_cells(row: RowView, *, trim_trailing_unstyled: bool) -> list[_CellMeta]:
+def _row_to_cells(row: RowView) -> list[_CellMeta]:
     cells: list[_CellMeta] = []
-    runs: tuple[RowRun, ...] = row.runs
-    for idx, run in enumerate(runs):
-        txt = sanitize_terminal_text(run.text)
-        if (
-            trim_trailing_unstyled
-            and idx == len(runs) - 1
-            and run.style == DEFAULT_STYLE
-            and run.hyperlink is None
-        ):
-            txt = txt.rstrip(" ")
-        cells.extend(_CellMeta(ch, run.style, run.hyperlink) for ch in txt)
+    for col in range(row.used):
+        cell = row[col]
+        if cell.width_role == WidthRole.SPACER_TAIL and col > 0:
+            continue
+        if cell.width == 0 or col + cell.width > len(row):
+            cells.append(_CellMeta(" ", cell.style, cell.hyperlink))
+        else:
+            cells.extend(
+                _CellMeta(ch, cell.style, cell.hyperlink, (col, cell))
+                for ch in sanitize_terminal_text(cell.text)
+            )
     return cells
 
 
-def _cells_width(
-    cells: collections.abc.Sequence[_CellMeta],
+def _display_glyphs(
+    cells: list[_CellMeta],
     *,
     mode_2027: bool,
     profile: Profile,
-) -> int:
-    text = "".join(c.ch for c in cells)
-    return sum(
-        display_width(cluster, mode_2027=mode_2027, profile=profile)
-        for cluster in segment_graphemes(text)
-    )
+) -> collections.abc.Iterator[tuple[str, int, _CellMeta]]:
+    start = 0
+    for glyph in segment_graphemes("".join(cell.ch for cell in cells)):
+        end = start + len(glyph)
+        glyph_cells = cells[start:end]
+        start = end
+        captured: list[tuple[str, int, _CellMeta]] = []
+        next_col: int | None = None
+        for source, group in itertools.groupby(
+            glyph_cells, key=lambda cell: cell.source
+        ):
+            if source is None:
+                break
+            col, original = source
+            original_cells = list(group)
+            text = "".join(cell.ch for cell in original_cells)
+            if text != original.text or (next_col is not None and col != next_col):
+                break
+            captured.append((text, original.width, original_cells[0]))
+            next_col = col + original.width
+        else:
+            # Source boundaries can differ from grapheme boundaries in legacy mode.
+            yield from captured
+            continue
+
+        width = display_width(glyph, mode_2027=mode_2027, profile=profile)
+        yield glyph, width, glyph_cells[0]
 
 
-def _display_col_to_char_idx(
+def _cursor_text_offset(
     cells: list[_CellMeta],
     target_col: int,
     *,
-    pad_spaces: bool,
     mode_2027: bool,
     profile: Profile,
-) -> int:
-    """Convert zero-based display *target_col* into a ``cells`` index."""
-    col = 0
-    pos = 0
-    for cl in segment_graphemes("".join(c.ch for c in cells)):
-        cw = display_width(cl, mode_2027=mode_2027, profile=profile)
-        if col + cw > target_col and cw > 0:
-            return pos
-        col += cw
-        pos += len(cl)
-    if target_col > col and pad_spaces:
-        extra = target_col - col
-        cells.extend([_CellMeta(" ", DEFAULT_STYLE, None)] * extra)
-        pos += extra
-    return pos
+) -> tuple[int, int]:
+    """Return the text index and column offset within or after the glyph."""
+    col = pos = 0
+    for cluster, width, _ in _display_glyphs(
+        cells, mode_2027=mode_2027, profile=profile
+    ):
+        if col + width > target_col:
+            break
+        col += width
+        pos += len(cluster)
+    return pos, max(0, target_col - col)
 
 
 def _scrub_cells(
     cells: list[_CellMeta],
     compiled: tuple[tuple[re.Pattern[str], str], ...],
     cursor_idx: int | None,
-) -> tuple[list[_CellMeta], int | None, list[tuple[int, int, int]]]:
+) -> tuple[list[_CellMeta], int | None]:
     cur = cursor_idx
-    edits: list[tuple[int, int, int]] = []
     for pat, raw_repl in compiled:
         repl = sanitize_terminal_text(raw_repl)
         matches = list(pat.finditer("".join(c.ch for c in cells)))
         if not matches:
             continue
         out: list[_CellMeta] = []
-        new_edits: list[tuple[int, int, int]] = []
         new_cur = cur
         pos = 0
         for m in matches:
@@ -682,211 +699,123 @@ def _scrub_cells(
             )
             f_st = fill.style if fill is not None else DEFAULT_STYLE
             f_lk = fill.hyperlink if fill is not None else None
-            for r_i, r_ch in enumerate(repl):
-                if r_i < pre:
-                    out.append(_CellMeta(r_ch, sl[r_i].style, sl[r_i].hyperlink))
-                elif r_i >= new_n - suf:
-                    src = sl[old_n - (new_n - r_i)]
-                    out.append(_CellMeta(r_ch, src.style, src.hyperlink))
-                else:
-                    out.append(_CellMeta(r_ch, f_st, f_lk))
+            out.extend(sl[:pre])
+            out.extend(_CellMeta(ch, f_st, f_lk) for ch in repl[pre : new_n - suf])
+            out.extend(sl[old_n - suf :])
             rep_end = len(out)
-            new_edits.append((rep_start, rep_end, new_n - old_n))
             if cur is not None:
-                if pos <= cur <= s:
-                    new_cur = (rep_start - s) + cur
-                elif s < cur <= e:
+                if s < cur <= e or s == e == cur:
                     new_cur = rep_end
+                elif pos <= cur <= s:
+                    new_cur = (rep_start - s) + cur
             pos = e
         if cur is not None and cur > pos:
             new_cur = len(out) + (cur - pos)
         out.extend(cells[pos:])
-        cells, cur, edits = out, new_cur, new_edits
-    return cells, cur, edits
-
-
-def _absorb_2d_slack(
-    cells: list[_CellMeta],
-    edits: list[tuple[int, int, int]],
-    *,
-    target_cols: int,
-    cursor_idx: int | None,
-    mode_2027: bool,
-    profile: Profile,
-) -> tuple[list[_CellMeta], int | None]:
-    # Absorb token width deltas into >=2-space unstyled alignment gaps bounded by box
-    # dividers so 2D CSI H panels never wrap their right border onto the next row.
-    cur = cursor_idx
-    delta = _cells_width(cells, mode_2027=mode_2027, profile=profile) - target_cols
-    if delta == 0 or not edits:
-        return cells, cur
-    dividers = frozenset("│┃║╎╏┆┇┊┋")
-
-    def _is_space(i: int) -> bool:
-        c = cells[i]
-        return c.ch == " " and c.style == DEFAULT_STYLE and c.hyperlink is None
-
-    def _scan_gap(start: int, step: int) -> tuple[int, int] | None:
-        i, n = start, len(cells)
-        while 0 <= i < n and cells[i].ch not in dividers:
-            if _is_space(i):
-                j = i
-                while 0 <= j < n and _is_space(j):
-                    j += step
-                lo, hi = (i, j) if step > 0 else (j + 1, i + 1)
-                if hi - lo >= 2:
-                    return (lo, hi)
-                i = j
-            else:
-                i += step
-        return None
-
-    for rep_start, rep_end, _ in reversed(edits):
-        if delta == 0:
-            break
-        gap = _scan_gap(rep_end, 1) or _scan_gap(rep_start - 1, -1)
-        if gap is None:
-            continue
-        g_lo, g_hi = gap
-        if delta > 0:
-            eat = min(delta, (g_hi - g_lo) - 1)
-            del cells[g_hi - eat : g_hi]
-            if cur is not None and cur > g_hi - eat:
-                cur = max(g_hi - eat, cur - eat)
-            delta -= eat
-        else:
-            add = -delta
-            cells[g_hi:g_hi] = [_CellMeta(" ", DEFAULT_STYLE, None)] * add
-            if cur is not None and cur >= g_hi:
-                cur += add
-            delta = 0
+        cells, cur = out, new_cur
     return cells, cur
 
 
-def _wrap_or_pad_cells(
+def _render_scrubbed_row(
     cells: list[_CellMeta],
     *,
     cols: int,
-    allow_wrap: bool,
     cursor_idx: int | None,
+    cursor_extra: int,
     mode_2027: bool,
     profile: Profile,
-) -> tuple[list[tuple[str, bool, list[str]]], tuple[int, int] | None]:
-    clusters: list[tuple[str, int, Style, Hyperlink | None, int, int]] = []
-    pos = 0
-    for cl in segment_graphemes("".join(c.ch for c in cells)):
-        cw = display_width(cl, mode_2027=mode_2027, profile=profile)
-        m = cells[pos]
-        clusters.append((cl, cw, m.style, m.hyperlink, pos, pos + len(cl)))
-        pos += len(cl)
-
-    rows_out: list[tuple[str, bool, list[str]]] = []
-    cur_rc: tuple[int, int] | None = None
-    c_idx, n_cl = 0, len(clusters)
-    while True:
-        col_used = 0
-        txt: list[str] = []
-        spans: list[tuple[int, int, Style, Hyperlink | None]] = []
-        while c_idx < n_cl:
-            cl, cw, st, lk, s_p, e_p = clusters[c_idx]
-            if cw > cols:
-                if (
-                    cursor_idx is not None
-                    and cur_rc is None
-                    and s_p <= cursor_idx < e_p
-                ):
-                    cur_rc = (len(rows_out), col_used)
-                c_idx += 1
-                break
-            if col_used + cw > cols:
-                break
-            if cursor_idx is not None and cur_rc is None and s_p <= cursor_idx < e_p:
-                cur_rc = (len(rows_out), col_used)
-            txt.append(cl)
-            if cw > 0 and (st != DEFAULT_STYLE or lk is not None):
-                if spans and spans[-1][1] == col_used and spans[-1][2:] == (st, lk):
-                    spans[-1] = (spans[-1][0], col_used + cw, st, lk)
-                else:
-                    spans.append((col_used, col_used + cw, st, lk))
-            col_used += cw
-            c_idx += 1
-
-        wrapped = allow_wrap and c_idx < n_cl
-        if col_used < cols:
-            txt.append(" " * (cols - col_used))
-        span_strs = [
-            f"[{sc}..{ec}]: {_format_style_token(st, lk)}" for sc, ec, st, lk in spans
-        ]
-        rows_out.append(("".join(txt), wrapped, span_strs))
-        if not wrapped:
-            if cursor_idx is not None and cur_rc is None:
-                cur_rc = (len(rows_out) - 1, min(cols, col_used))
+) -> tuple[str, list[str], int | None]:
+    col = pos = 0
+    cursor_col: int | None = None
+    text: list[str] = []
+    spans: list[tuple[int, int, Style, Hyperlink | None]] = []
+    for cluster, width, cell in _display_glyphs(
+        cells, mode_2027=mode_2027, profile=profile
+    ):
+        if col + width > cols:
             break
-    return rows_out, cur_rc
+        end = col + width
+        next_pos = pos + len(cluster)
+        if cursor_idx is not None and pos <= cursor_idx < next_pos:
+            cursor_col = col + min(cursor_extra, max(0, width - 1))
+        if width > 0 and (cell.style != DEFAULT_STYLE or cell.hyperlink is not None):
+            if spans and spans[-1][1:] == (col, cell.style, cell.hyperlink):
+                spans[-1] = (spans[-1][0], end, cell.style, cell.hyperlink)
+            else:
+                spans.append((col, end, cell.style, cell.hyperlink))
+        text.append(cluster)
+        col, pos = end, next_pos
+
+    if cursor_idx is not None and cursor_col is None:
+        cursor_col = min(cols - 1, col + cursor_extra)
+    text.append(" " * (cols - col))
+    return (
+        "".join(text),
+        [
+            f"[{start}..{end}]: {_format_style_token(style, link)}"
+            for start, end, style, link in spans
+        ],
+        cursor_col,
+    )
 
 
 def _render_fixed_rows(
-    vp_rows: collections.abc.Sequence[RowView],
+    view: Snapshot | Screen | RegionView,
     *,
-    cols_n: int,
     compiled: tuple[tuple[re.Pattern[str], str], ...],
     cur_row: int | None,
     cur_col: int,
     include_styles: bool,
-    keep_wrap_mark: bool,
     mode_2027: bool,
     profile: Profile,
 ) -> tuple[str, list[str], int]:
-    border = "─" * cols_n
+    width = view.cols
+    border = "─" * width
     box_lines = [f"┌{border}┐"]
     style_lines: list[str] = []
     out_col = cur_col
-    for r, rv in enumerate(vp_rows):
-        cells = _row_to_cells(rv, trim_trailing_unstyled=False)
-        rem = cols_n - _cells_width(cells, mode_2027=mode_2027, profile=profile)
-        if rem > 0:
-            cells.extend([_CellMeta(" ", DEFAULT_STYLE, None)] * rem)
-        c_in = (
-            _display_col_to_char_idx(
-                cells,
-                cur_col,
-                pad_spaces=False,
+    rows = view if isinstance(view, RegionView) else (view[r] for r in range(view.rows))
+    for r, row in enumerate(rows):
+        cells = _row_to_cells(row) if compiled else []
+        cursor_idx: int | None = None
+        extra = 0
+        if compiled and r == cur_row:
+            cursor_idx, extra = _cursor_text_offset(
+                cells, cur_col, mode_2027=mode_2027, profile=profile
+            )
+        scrubbed, cursor_idx = _scrub_cells(cells, compiled, cursor_idx)
+        if scrubbed != cells:
+            text, spans, mapped = _render_scrubbed_row(
+                scrubbed,
+                cols=width,
+                cursor_idx=cursor_idx,
+                cursor_extra=extra,
                 mode_2027=mode_2027,
                 profile=profile,
             )
-            if cur_row is not None and r == cur_row
-            else None
-        )
-        if compiled:
-            cells, c_in, edits = _scrub_cells(cells, compiled, c_in)
-            cells, c_in = _absorb_2d_slack(
-                cells,
-                edits,
-                target_cols=cols_n,
-                cursor_idx=c_in,
-                mode_2027=mode_2027,
-                profile=profile,
-            )
-        packed, mapped = _wrap_or_pad_cells(
-            cells,
-            cols=cols_n,
-            allow_wrap=False,
-            cursor_idx=c_in,
-            mode_2027=mode_2027,
-            profile=profile,
-        )
-        if mapped is not None and cur_row is not None and r == cur_row:
-            out_col = mapped[1]
-        txt, _, sp = packed[0]
-        w_mark = "W" if keep_wrap_mark and rv.wrapped else ""
-        box_lines.append(f"│{txt}│{w_mark}")
+            if mapped is not None:
+                out_col = mapped
+        else:
+            text = sanitize_terminal_text(row.display_text)
+            col_start = row.columns.start
+            spans = [
+                f"[{run.start_col - col_start}..{run.end_col - col_start}]: "
+                f"{_format_style_token(run.style, run.hyperlink)}"
+                for run in row.runs
+                if include_styles
+                and (run.style != DEFAULT_STYLE or run.hyperlink is not None)
+            ]
+        w_mark = "W" if not isinstance(view, RegionView) and row.wrapped else ""
+        box_lines.append(f"│{text}│{w_mark}")
         if include_styles:
-            style_lines.extend(f"  r{r}{s}" for s in sp)
+            style_lines.extend(f"  r{r}{span}" for span in spans)
     box_lines.append(f"└{border}┘")
     return "\n".join(box_lines), style_lines, out_col
 
 
-def _extract_target(data: object) -> tuple[object, set[str]] | None:
+def _extract_target(
+    data: object,
+) -> tuple[Snapshot | Screen | RegionView, set[str]] | None:
     from libvt.contrib.tmux.capture import TmuxCaptureResult
 
     if isinstance(data, TmuxCaptureResult):
@@ -913,17 +842,12 @@ def _extract_target(data: object) -> tuple[object, set[str]] | None:
     return None
 
 
-def _slice_extracted(
-    extracted: tuple[object, set[str]],
-    region: tuple[int, int, int, int] | None,
-) -> tuple[object, set[str]]:
-    if region is None:
-        return extracted
-    view, unexposed = extracted
+def _slice_view(
+    view: Snapshot | Screen | RegionView,
+    region: tuple[int, int, int, int],
+) -> RegionView:
     r0, r1, c0, c1 = region
-    if isinstance(view, (Snapshot, Screen, RegionView)):
-        return view[r0:r1, c0:c1], unexposed
-    return extracted
+    return view[r0:r1, c0:c1]
 
 
 def serialize_vt_snapshot(
@@ -933,7 +857,12 @@ def serialize_vt_snapshot(
     include_cursor_shape: bool = False,
     include_styles: bool = True,
 ) -> str:
-    r"""Serialize *target* into a canonical, escape-free boxed VT snapshot string.
+    r"""Serialize one captured viewport as an escape-free box.
+
+    A terminal supplies its committed frame. Visible row order and soft-wrap
+    markers come from the captured grid. A standalone
+    :class:`~libvt.screen.RegionView` uses the default profile and grapheme
+    mode for replacement glyphs.
 
     Parameters
     ----------
@@ -944,7 +873,10 @@ def serialize_vt_snapshot(
         or duck-typed pane wrapper exposing ``.terminal``, ``.snapshot()``, or
         ``.capture_vt()``.
     scrubbers : Sequence[ScrubberSpec], optional
-        Regex ``(pattern, replacement)`` pairs applied during serialization.
+        Regex ``(pattern, replacement)`` pairs applied to each visible row.
+        Replacements shift the rest of that row and remap its cursor column.
+        Insertions shift a cursor at the insertion point with its cell.
+        Text is clipped to the captured width at glyph boundaries.
     include_cursor_shape : bool, optional
         When ``True``, include ``shape=<CursorShape>`` in the cursor header tuple
         unless marked unexposed by ``tmux`` capture completeness metadata.
@@ -996,7 +928,8 @@ def serialize_vt_snapshot(
             )
             raise TypeError(msg)
         cur_str = _serialize_extracted(
-            _slice_extracted(cur_ext, target.region),
+            cur_ext,
+            region=target.region,
             scrubbers=merged_scrubbers,
             include_cursor_shape=eff_shape,
             include_styles=eff_styles,
@@ -1010,7 +943,8 @@ def serialize_vt_snapshot(
                 )
                 raise TypeError(msg)
             base_str = _serialize_extracted(
-                _slice_extracted(base_ext, target.region),
+                base_ext,
+                region=target.region,
                 scrubbers=merged_scrubbers,
                 include_cursor_shape=eff_shape,
                 include_styles=eff_styles,
@@ -1043,180 +977,60 @@ def serialize_vt_snapshot(
 
 
 def _serialize_extracted(
-    extracted: tuple[object, set[str]],
+    extracted: tuple[Snapshot | Screen | RegionView, set[str]],
     *,
+    region: tuple[int, int, int, int] | None = None,
     scrubbers: collections.abc.Sequence[ScrubberSpec] = (),
     include_cursor_shape: bool = False,
     include_styles: bool = True,
 ) -> str:
-    view, unexposed = extracted
+    source, unexposed = extracted
     compiled = _compile_scrubbers(scrubbers)
+    profile = DEFAULT_PROFILE if isinstance(source, RegionView) else source.profile
+    mode_2027 = (
+        not isinstance(source, Snapshot) or Mode.GRAPHEME_CLUSTERING in source.modes
+    )
+    view = source if region is None else _slice_view(source, region)
 
     if isinstance(view, RegionView):
-        cols_n = view.cols
         box, style_lines, _ = _render_fixed_rows(
             view,
-            cols_n=cols_n,
             compiled=compiled,
             cur_row=None,
             cur_col=0,
             include_styles=include_styles,
-            keep_wrap_mark=False,
-            mode_2027=True,
-            profile=DEFAULT_PROFILE,
-        )
-        out = f"size={cols_n}x{view.rows} region=True\n{box}"
-        return f"{out}\nstyles:\n" + "\n".join(style_lines) if style_lines else out
-
-    if isinstance(view, Screen):
-        rows_n, cols_n, alt = view.rows, view.cols, view.is_alt
-        cur_row, cur_col = view.cursor.row, view.cursor.col
-        cur_vis, cur_shape = view.cursor.visible, view.cursor.shape
-        modes_set: frozenset[Mode] = frozenset({Mode.DECAWM, Mode.GRAPHEME_CLUSTERING})
-        profile = view.profile
-    else:
-        assert isinstance(view, Snapshot)
-        rows_n, cols_n, alt = view.rows, view.cols, view.active_is_alt
-        cur_row, cur_col = view.cursor.row, view.cursor.col
-        cur_vis, cur_shape = view.cursor.visible, view.cursor.shape
-        modes_set = view.modes
-        profile = view.profile
-
-    vp_rows = [view[r] for r in range(rows_n)]
-    hist_rows = list(view.history) if not alt else []
-    mode_2027 = Mode.GRAPHEME_CLUSTERING in modes_set
-    autowrap = Mode.DECAWM in modes_set
-
-    if not compiled and isinstance(view, Snapshot):
-        box = format_screen_box(view)
-        style_lines = [
-            f"  r{r}[{run.start_col}..{run.end_col}]: "
-            f"{_format_style_token(run.style, run.hyperlink)}"
-            for r in range(rows_n)
-            for run in vp_rows[r].runs
-            if include_styles
-            and (run.style != DEFAULT_STYLE or run.hyperlink is not None)
-        ]
-    elif not compiled or alt or not autowrap:
-        box, style_lines, cur_col = _render_fixed_rows(
-            vp_rows,
-            cols_n=cols_n,
-            compiled=compiled,
-            cur_row=cur_row,
-            cur_col=cur_col,
-            include_styles=include_styles,
-            keep_wrap_mark=True,
             mode_2027=mode_2027,
             profile=profile,
         )
+        out = f"size={view.cols}x{view.rows} region=True\n{box}"
+        return f"{out}\nstyles:\n" + "\n".join(style_lines) if style_lines else out
+
+    if isinstance(view, Screen):
+        alt = view.is_alt
+        modes_set: frozenset[Mode] = frozenset({Mode.DECAWM, Mode.GRAPHEME_CLUSTERING})
     else:
-        # Coalesce only contiguous soft-wrapped chains so OS path-length wraps match
-        # without resurrecting scrollback rows cleared by ED 2 (Ctrl-L).
-        prefix_hist: list[RowView] = []
-        h_idx = len(hist_rows) - 1
-        while h_idx >= 0 and hist_rows[h_idx].wrapped:
-            prefix_hist.append(hist_rows[h_idx])
-            h_idx -= 1
-        prefix_hist.reverse()
-        combined = prefix_hist + vp_rows
-        cur_combined_row = len(prefix_hist) + cur_row
-        last_active = max(
-            cur_combined_row,
-            max(
-                (
-                    i
-                    for i, rv in enumerate(combined)
-                    if rv.text
-                    or rv.wrapped
-                    or any(
-                        r.style != DEFAULT_STYLE or r.hyperlink is not None
-                        for r in rv.runs
-                    )
-                ),
-                default=0,
-            ),
-        )
-        active_rows = combined[: last_active + 1]
-        repacked: list[tuple[str, bool, list[str]]] = []
-        idx = 0
-        while idx < len(active_rows):
-            c_start = idx
-            while idx < len(active_rows) - 1 and active_rows[idx].wrapped:
-                idx += 1
-            c_end = idx
-            idx += 1
-            logical: list[_CellMeta] = []
-            cur_idx: int | None = None
-            for r_i in range(c_start, c_end + 1):
-                seg = _row_to_cells(
-                    active_rows[r_i],
-                    trim_trailing_unstyled=not active_rows[r_i].wrapped
-                    and r_i == c_end,
-                )
-                if r_i == cur_combined_row:
-                    rel_idx = _display_col_to_char_idx(
-                        seg,
-                        cur_col,
-                        pad_spaces=True,
-                        mode_2027=mode_2027,
-                        profile=profile,
-                    )
-                    cur_idx = len(logical) + rel_idx
-                logical.extend(seg)
-            if compiled:
-                pre_w = _cells_width(
-                    logical,
-                    mode_2027=mode_2027,
-                    profile=profile,
-                )
-                logical, cur_idx, edits = _scrub_cells(logical, compiled, cur_idx)
-                if c_end == c_start:
-                    logical, cur_idx = _absorb_2d_slack(
-                        logical,
-                        edits,
-                        target_cols=pre_w,
-                        cursor_idx=cur_idx,
-                        mode_2027=mode_2027,
-                        profile=profile,
-                    )
-            packed, mapped = _wrap_or_pad_cells(
-                logical,
-                cols=cols_n,
-                allow_wrap=True,
-                cursor_idx=cur_idx,
-                mode_2027=mode_2027,
-                profile=profile,
-            )
-            if mapped is not None:
-                cur_row, cur_col = len(repacked) + mapped[0], mapped[1]
-            repacked.extend(packed)
-
-        if len(repacked) > rows_n:
-            drop = len(repacked) - rows_n
-            repacked = repacked[drop:]
-            cur_row = max(0, cur_row - drop)
-        while len(repacked) < rows_n:
-            repacked.append((" " * cols_n, False, []))
-
-        border = "─" * cols_n
-        box_parts = [f"┌{border}┐"]
-        style_lines = []
-        for r, (txt, w_flag, sp) in enumerate(repacked):
-            box_parts.append(f"│{txt}│{'W' if w_flag else ''}")
-            if include_styles:
-                style_lines.extend(f"  r{r}{s}" for s in sp)
-        box_parts.append(f"└{border}┘")
-        box = "\n".join(box_parts)
+        alt = view.active_is_alt
+        modes_set = view.modes
+    cursor = view.cursor
+    box, style_lines, cur_col = _render_fixed_rows(
+        view,
+        compiled=compiled,
+        cur_row=cursor.row,
+        cur_col=cursor.col,
+        include_styles=include_styles,
+        mode_2027=mode_2027,
+        profile=profile,
+    )
 
     shape_part = (
-        f",shape={cur_shape.name}"
+        f",shape={cursor.shape.name}"
         if include_cursor_shape and "cursor_shape" not in unexposed
         else ""
     )
     modes_str = ",".join(_canonical_modes(modes_set))
     header = (
-        f"size={cols_n}x{rows_n} "
-        f"cursor=({cur_row},{cur_col},vis={cur_vis}{shape_part}) "
+        f"size={view.cols}x{view.rows} "
+        f"cursor=({cursor.row},{cur_col},vis={cursor.visible}{shape_part}) "
         f"alt={alt} modes=[{modes_str}]"
     )
     out = f"{header}\n{box}"
