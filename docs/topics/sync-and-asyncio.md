@@ -116,6 +116,13 @@ background flusher on {class}`~libvt.aio.AsyncTerminalStream`, paired with
 {meth}`~libvt.aio.PtySession.drain`) to flush or apply backpressure; exceeding
 `max_write_buffer` raises {exc}`BufferError`.
 
+Await a stream's `drain()` before closing to flush its queue. A PTY drain
+waits until buffered bytes drop to `write_high_water` or below. Use
+`write_high_water=0` to wait for its entire queue. If a concurrent
+`aclose()` aborts pending writes, `drain()` raises
+`OSError` with `errno.ECANCELED`. Writes started during close raise
+`OSError`.
+
 You can prepare a replacement stream around the same terminal before
 closing the current stream. Close the current stream before starting the
 replacement. Pending terminal replies flow to the replacement before the

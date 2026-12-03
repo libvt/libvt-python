@@ -467,6 +467,70 @@ class _StalledDrainWriter:
         await asyncio.sleep(0)
 
 
+@pytest.mark.parametrize("close_first", [False, True])
+async def test_stream_drain_reports_writes_aborted_by_close(close_first: bool) -> None:
+    """Report an aborted queue and preserve successful FIFO delivery."""
+    writer = _StalledDrainWriter()
+    async with AsyncTerminalStream(asyncio.StreamReader(), writer) as stream:
+        stream.send(b"one/")
+        stream.send(b"two")
+        waiter = asyncio.create_task(stream.drain())
+        await asyncio.sleep(0)
+        assert not waiter.done()
+        if close_first:
+            await stream.aclose()
+            with pytest.raises(
+                OSError, match="session closed before queued writes"
+            ) as failure:
+                await waiter
+            assert failure.value.errno == errno.ECANCELED
+        else:
+            writer.release.set()
+            await waiter
+            await stream.aclose()
+            await stream.drain()
+    assert writer.frames == ([b"one/"] if close_first else [b"one/", b"two"])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX PTY")
+async def test_pty_drain_reports_writes_aborted_by_close() -> None:
+    """Wake a drain waiting for a real PTY that has stopped reading."""
+    child = (sys.executable, "-u", "-c", "import time; print('ready'); time.sleep(12)")
+    async with open_pty(child, tty_mode="raw", write_high_water=0) as session:
+        await session.wait_for("ready", timeout=3)
+        session.send(b"X" * 262_144)
+        assert session.write_buffer_size > 0
+        waiter = asyncio.create_task(session.drain())
+        await asyncio.sleep(0)
+        assert not waiter.done()
+        await session.aclose()
+        with pytest.raises(
+            OSError, match="session closed before queued writes"
+        ) as failure:
+            await waiter
+        assert failure.value.errno == errno.ECANCELED
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX PTY")
+async def test_pty_closing_rejects_new_writes() -> None:
+    """Stop accepting writes before signaling the process group."""
+    code = (
+        "import signal,time;"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN);"
+        "print('ready', flush=True);time.sleep(12)"
+    )
+    async with open_pty((sys.executable, "-u", "-c", code)) as session:
+        await session.wait_for("ready", timeout=3)
+        closing = asyncio.create_task(session.aclose())
+        try:
+            await asyncio.sleep(0)
+            with pytest.raises(OSError, match="PTY session is closing") as failure:
+                session.send(b"new input")
+            assert failure.value.errno == errno.EBADF
+        finally:
+            await closing
+
+
 async def test_async_session_bidirectional_nonblocking_paste_and_mouse_dedup() -> None:
     """``AsyncTerminalStream`` satisfies ``AsyncSession`` without reader deadlocks."""
     reader = asyncio.StreamReader()

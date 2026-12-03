@@ -225,6 +225,11 @@ _PEER_EOF_ERRNOS = (
 _COALESCE_SLAB = 16_384
 
 
+def _write_aborted() -> OSError:
+    message = "terminal session closed before queued writes drained"
+    return OSError(errno.ECANCELED, message)
+
+
 def _validate_nonneg_seconds(value: float, name: str) -> None:
     if (
         isinstance(value, bool)
@@ -991,7 +996,8 @@ class AsyncTerminalStream:
         Raises
         ------
         OSError
-            If a non-EOF transport error occurred while flushing ``writer``.
+            If flushing fails or :meth:`aclose` interrupts queued writes.
+            A local interruption has errno ``ECANCELED``.
 
         Examples
         --------
@@ -1019,7 +1025,6 @@ class AsyncTerminalStream:
         if (
             self._write_error is not None
             and self._write_error.errno not in _PEER_EOF_ERRNOS
-            and not self._closed
         ):
             raise self._write_error
 
@@ -1216,6 +1221,8 @@ class AsyncTerminalStream:
         if task is None:
             if self._closed:
                 return
+            if self._write_buffered_bytes and self._write_error is None:
+                self._write_error = _write_aborted()
             self._closed = True
             task = self._close_task = asyncio.create_task(self._close_stream())
         try:
@@ -1540,7 +1547,12 @@ class PtySession:
                 self._loop.remove_writer(self._master_fd)
 
     def _ensure_writer(self) -> None:
-        if self._writer_registered or self._closed or self._fd_closed:
+        if (
+            self._writer_registered
+            or self._closed
+            or self._fd_closed
+            or self._write_closed
+        ):
             return
         loop = self._loop
         if loop is None:
@@ -1625,7 +1637,7 @@ class PtySession:
                     return
                 if self._write_error is not None:
                     raise self._write_error
-                raise OSError(errno.EIO, "PTY master write end is closed")
+                raise OSError(errno.EBADF, "PTY session is closing")
             if self._write_buffered_bytes + n_total > self.max_write_buffer:
                 if is_reply:
                     return
@@ -1706,7 +1718,14 @@ class PtySession:
         self._drain_event.set()
 
     async def drain(self) -> None:
-        """Pause while outbound buffered bytes exceed :attr:`write_high_water`."""
+        """Pause while outbound buffered bytes exceed :attr:`write_high_water`.
+
+        Raises
+        ------
+        OSError
+            If writing fails or :meth:`aclose` interrupts queued writes.
+            A local interruption has errno ``ECANCELED``.
+        """
         if self._write_buffered_bytes <= self.write_high_water:
             if self._write_buffered_bytes > 0:
                 self._ensure_writer()
@@ -1722,7 +1741,6 @@ class PtySession:
         if (
             self._async_write_error is not None
             and self._async_write_error.errno not in _PEER_EOF_ERRNOS
-            and not self._closed
         ):
             raise self._async_write_error
 
@@ -1951,6 +1969,13 @@ class PtySession:
         if task is None:
             if self._closed:
                 return self.process.returncode or 0
+            if self._write_buffered_bytes and self._async_write_error is None:
+                failure = _write_aborted()
+                self._async_write_error = failure
+                self._write_error = failure
+            self._write_closed = True
+            self._remove_writer()
+            self._drain_event.set()
             task = self._close_task = asyncio.create_task(self._close_pty())
         try:
             return await _join_close_task(task)
