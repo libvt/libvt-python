@@ -1,124 +1,122 @@
-# Review
+# Design and pull request review
 
-Review every change in four passes, stopping at the first gate that fails:
-`1. Layer & API fit -> 2. Terminal spec & reference parity -> 3. Correctness & types -> 4. Test bite`.
-A well-typed, well-tested patch in the wrong layer or stacked onto a flawed API
-is still rejected, so settle architecture and spec alignment before line-level
-details. Prose, docstrings, comments, and `CHANGES` entries answer to
-[.github/WRITING.md](.github/WRITING.md); local gates, test layout, and release
-mechanics answer to [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
+Review the complete change from its base, including local edits and new files.
+Stop at the first failing gate and record its cause. Resume at the earliest
+affected gate after a repair. Collect the pre-edit reproduction before
+changing source. [Contribution commands](.github/CONTRIBUTING.md) ·
+[Writing conventions](.github/WRITING.md).
 
-## 1. Planning and existing-API audit
+## 1. Layer and API fit
 
-Read [docs/project/public-api.md](docs/project/public-api.md) and inspect
-sibling surfaces (`Terminal`, `Screen`, `Snapshot`, `RegionView`, `RowView`,
-`Formatter`, `render`, `aio`, `testing`) before adding a parameter, slot,
-method, or module.
+Before writing a plan, read the [public API](docs/project/public-api.md),
+the documented examples and real callers. Trace the request through
+`Terminal`, `Screen`, `Snapshot`, `RegionView`, `RowView`,
+`Formatter`, `render`, `aio` and `testing` as applicable. Check
+both the direct entry point and every sibling that exposes the same
+behavior. Record the names of the callers and the shared invariant.
 
-- **Audit existing APIs rather than routing around them.** `libvt` is pre-1.0
-  (`0.0.x`): `0.0.x` releases and `0.x` minor bumps may make breaking API
-  changes when an existing signature, return type, or boundary is wrong. Call
-  out flawed, mis-layered, asymmetric, or leaky APIs during planning and fix
-  them directly instead of preserving them behind shims.
-- **Check sibling symmetry.** Compare how `Screen`, `Snapshot`, and
-  `RegionView` expose the same concept, how `Formatter` modes (`PLAIN`, `VT`,
-  `HTML`) treat the same cells, and how primary and alternate screens differ by
-  design.
-- **Justify the layer before editing.** State why the target module owns the
-  invariant and why neither the layer below nor the layer above should own it.
+Name the API flaw in the plan. Use the project's pre-1.0 policy when an
+asymmetric or leaky interface needs repair. Change it at the owner and
+update callers, examples and migration notes when the contract changes.
+Preserve supported behavior through related paths and remove obsolete
+workarounds. Keep imports directed toward the core. [Sans-I/O
+architecture](docs/project/adr/0002-sans-io-layers-profiles-and-closed-events.md) ·
+[Transport and diagnostics](docs/project/adr/0010-transport-only-asyncio-and-diagnostic-pytest-plugin.md).
 
-## 2. Terminal specs and reference implementations
+### Layer ownership
 
-Derive state transitions, escape parameters, width/clustering behavior, and
-edge cases from public specifications and permissive terminal implementations:
+| Layer | Owns |
+| --- | --- |
+| Parser (`parser`) | Byte grammar, VT500 transitions, decoded control parameters and dispatch to a sink. Parsing is independent of display state and I/O. |
+| Grid (`_grid`, `screen`, `_ucd`) | Stored cells, width and grapheme boundaries, wraps, scrollback, reflow and rectangular views over the grid. |
+| Terminal and presentation (`terminal`, `modes`, `style`, `config`, `profiles`) | Terminal effects, modes, replies, events and committed frames. `Snapshot` exposes captured state. `Formatter` and `render` present it. |
+| Input (`input`) | Encodes host input using the terminal modes. |
+| Transport (`aio`) | Moves bytes, drains replies, and owns stream and POSIX PTY lifetime, cancellation and backpressure. |
+| tmux integration (`contrib/tmux`) | Capture decoding, pane and window composition, and tmux control-mode state. |
+| Diagnostics and adapters (`testing`, `pytest_plugin`, `contrib/syrupy`) | `testing` compares one frame at a time. The pytest plugin owns fixtures. The Syrupy adapter owns containers and `.ambr` syntax. |
 
-- **Standards and protocol specs**: ECMA-48 (5th ed.), DEC STD 070, ITU T.416
-  colon-delimited `SGR` subparameters, Paul Flo Williams' VT500 parser state
-  machine, Unicode 17 `UAX #11` (East Asian Width) and `UAX #29` (grapheme
-  cluster boundaries), and the Rex `OSC 7501` program-status specification.
-- **Permissive reference implementations (check at least three at source)**:
-  `ghostty` / `libghostty-vt` (`MIT`), `tmux` (`ISC`), `wezterm` (`MIT`),
-  `alacritty_terminal` (`Apache-2.0 OR MIT`), `zellij` (`MIT`), `xterm.js`
-  (`MIT`), and `microsoft/terminal` (`MIT`). For terminal observation,
-  output-wait semantics, and snapshot assertions, also check `herdr`
-  (`Apache-2.0`), `ratatui` (`MIT`), and `@microsoft/tui-test` (`MIT`). Record
-  where emulators diverge or harbor known bugs so `libvt` adopts sound state
-  invariants rather than upstream quirks.
-- **Clean-room copyleft quarantine (`ADR-0001`)**: Read
-  [ADR 0001](docs/project/adr/0001-clean-room-provenance-and-license-firewall.md)
-  and verify an external repository's `LICENSE` or `COPYING` file is permissive
-  (`MIT`, `ISC`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`) before opening
-  any source file in it. Never read, grep, translate, or adapt `GPL`, `LGPL`,
-  `AGPL`, or `MPL` sources — including `kitty`, `pyte`, `libvte`, `asciinema`,
-  `fish-shell`, and `helix`. For Kitty extensions (`CSI u`, `APC G`), consult
-  only public protocol documentation and permissive implementations in
-  `ghostty` and `wezterm`.
+### Reject these workarounds
 
-## 3. Layer boundaries and separation of concerns
+- Test-only watermarks or slots on `Screen` or `Snapshot`. Fix the
+  stored cell or wrap invariant when it is wrong.
+- Rebuilding a viewport by splicing scrollback, guessing wraps or indents,
+  or applying prose whitespace rules to a cell grid. Let callers set
+  `TMPDIR` and geometry. Pick the documented logical-text surface for
+  the pinned revision when the assertion concerns text. Use `strip` for
+  plain captured command output and `vt_screen` for a frame.
+- Container or `.ambr` parsing in `libvt.testing`. Keep
+  `format_vt_diff_lines` scoped to a single serialized frame and handle
+  framework syntax in the adapter. Use Syrupy's serializer for its
+  snapshot format.
+- Deriving a URI rule from a path scrubber. A caller supplies a regex
+  for the displayed URI spelling. Handle host-specific terminal behavior
+  on `Profile` when evidence shows a genuine host difference.
+- Dual shims that keep the same public flaw at two entry points. Route
+  through the shared owner and test the callers that depend on it.
 
-Dependencies point strictly from higher layers to lower layers. Lower layers
-never import, branch on, or carry fields for higher layers.
+## 2. Terminal specification and reference parity
 
-| Layer | Modules | Owns | Never owns |
-| ----- | ------- | ---- | ---------- |
-| `1. Decode & width` | `_ucd`, `parser`, `codec`, `modes`, `style`, `config`, `profiles` | Sans-I/O Unicode 17 width and grapheme tables, VT500 byte parser, CSI subparameters, SGR/mode types, `Profile` / `Policy` / `Limits`, sequence disassembly | Grid storage, scrollback, transport I/O, or test state |
-| `2. Grid & screen` | `_grid`, `screen` | Packed 64-bit cells (`_Row`, `FrozenRow`), wide-spacer healing (`SPACER_HEAD` / `SPACER_TAIL`), soft-wrap flags (`wrapped`), `_HistoryBuffer` scrollback, `RegionView` / `RowView`, rectangular `blit` / `put_text`, `Screen._reflow_primary` | Byte parsing, PTY/async I/O, `tmux` CLI protocols, or test-scrubber watermarks |
-| `3. Emulator & views` | `terminal`, `status`, `events`, `graphics` | Sequence dispatch onto `ScreenSet`, mode reconciliation, DEC `?2026` synchronized `committed` snapshots, `Snapshot`, `Formatter` (`PLAIN` / `VT` / `HTML`), `render`, `strip`, `OSC 7501` status, `SIXEL` / `APC G` placements | `asyncio` or PTY transports, `tmux` wire parsing, or snapshot-framework syntax |
-| `4. Transport & input` | `aio`, `input` | Mode-aware key/mouse/paste encoders, `AsyncTerminalStream`, POSIX `open_pty()` / `PtySession`, logical-line `wait_for` over `Snapshot` properties | VT byte-stream parsing heuristics or direct `_Row` / `Screen` slot hacks |
-| `5. Multiplexer adapters` | `contrib.tmux` | `tmux` inner-pane profiles, `capture-pane -e` decoding, multi-pane window layout and border compositing, `-C` / `-CC` control-mode sync, `CaptureCompleteness` | Core `Screen` / `Snapshot` fields dedicated solely to `tmux` quirks |
-| `6. Tool-agnostic testing` | `testing` | Zero-dependency `assert_screen`, `assert_screen_box`, `FlightRecorder`, single-frame `vt_screen` / `serialize_vt_snapshot` / `format_vt_diff_lines`, literal token scrubbers | `pytest` or `syrupy` imports, `.ambr` container parsing, or post-render 2D layout and scrollback reconstruction |
-| `7. Framework plugins & caller tests` | `pytest_plugin`, `contrib.syrupy`, caller test suites | `pytest11` `vt_*` fixtures, `VtSnapshotExtension` `.ambr` container serialization and diffing, deterministic test inputs (`TMPDIR`, `rows` / `cols`, clocks, IDs), choosing `Snapshot.unwrapped_text` (1D streams) vs `vt_screen` (2D frames) | Pushing framework container syntax or nondeterministic caller setup down into `libvt` |
+Start with the applicable section of a public specification. For nontrivial
+terminal semantics, compare pinned source from at least three independent
+permissive lineages. Count a frontend and its shared engine once. Describe
+where a host diverges and identify any corresponding `Profile` behavior.
+For a pure adapter or documentation change, name the applicable contract
+and explain which terminal comparisons are inapplicable.
+[Standards and reference lineages](.agents/skills/libvt-study-issue/references/layer-boundaries-and-sources.md).
 
-## 4. Bolted-on hacks reviewers reject
+### Clean-room provenance
 
-- **Test or adapter state leaked into core slots**: adding slots, flags, or
-  watermarks to `_Row`, `Screen`, `Snapshot`, or `Terminal` whose sole reader
-  is `libvt.testing`, `contrib.syrupy`, or an adapter. When `Screen` violates a
-  real VT invariant (such as leaving `history[-1].wrapped = True` across an
-  erase), fix that invariant on `Screen` / `_HistoryBuffer`.
-- **Post-render layout or history reconstruction in `testing.py`**: inferring
-  1D prose vs 2D TUI layout from rendered glyphs on autowrap streams, reflowing
-  rows after regex replacement changes token width, or pulling sealed
-  scrollback lines back into a viewport snapshot. Once bytes render into cells,
-  layout intent is gone; assert `Snapshot.unwrapped_text` for 1D CLI output or
-  bound `TMPDIR` and `cols` in caller tests.
-- **String-scraping serialized `.ambr` formats in `libvt.testing`**: matching
-  `dict({...})`, `list([...])`, or `'''` blocks with regular expressions in
-  `libvt.testing`. Keep `libvt.testing` single-frame and tool-agnostic; parse
-  and diff `.ambr` containers inside `libvt.contrib.syrupy`.
-- **Hidden regex or URI magic on `os.PathLike`**: expanding `os.PathLike`
-  scrubber values into percent-encoded `file:///` URI regexes whose slash count
-  differs between Windows (`file:///C:/...`) and POSIX (`file:///tmp/...`).
-  Match the literal `os.fspath()` string and let callers pass `.as_uri()`
-  explicitly when scrubbing URIs.
-- **Dual-match compatibility shims preserving buggy behavior**: retaining
-  fallback branches such as `p in snap.unwrapped_text or ("\n" in p and p in
-  snap.text)` instead of enforcing one clean logical-line contract.
-- **Whack-a-mole heuristics**: special-casing one escape sequence, margin pair,
-  or wide-glyph column without maintaining the underlying row/cursor invariant
-  across `_Row`, `Screen`, and `Formatter`.
-- **Partial bug-class fixes**: patching one entry point while leaving sibling
-  surfaces (`Screen` vs `Snapshot` vs `RegionView`, primary vs alternate
-  screen, `PLAIN` vs `VT` vs `HTML` formatting, `ED` vs `EL`) inconsistent.
+Use public standards and permissively licensed material such as MIT,
+ISC, Apache-2.0 and BSD. Before reading or searching external source or
+fixtures, pin the revision, read its `LICENSE` or `COPYING`, and
+check the applicable per-file, nested and vendored notices. Inspect a
+file's header for its terms before reading its implementation. Limit
+searches to paths whose terms you verified. Record the revision, files
+and terms alongside the observations.
 
-## 5. Tests and verification reviewers enforce
+Quarantine GPL, LGPL, AGPL and MPL implementations, including kitty,
+pyte, libvte, asciinema, fish-shell and helix. Exclude their code and
+fixtures from source reads, searches, adaptations and translations.
+When useful, observe a permitted runtime as a black box with independently
+derived inputs. Treat pyte this way. [ADR
+0001](docs/project/adr/0001-clean-room-provenance-and-license-firewall.md).
 
-- **Red before green**: run the targeted test before changing `src/libvt/` and
-  verify it fails for the root reason.
-- **Strongest observable invariant**: assert exact cell codepoints, `Style`
-  fields, `wrapped` flags, cursor coordinates, scrollback rows, or boxed
-  `vt_screen` frames rather than loose substring checks or `MagicMock`
-  interactions.
-- **Boundary coverage**: test `cols=1`, wide-glyph clipping and `SPACER_HEAD` /
-  `SPACER_TAIL` healing at margins and `blit` edges, DEC `?2026` synchronized
-  output (`committed` vs live `snapshot()`), `BCE` blank cells (`used > 0` with
-  `text_used == 0`), and Windows vs POSIX paths (`PureWindowsPath` /
-  `PurePosixPath` plus `ty check --platform win32`).
-- **Delete superseded code in the same PR**: remove dead helpers, transitional
-  flags, and obsolete comments in the commit that replaces them.
+### Replay
 
-## Skip in review comments
+Replay a minimal stream whole and split inside UTF-8 and controls. Match
+geometry, modes and any ordered resizes. Compare exact state or replies.
+Record the first divergent byte or event with expected and observed state,
+or record agreement. For a multiplexer, distinguish application bytes
+from the attached-client wire. Use private sockets for native tmux and
+record the server version. Record concrete gaps and keep unrun checks
+unverified.
 
-CI enforces `ruff format --check`, `ruff check`, `ty check` (`3.12`–`3.15` and
-`win32`), `pytest` doctests, and `sphinx-build -W`. Do not spend review
-comments restating diagnostics those gates already catch.
+## 3. Correctness and types
+
+Honor the Python 3.12 compatibility floor, empty runtime dependencies and
+the root import contract. `import libvt` performs no I/O and leaves
+`asyncio`, `pty` and `pytest` unloaded. Keep supported signatures
+precise. Run a valid call and a plausible misuse through `ty`.
+Review truncation, cancellation, end of stream and retries where relevant.
+Update examples, docs, `CHANGES` and `MIGRATION` when their public
+contracts change. [Project gates](.github/CONTRIBUTING.md#the-gates).
+
+## 4. Test bite
+
+Make the regression fail for the stated reason on the pinned base before
+editing. For a PR-only defect, record the base result and fail on the
+untouched PR head. Run the test with the repair, deliberately break the
+repaired behavior in a disposable checkout, observe the intended failure,
+restore and retest. Exercise the public entry points the report names.
+
+Use exact rows, cursor, wrap state, style spans and copy-on-write isolation
+for screen regressions. Choose the boundaries that can trigger the defect.
+
+- One column, a wide glyph at the last column, combining clusters,
+  background-color erase on a styled blank (`used > 0`, `text_used == 0`),
+  and scrollback boundaries.
+- Held and committed `?2026` frames and ordered resizes.
+- Native POSIX and Windows spellings, clipped regions and explicit URI
+  rules for path handling.
+- Stream and PTY EOF, cancellation, backpressure and private socket
+  ownership for transport and multiplexer changes.

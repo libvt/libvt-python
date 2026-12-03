@@ -57,6 +57,12 @@ Type-check:
 $ uv run ty check
 ```
 
+Check the Python 3.12 Windows target separately.
+
+```console
+$ uv run ty check --python-version 3.12 --python-platform win32
+```
+
 Test:
 
 ```console
@@ -70,18 +76,13 @@ step and a green `pytest` is the proof. Which blocks qualify, and the
 one mistake that silently removes a test, are in
 [WRITING.md](WRITING.md#documented-examples-that-run).
 
-Before claiming a test or a gate works, show it failing. A gate that
-has never been red is an assumption.
+Use the [test bite gate](../REVIEW.md#4-test-bite) to prove a regression
+fails for the reason it claims to catch.
 
 ### Clean-room provenance
 
-`libvt` is MIT-licensed and keeps zero runtime dependencies. Derive
-protocol state machines, escape parameters, and test vectors strictly
-from public standards (ECMA-48, ITU T.416, Unicode UAX #11 / #29, Paul
-Flo Williams' VT500 parser description) and permissively licensed
-(`MIT`, `ISC`, `Apache-2.0`, `BSD`) specifications and implementations.
-Never copy, adapt, or translate implementation code from `LGPL` or `GPL`
-projects (`pyte`, `libvte`, `asciinema`).
+Apply the [clean-room review gate](../REVIEW.md#clean-room-provenance)
+before consulting external source or fixtures.
 
 ### Code style
 
@@ -159,6 +160,8 @@ should pin `libvt>=0.0.1a5,<0.1` (and `>=0.x,<0.y` from `0.1.0` onward).
 
 ## Pull requests
 
+Use [REVIEW.md](../REVIEW.md) for design and pull request review.
+
 One subject per pull request. Unrelated cleanup found along the way
 belongs in its own commit, and usually in its own pull request.
 
@@ -166,9 +169,7 @@ Discuss a substantial change via an issue or ADR before making it.
 
 Update the docs when a change touches the public interface.
 
-Architecture, terminal-spec parity, layer boundaries, and review
-criteria are in [REVIEW.md](../REVIEW.md). Commit format is in
-[WRITING.md](WRITING.md#commits).
+Commit format is in [WRITING.md](WRITING.md#commits).
 
 ## Decorum
 
