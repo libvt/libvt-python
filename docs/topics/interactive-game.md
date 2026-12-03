@@ -91,6 +91,30 @@ $ python examples/last_beacon/tour.py --replay --chunk-size 1
 True
 ```
 
+Replay stops at the first checkpoint whose saved screen differs. The error
+names the checkpoint. You can check a recording from an optimized interpreter
+as well.
+
+```python
+>>> import json
+>>> import pathlib
+>>> import subprocess
+>>> import sys
+>>> import tempfile
+>>> example = pathlib.Path("examples/last_beacon")
+>>> frames = json.loads((example / "walkthrough.json").read_text(encoding="utf-8"))
+>>> frames[1]["screen"] = frames[0]["screen"]
+>>> with tempfile.TemporaryDirectory() as directory:
+...     trace = pathlib.Path(directory) / "changed.json"
+...     _ = trace.write_text(json.dumps(frames), encoding="utf-8")
+...     result = subprocess.run(
+...         [sys.executable, "-O", str(example / "tour.py"), "--replay", str(trace)],
+...         capture_output=True, text=True, check=False,
+...     )
+>>> result.returncode, result.stderr.strip()
+(1, "tour.py: Screen differs at checkpoint 'key'")
+```
+
 On POSIX, use `--record` to save a fresh run. The bounded
 {class}`~libvt.recorder.FlightRecorder` supplies the bytes received from
 the child. A fresh trace can include an intermediate redraw between paste

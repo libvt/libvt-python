@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import collections.abc
+import contextlib
 import os
 import select
 import signal
 import sys
-from collections.abc import Generator, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 
 TITLE = "THE LAST BEACON"
@@ -87,7 +87,7 @@ class Editor:
         self.escape = ""
         self.pasting = False
 
-    def feed(self, data: bytes) -> Iterator[str]:
+    def feed(self, data: bytes) -> collections.abc.Iterator[str]:
         """Yield each complete command while retaining a partly typed line."""
         for char in data.decode("ascii", errors="ignore"):
             if char == "\x1b":
@@ -151,8 +151,8 @@ def redraw(game: Game, draft: str, size: os.terminal_size) -> None:
     sys.stdout.flush()
 
 
-@contextmanager
-def raw_terminal() -> Generator[None]:
+@contextlib.contextmanager
+def raw_terminal() -> collections.abc.Generator[None]:
     """Restore terminal modes and the primary screen on exit."""
     if sys.platform == "win32":
         message = "Full-screen play requires a POSIX terminal"

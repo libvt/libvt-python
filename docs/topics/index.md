@@ -30,7 +30,8 @@ Three decoupled testing systems built on snapshots: {mod}`libvt.testing`, {mod}`
 :::{grid-item-card} Test an Interactive Game
 :link: interactive-game
 :link-type: doc
-Drive a text adventure on a PTY, verify its window size and replay a winning screen.
+Drive a text adventure on a PTY, verify its window size and replay the
+winning screen.
 :::
 
 :::{grid-item-card} Synchronized Output & `asyncio`

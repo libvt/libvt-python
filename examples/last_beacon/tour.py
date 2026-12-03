@@ -34,10 +34,16 @@ class Frame(t.TypedDict):
 
 def assert_victory(view: Snapshot) -> None:
     """Check the message, style, and command prompt at the end of the game."""
-    assert view.lines[-2] == VICTORY, view.lines
+    if view.lines[-2] != VICTORY:
+        msg = f"Expected {VICTORY!r} in the victory frame, got {view.lines[-2]!r}"
+        raise ValueError(msg)
     ink = view[view.rows - 2, 0].style
-    assert ink.bold and ink.fg == AnsiColor.GREEN, ink
-    assert (view.cursor.row, view.cursor.col) == (view.rows - 1, 2)
+    if not ink.bold or ink.fg != AnsiColor.GREEN:
+        msg = f"Victory message has the wrong style: {ink}"
+        raise ValueError(msg)
+    if (view.cursor.row, view.cursor.col) != (view.rows - 1, 2):
+        msg = "Victory frame cursor moved away from the command prompt"
+        raise ValueError(msg)
 
 
 async def play(destination: pathlib.Path | None) -> Snapshot:
@@ -51,7 +57,9 @@ async def play(destination: pathlib.Path | None) -> Snapshot:
         limits=Limits(max_recorder_bytes=16 * 1024),
     ) as player:
         recorder = player.terminal.recorder
-        assert recorder is not None
+        if recorder is None:
+            msg = "Recording requires a nonzero byte limit"
+            raise RuntimeError(msg)
 
         async def capture(
             name: str, room: str, message: str, rows: int, cols: int
@@ -65,10 +73,14 @@ async def play(destination: pathlib.Path | None) -> Snapshot:
                 ),
                 timeout=5,
             )
-            assert (view.rows, view.cols) == (rows, cols)
+            if (view.rows, view.cols) != (rows, cols):
+                msg = f"Expected {cols}x{rows} at checkpoint {name!r}"
+                raise ValueError(msg)
             if destination is not None:
                 raw = recorder.tail(recorder.total_bytes)
-                assert len(raw) == recorder.total_bytes, "recording buffer overflowed"
+                if len(raw) != recorder.total_bytes:
+                    msg = "The recording buffer filled before the checkpoint"
+                    raise ValueError(msg)
                 frames.append(
                     {
                         "name": name,
@@ -104,9 +116,14 @@ async def play(destination: pathlib.Path | None) -> Snapshot:
         player.send_key("enter")
         victory = await capture("win", "Beacon Hall", VICTORY, WIN_ROWS, WIN_COLS)
         assert_victory(victory)
-        assert arrival.lines[1] == "Lantern Quay" and arrival.cols == START_COLS
+        if arrival.lines[1] != "Lantern Quay" or arrival.cols != START_COLS:
+            msg = "The saved arrival frame changed during the game"
+            raise ValueError(msg)
         player.send_key("ctrl+d")
-        assert await asyncio.wait_for(player.process.wait(), timeout=5) == 0
+        status = await asyncio.wait_for(player.process.wait(), timeout=5)
+        if status:
+            msg = f"The game exited with status {status}"
+            raise ChildProcessError(msg)
 
     if destination is not None:
         destination.write_text(
@@ -115,23 +132,43 @@ async def play(destination: pathlib.Path | None) -> Snapshot:
     return victory
 
 
+def _is_frame(value: object) -> t.TypeGuard[Frame]:
+    if not isinstance(value, dict):
+        return False
+    return (
+        isinstance(value.get("name"), str)
+        and isinstance(value.get("output"), str)
+        and isinstance(value.get("screen"), str)
+        and type(value.get("rows")) is int
+        and value["rows"] > 0
+        and type(value.get("cols")) is int
+        and value["cols"] > 0
+    )
+
+
 def replay(source: pathlib.Path, chunk_size: int) -> Snapshot:
     """Feed the captured output in chunks, checking each recorded checkpoint."""
     if chunk_size < 1:
         message = "chunk size must be positive"
         raise ValueError(message)
-    frames: list[Frame] = json.loads(source.read_text(encoding="utf-8"))
+    frames: object = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(frames, list) or not frames:
+        msg = "A recording must contain at least one checkpoint"
+        raise ValueError(msg)
     terminal = Terminal(rows=START_ROWS, cols=START_COLS)
-    for frame in frames:
+    for number, frame in enumerate(frames, 1):
+        if not _is_frame(frame):
+            msg = f"Invalid checkpoint {number} in {source}"
+            raise ValueError(msg)
         rows, cols = frame["rows"], frame["cols"]
         if (terminal.rows, terminal.cols) != (rows, cols):
             terminal.resize(rows=rows, cols=cols)
         chunk = base64.b64decode(frame["output"], validate=True)
         for offset in range(0, len(chunk), chunk_size):
             terminal.feed(chunk[offset : offset + chunk_size])
-        assert serialize_vt_snapshot(terminal.committed) == frame["screen"], frame[
-            "name"
-        ]
+        if serialize_vt_snapshot(terminal.committed) != frame["screen"]:
+            msg = f"Screen differs at checkpoint {frame['name']!r}"
+            raise ValueError(msg)
     victory = terminal.committed
     assert_victory(victory)
     return victory
@@ -157,7 +194,10 @@ def main() -> None:
     if args.replay is not None:
         if args.chunk_size < 1:
             parser.error("--chunk-size must be positive")
-        view = replay(args.replay, args.chunk_size)
+        try:
+            view = replay(args.replay, args.chunk_size)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{parser.prog}: {error}\n")
     else:
         if sys.platform == "win32":
             parser.error("live play requires a POSIX PTY; use --replay")
