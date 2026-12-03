@@ -485,3 +485,22 @@ async def test_async_session_bidirectional_nonblocking_paste_and_mouse_dedup() -
         _TlsNoEofWriter(),
     ) as tls_stream:
         tls_stream.write_eof()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_pty_rejects_bare_argv_before_allocating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The command boundary rejects a bare string before opening descriptors."""
+    import pty
+
+    def unexpected_open() -> tuple[int, int]:
+        pytest.fail("invalid argv reached PTY allocation")
+
+    monkeypatch.setattr(pty, "openpty", unexpected_open)
+    with pytest.raises(TypeError, match=r"argv.*sequence.*strings"):
+        async with open_pty(sys.executable):
+            pytest.fail("invalid argv started a process")
+    with pytest.raises(ValueError, match="empty"):
+        async with open_pty([]):
+            pytest.fail("empty argv started a process")
