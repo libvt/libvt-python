@@ -68,6 +68,12 @@ Kitty disambiguation and event reporting use the F3 tilde form to
 distinguish it from a cursor report. Enter, Tab, and Backspace release
 events require the report-all-keys flag.
 
+#### Preserve graphemes across same-size resizes (#179)
+
+{meth}`~libvt.terminal.Terminal.resize` preserves the current grapheme when
+the active screen keeps its dimensions. A combining mark arriving after a
+duplicate size notification still joins its base character.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
