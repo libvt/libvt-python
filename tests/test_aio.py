@@ -11,6 +11,7 @@ import os
 import pathlib
 import socket
 import struct
+import subprocess
 import sys
 import typing as t
 
@@ -247,6 +248,25 @@ async def test_open_pty_controlling_tty_signals_sigpipe_and_reap() -> None:
     ) as fast_sess:
         snap_fast = await fast_sess.wait_for("FAST_EXIT_DRAIN_OK", timeout=3.0)
         assert "FAST_EXIT_DRAIN_OK" in snap_fast.text
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires a Linux group pidfd")
+@pytest.mark.parametrize("finish", ["natural", "abort", "cancel"])
+def test_pty_process_group_lifetime(finish: str, tmp_path: pathlib.Path) -> None:
+    """Exercise the native worker in a subprocess that can reap its descendants."""
+    fixture = pathlib.Path(__file__).parent / "fixtures" / "pty_process_group.py"
+    result = subprocess.run(
+        (sys.executable, str(fixture), finish),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        start_new_session=True,
+        check=False,
+    )
+    if result.returncode == 77:
+        pytest.skip("Linux does not expose process-group signaling through pidfd")
+    assert result.returncode == 0, result.stderr
 
 
 async def test_stream_eof_aclose_and_straddling_sync_frame_wakeups() -> None:
