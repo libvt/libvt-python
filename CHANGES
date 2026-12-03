@@ -49,6 +49,12 @@ The README example starts a child in a POSIX terminal, sends input, and
 waits for the child's response on screen. Use it to check that a program
 consumed input after the terminal echoed it.
 
+#### Test selection and cancellation in fzf (#138)
+
+The {ref}`fzf recipe <topics-testing-fzf>` drives a real picker in a private
+PTY. Check the highlighted item, selected output, and exit status after
+sending Enter or Escape.
+
 ## libvt 0.0.1a6 (2026-12-05)
 
 `libvt` 0.0.1a6 adds soft-wrapped logical-line reading and `wait_for()`
