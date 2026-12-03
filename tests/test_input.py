@@ -168,6 +168,70 @@ def test_kitty_special_key_release_requires_report_all(key: str, code: int) -> N
     assert term.encode(release) == b""
 
 
+def test_classic_and_sgr_mouse_modifiers_by_tracking_mode() -> None:
+    """Classic release reports retain modifiers and X10 reports button presses."""
+    term = libvt.Terminal()
+    press = MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 1, 2, KeyMod.ALT)
+    release = MouseEvent(MouseButton.LEFT, MouseAction.RELEASE, 1, 2, KeyMod.ALT)
+    term.feed(b"\x1b[?1000h")
+    assert term.encode(release) == b'\x1b[M+#"'
+    term.feed(b"\x1b[?1006h")
+    assert term.encode(release) == b"\x1b[<8;3;2m"
+    term.feed(b"\x1b[?1006l\x1b[?9h")
+    assert term.encode(press) == b'\x1b[M #"'
+    assert term.encode(release) == b""
+
+
+@pytest.mark.parametrize(
+    ("encoding", "packets"),
+    [
+        (b"", (b'\x1b[M #"', b'\x1b[M!#"', b'\x1b[M"#"')),
+        (b"\x1b[?1006h", (b"\x1b[<0;3;2M", b"\x1b[<1;3;2M", b"\x1b[<2;3;2M")),
+    ],
+)
+def test_x10_reports_primary_button_presses_only(
+    encoding: bytes, packets: tuple[bytes, ...]
+) -> None:
+    """X10 selects events before choosing the coordinate format."""
+    term = libvt.Terminal()
+    term.feed(b"\x1b[?9h" + encoding)
+    for modifiers in (KeyMod.NONE, KeyMod.ALT):
+        for button in (MouseButton.WHEEL_UP, MouseButton.WHEEL_DOWN, MouseButton.NONE):
+            assert (
+                term.encode(MouseEvent(button, MouseAction.PRESS, 1, 2, modifiers))
+                == b""
+            )
+        for button, packet in zip(
+            (MouseButton.LEFT, MouseButton.MIDDLE, MouseButton.RIGHT),
+            packets,
+            strict=True,
+        ):
+            assert (
+                term.encode(MouseEvent(button, MouseAction.PRESS, 1, 2, modifiers))
+                == packet
+            )
+            assert (
+                term.encode(MouseEvent(button, MouseAction.RELEASE, 1, 2, modifiers))
+                == b""
+            )
+            assert (
+                term.encode(MouseEvent(button, MouseAction.MOVE, 1, 2, modifiers))
+                == b""
+            )
+
+    term.feed(b"\x1b[?1000;1006h")
+    assert (
+        term.encode(MouseEvent(MouseButton.WHEEL_UP, MouseAction.PRESS, 1, 2))
+        == b"\x1b[<64;3;2M"
+    )
+    assert (
+        term.encode(
+            MouseEvent(MouseButton.WHEEL_DOWN, MouseAction.PRESS, 1, 2, KeyMod.ALT)
+        )
+        == b"\x1b[<73;3;2M"
+    )
+
+
 def test_kitty_keyboard_stack_mouse_sgr_and_focus_encoding() -> None:
     """``KittyKeyboardStack`` isolates ``CSI u`` from ``SCORC`` and encodes input."""
     term = libvt.Terminal(rows=4, cols=20)

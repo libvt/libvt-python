@@ -1024,28 +1024,28 @@ def _encode_mouse(
             if event.button == MouseButton.WHEEL_DOWN:
                 return b"\x1bOB" if modes.is_set(Mode.DECCKM) else b"\x1b[B"
         return b""
+    if x10 and (
+        event.action != MouseAction.PRESS
+        or event.button not in (MouseButton.LEFT, MouseButton.MIDDLE, MouseButton.RIGHT)
+    ):
+        return b""
     if (
         event.action == MouseAction.MOVE
         and not any_event
         and not (btn_event and event.button != MouseButton.NONE)
     ):
         return b""
-    if (
-        event.action == MouseAction.RELEASE
-        and x10
-        and not (vt200 or btn_event or any_event)
-    ):
-        return b""
-
-    code = int(event.button)
+    modifier_bits = 0
+    if not x10:
+        if event.modifiers & KeyMod.SHIFT:
+            modifier_bits |= 4
+        if event.modifiers & KeyMod.ALT:
+            modifier_bits |= 8
+        if event.modifiers & KeyMod.CTRL:
+            modifier_bits |= 16
+    code = int(event.button) | modifier_bits
     if event.action == MouseAction.MOVE:
         code |= 32
-    if event.modifiers & KeyMod.SHIFT:
-        code |= 4
-    if event.modifiers & KeyMod.ALT:
-        code |= 8
-    if event.modifiers & KeyMod.CTRL:
-        code |= 16
 
     if modes.is_set(Mode.MOUSE_SGR_PIXELS):
         can_encode_px = (event.pixel_x is not None or cell_width_px > 0) and (
@@ -1074,7 +1074,7 @@ def _encode_mouse(
         return f"\x1b[<{code};{cx_sgr};{cy_sgr}{final}".encode("ascii")
 
     # Classic X10 / VT200 byte-encoded coordinates (clamped to 223).
-    wire_btn = 3 if event.action == MouseAction.RELEASE else code
+    wire_btn = (3 | modifier_bits) if event.action == MouseAction.RELEASE else code
     cx = min(255, 32 + max(0, event.col) + 1)
     cy = min(255, 32 + max(0, event.row) + 1)
     return bytes([0x1B, ord("["), ord("M"), min(255, 32 + wire_btn), cx, cy])

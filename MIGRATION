@@ -53,13 +53,17 @@ cursor state. When appending unrelated text, set its cursor position
 and rendition before writing. Close a captured OSC 8 hyperlink with
 `OSC 8 ; ; ST` and reset SGR and DECSCA with `CSI 0 m` and `CSI 0 " q`.
 
-### Mouse mode selection (#83)
+### Mouse mode selection and modifiers (#83, #111)
 
 Select the desired tracking mode and coordinate format explicitly. Each
 request replaces the prior selection in its group. Resetting tracking
 turns tracking off. Resetting the selected coordinate format restores
 classic coordinates. `GHOSTTY_PROFILE` also clears the format when the
 inactive SGR format is reset.
+
+Update wire expectations for classic releases to include their Shift, Alt,
+and Ctrl bits. X10 sends plain button codes for left, middle and right
+presses. Select `?1000h`, `?1002h` or `?1003h` to report wheel presses.
 
 ## libvt 0.0.1a2 (2026-11-28)
 
