@@ -468,8 +468,16 @@ class AsyncTerminalStream:
         self._read_waiters = 0
         self._writer_task: asyncio.Task[None] | None = None
         self._close_task: asyncio.Task[None] | None = None
-        if self.terminal._on_reply_queued is None:
+        self._attach_reply_writer(flush_pending=False)
+
+    def _attach_reply_writer(self, *, flush_pending: bool = True) -> None:
+        if self.writer is None:
+            return
+        owner = self.terminal._on_reply_queued
+        if owner is None:
             self.terminal._on_reply_queued = self._flush_terminal_replies
+        if flush_pending and (owner is None or owner == self._flush_terminal_replies):
+            self._flush_terminal_replies()
 
     def _flush_terminal_replies(self) -> None:
         r"""Flush out-of-band :meth:`~libvt.terminal.Terminal.enqueue_reply` bytes.
@@ -615,6 +623,8 @@ class AsyncTerminalStream:
             if is_reply:
                 return
             raise OSError(errno.EBADF, "stream writer is closed")
+        if not is_reply and self._write_error is None:
+            self._attach_reply_writer()
         if self._write_error is not None:
             if is_reply:
                 return
@@ -1127,6 +1137,7 @@ class AsyncTerminalStream:
         await self._frame_waits.drained.wait()
         if self._closed:
             return False
+        self._attach_reply_writer()
         pending = self._read_pending
         chunk, offset = (
             (await self.reader.read(self.chunk_size), 0) if pending is None else pending
@@ -1189,6 +1200,7 @@ class AsyncTerminalStream:
         if self._task is None or self._task.done():
             self._close_task = None
             self._closed = False
+            self._attach_reply_writer()
             self._task = asyncio.create_task(self._pump_loop())
         if self._write_queue or self._writer_draining:
             self._ensure_writer_task()
