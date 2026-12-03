@@ -27,6 +27,12 @@ the cursor position and pending wrap into the blank alternate screen
 on `?47h`, `?1047h`, and `?1049h`. Custom profiles can set
 {attr}`~libvt.config.ScreenBehavior.alternate_entry_preserves_cursor`.
 
+#### Resume parsing after a callback raises (#175)
+
+A callback for a completed control may raise. Once its caller handles the
+exception, the next input packet starts in the completed control’s final
+parser state.
+
 ### Development
 
 #### Design review and issue skills (#155)
