@@ -135,11 +135,11 @@ Leaving `async with` or calling
 master descriptor, closes it, and calls
 {meth}`~libvt.terminal.Terminal.notify_process_exit`.
 
-Concurrent stream close calls share delivery of frames already received.
-Wait for close to finish before restarting the stream. Concurrent PTY
-close calls share process cleanup and the final frame drain. A caller
-cancelled during that drain receives {exc}`asyncio.CancelledError` when
-the drain finishes.
+Concurrent close calls on either transport wait for the same cleanup.
+Wait for close to finish before restarting a stream. A failed stream
+input pump closes its writer and reports the read error. A task
+cancelled while waiting for close receives {exc}`asyncio.CancelledError`
+after cleanup finishes.
 
 ## `tmux` control mode (`-C` / `-CC`)
 
