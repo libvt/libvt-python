@@ -271,6 +271,17 @@ def test_configure_scrubber_pattern_validation() -> None:
         VtSnapshotExtension.configure(scrubbers=[(123, "<X>")])  # ty: ignore[invalid-argument-type]
 
 
+def test_syrupy_serializes_diff_against_prepared_baseline() -> None:
+    """Use a prepared single-frame baseline through the syrupy entry point."""
+    term = Terminal(rows=1, cols=10)
+    term.feed(b"PENDING")
+    baseline = vt_screen(term.committed, include_styles=False)
+    term.feed(b"\r\x1b[2KAPPROVED")
+    rendered = VtSnapshotExtension().serialize(vt_screen(term, diff=baseline))
+    assert "- │PENDING   │" in rendered
+    assert "+ │APPROVED  │" in rendered
+
+
 def test_default_pytest_truncation_pty_colors_and_ci_carets(
     tmp_path: pathlib.Path,
 ) -> None:

@@ -258,16 +258,19 @@ frame.
 
 Pass `region=(start_row, end_row, start_col, end_col)` to serialize one toolbar
 or modal, or pass `diff=previous_state` to record only the header, row, and
-style transitions between two steps of an interactive session:
+style transitions between two steps of an interactive session. A prepared
+single-frame baseline inherits the current view's options. Its explicit
+region and display flags take precedence for the baseline, and its
+scrubbers run after the current view's scrubbers.
 
 ```python
 >>> import libvt
 >>> from libvt.testing import serialize_vt_snapshot, vt_screen
 >>> step1 = libvt.Terminal(rows=2, cols=16)
 >>> step1.feed(b"[x] api   [ ] db\r\n1 selected")
->>> snap1 = step1.committed
+>>> baseline = vt_screen(step1.committed, include_styles=False)
 >>> step1.feed(b"\x1b[1;11H[x]\r\n2 selected")
->>> print(serialize_vt_snapshot(vt_screen(step1, diff=snap1)))
+>>> print(serialize_vt_snapshot(vt_screen(step1, diff=baseline)))
 row 0 cols 11..12: ' ' -> 'x'
 row 1 cols 0..1: '1' -> '2'
   size=16x2 cursor=(1,10,vis=True) alt=False modes=[]
