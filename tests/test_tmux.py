@@ -75,6 +75,18 @@ def test_control_mode_unescape_and_metadata_format_parsing() -> None:
     assert sync_term.committed[0].text == "DIRTYLIN"
 
 
+def test_capture_reports_hidden_continuation_state() -> None:
+    """Exact current cells still leave native input history unknown."""
+    captured = decode_tmux_capture(b"\x1b[32mwatch #\n", rows=1, cols=16)
+    assert captured.completeness.exact_cells
+    assert captured.snapshot.lines == ("watch #",)
+    assert {
+        "preceding_graphic",
+        "grapheme_continuation",
+        "utf8_prefix",
+    } <= captured.completeness.unexposed_fields
+
+
 def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
     """``decode_tmux_capture`` reconstructs ACS, tabs, ``-J`` wraps, and zones."""
     cjk_meta = TmuxPaneMetadata(cols=4, rows=6, history_size=2)
