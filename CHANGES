@@ -84,6 +84,14 @@ still takes precedence.
 {meth}`~libvt.contrib.tmux.control.TmuxPaneSync.begin_attach` reports the
 pause requirement before sending a command to a server older than 3.2.
 
+#### Identify uncertain emoji columns in tmux captures (#174)
+
+When an emoji presentation selector widens captured text on an
+unknown tmux release or one before 3.5,
+{attr}`~libvt.contrib.tmux.capture.CaptureCompleteness.exact_cells`
+is false and `unexposed_fields` lists `grapheme_widths`. Pass
+`tmux_version=` when decoding raw output to identify the server.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
