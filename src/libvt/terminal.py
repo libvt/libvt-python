@@ -24,6 +24,7 @@ from libvt._grid import (
     _PEN_BASE_MASK,
     _PEN_BG_MASK,
     FrozenRow,
+    RowLike,
     _CellExt,
     _FrozenHistory,
     _Row,
@@ -122,6 +123,8 @@ from libvt.screen import (
     ScrollRegion,
     _format_display_row,
     _HistoryView,
+    _row_groups,
+    _unwrapped_rows,
     format_rows_text,
     slice_grid,
 )
@@ -676,7 +679,6 @@ def _make_snapshot(
         if evicted_total is None
         else evicted_total
     )
-    snap._text_cache = None
     snap._unwrapped_text_cache = None
     snap.cursor = cursor
     snap.title = title
@@ -770,7 +772,6 @@ class Snapshot:
         "_rows",
         "_scroll_region",
         "_scrolled_total",
-        "_text_cache",
         "_unwrapped_text_cache",
         "_vt_pen",
         "active_is_alt",
@@ -796,7 +797,6 @@ class Snapshot:
     _rows: tuple[_Row, ...]
     _scroll_region: ScrollRegion
     _scrolled_total: int
-    _text_cache: str | None
     _unwrapped_text_cache: str | None
     _vt_pen: _VtPen
     active_is_alt: bool
@@ -1078,11 +1078,7 @@ class Snapshot:
         >>> term.committed.text
         'top\nnext'
         """
-        cached = self._text_cache
-        if cached is None:
-            cached = format_rows_text(self._rows)
-            object.__setattr__(self, "_text_cache", cached)
-        return cached
+        return format_rows_text(self._rows)
 
     @property
     def unwrapped_text(self) -> str:
@@ -1412,6 +1408,25 @@ def _vt_wrap_position(
     return cur.row, col, col
 
 
+def _unwrapped_style_runs(
+    rows: collections.abc.Sequence[RowLike],
+) -> collections.abc.Iterator[tuple[str, Style, Hyperlink | None]]:
+    def runs() -> collections.abc.Iterator[tuple[str, Style, Hyperlink | None]]:
+        for row, padding in _unwrapped_rows(rows, include_styles=True):
+            yield from (
+                (run.text, run.style, run.hyperlink)
+                for run in RowView(row).runs
+                if run.text
+            )
+            if padding:
+                yield " " * padding, DEFAULT_STYLE, None
+
+    for (style, link), group in itertools.groupby(
+        runs(), key=lambda item: (item[1], item[2])
+    ):
+        yield "".join(text for text, _, _ in group), style, link
+
+
 class Formatter:
     r"""Serialize a :class:`Snapshot` to plain text, VT sequences, or HTML.
 
@@ -1704,72 +1719,17 @@ class Formatter:
             UnderlineStyle.DOTTED: "dotted",
             UnderlineStyle.DASHED: "dashed",
         }
-        n_rows = len(snapshot._rows)
-        r_idx = 0
-        while r_idx < n_rows:
-            chain_start = r_idx
-            if self.unwrap:
-                while snapshot._rows[r_idx].wrapped and r_idx + 1 < n_rows:
-                    r_idx += 1
-            chain_end = r_idx
-            r_idx += 1
-
-            last_content_idx = -1
-            if chain_end > chain_start:
-                for k in range(chain_end, chain_start - 1, -1):
-                    rk = snapshot._rows[k]
-                    if rk.text_used > 0 or rk.used > 0:
-                        last_content_idx = k
-                        break
-
-            merged_runs: list[tuple[str, Style, Hyperlink | None]] = []
-            for k in range(chain_start, chain_end + 1):
-                row = snapshot._rows[k]
-                for run in RowView(row).runs:
-                    if not run.text:
-                        continue
-                    if (
-                        merged_runs
-                        and merged_runs[-1][1] == run.style
-                        and merged_runs[-1][2] == run.hyperlink
-                    ):
-                        prev_txt, _, _ = merged_runs[-1]
-                        merged_runs[-1] = (
-                            prev_txt + run.text,
-                            run.style,
-                            run.hyperlink,
-                        )
-                    else:
-                        merged_runs.append((run.text, run.style, run.hyperlink))
-                if k < last_content_idx:
-                    eff_cols = (
-                        row.cols - 1
-                        if (
-                            row.cols > 0
-                            and raw_width_bits(row.attr_at(row.cols - 1))
-                            == int(WidthRole.SPACER_HEAD)
-                        )
-                        else row.cols
-                    )
-                    prev_used = min(eff_cols, row.used)
-                    if prev_used < eff_cols:
-                        gap_txt = " " * (eff_cols - prev_used)
-                        if (
-                            merged_runs
-                            and merged_runs[-1][1] == DEFAULT_STYLE
-                            and merged_runs[-1][2] is None
-                        ):
-                            prev_txt, _, _ = merged_runs[-1]
-                            merged_runs[-1] = (
-                                prev_txt + gap_txt,
-                                DEFAULT_STYLE,
-                                None,
-                            )
-                        else:
-                            merged_runs.append((gap_txt, DEFAULT_STYLE, None))
-
+        for rows in _row_groups(snapshot._rows, unwrap=self.unwrap):
+            runs = (
+                _unwrapped_style_runs(rows)
+                if self.unwrap
+                else (
+                    (run.text, run.style, run.hyperlink)
+                    for run in RowView(rows[0]).runs
+                )
+            )
             chunks: list[str] = []
-            for run_text, style, hyperlink in merged_runs:
+            for run_text, style, hyperlink in runs:
                 escaped = html.escape(run_text)
                 css: list[str] = []
                 background: str | None = None

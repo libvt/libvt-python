@@ -174,6 +174,21 @@ frames with supported key paths in separate sections. Frames with ambiguous
 display columns record those columns in a footer. Review the diff and
 regenerate affected `.ambr` expectations with `pytest --snapshot-update`.
 
+### String predicates match logical lines (#152)
+
+{meth}`~libvt.aio.AsyncTerminalStream.wait_for` and
+{meth}`~libvt.aio.PtySession.wait_for` match strings against
+{attr}`~libvt.terminal.Snapshot.unwrapped_text`. Replace a string that includes
+a soft-wrap boundary with a callable that inspects the physical rows.
+
+```python
+# Before
+await session.wait_for("hello wo\nrld")
+
+# After
+await session.wait_for(lambda snap: "hello wo\nrld" in snap.text)
+```
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

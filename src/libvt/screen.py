@@ -914,8 +914,10 @@ class RegionView(collections.abc.Sequence[RowView]):
 
         Full-width row slices (such as ``snap[0:5]`` or
         :meth:`~libvt.terminal.Snapshot.viewport`) join contiguous
-        ``row.wrapped`` rows without ``"\n"``; narrower column sub-rectangles
-        return :attr:`text`.
+        ``row.wrapped`` rows without ``"\n"`` when their original right margin
+        is visible. The current frame determines
+        the slice width even when history contains rows sealed at a different
+        width. Column crops return :attr:`text`.
 
         Examples
         --------
@@ -927,11 +929,11 @@ class RegionView(collections.abc.Sequence[RowView]):
         """
         columns = self.columns
         if (
-            len(self._rows) > 0
-            and columns.start == 0
-            and all(columns.stop >= r.cols for r in self._rows)
+            columns.start == 0
+            and columns.step == 1
+            and columns.stop >= self._source_width()
         ):
-            return format_rows_text(self._rows, unwrap=True)
+            return _unwrapped_text(self._rows, visible_cols=len(columns))
         return self.text
 
     def __iter__(self) -> collections.abc.Iterator[RowView]:
@@ -975,6 +977,58 @@ class RegionView(collections.abc.Sequence[RowView]):
         )
 
 
+def _row_groups(
+    rows: collections.abc.Sequence[RowLike],
+    *,
+    unwrap: bool,
+    visible_cols: int | None = None,
+) -> collections.abc.Iterator[collections.abc.Sequence[RowLike]]:
+    start = 0
+    for end, row in enumerate(rows, 1):
+        if (
+            not unwrap
+            or not row.wrapped
+            or (visible_cols is not None and row.cols > visible_cols)
+        ):
+            yield rows[start:end]
+            start = end
+    if start < len(rows):
+        yield rows[start:]
+
+
+def _unwrapped_rows(
+    group: collections.abc.Sequence[RowLike], *, include_styles: bool
+) -> collections.abc.Iterator[tuple[RowLike, int]]:
+    end = len(group)
+    while end > 0:
+        last = group[end - 1]
+        used = last.used if include_styles else last.text_used
+        if used:
+            break
+        end -= 1
+
+    for index, row in enumerate(group[:end]):
+        padding = 0
+        if index + 1 < end:
+            used = row.used if include_styles else row.text_used
+            # The high-water marks count the wide-wrap spacer at the right edge.
+            padding = max(0, row.cols - used)
+        yield row, padding
+
+
+def _unwrapped_text(
+    rows: collections.abc.Sequence[RowLike], *, visible_cols: int | None = None
+) -> str:
+    lines = (
+        "".join(
+            row.rstrip_text() + " " * padding
+            for row, padding in _unwrapped_rows(group, include_styles=False)
+        )
+        for group in _row_groups(rows, unwrap=True, visible_cols=visible_cols)
+    )
+    return "\n".join(lines).rstrip("\n")
+
+
 def format_rows_text(
     rows: collections.abc.Sequence[RowLike],
     *,
@@ -1002,48 +1056,9 @@ def format_rows_text(
     >>> term.screen.text, term.screen.unwrapped_text
     ('hello wo\nrld', 'hello world')
     """
-    n = len(rows)
-    if not unwrap or n < 2 or not any(rows[i].wrapped for i in range(n - 1)):
-        fast_lines = [r.rstrip_text() for r in rows]
-        while fast_lines and fast_lines[-1] == "":
-            fast_lines.pop()
-        return "\n".join(fast_lines)
-
-    lines: list[str] = []
-    i = 0
-    while i < n:
-        r = rows[i]
-        if not (r.wrapped and i + 1 < n):
-            lines.append(r.rstrip_text())
-            i += 1
-            continue
-        parts: list[str] = []
-        pending_blanks = 0
-        while True:
-            r = rows[i]
-            if r.text_used > 0:
-                if pending_blanks > 0:
-                    parts.append(" " * pending_blanks)
-                    pending_blanks = 0
-                parts.append(r.rstrip_text())
-            if r.wrapped and i + 1 < n:
-                eff_cols = (
-                    r.cols - 1
-                    if (
-                        r.cols > 0
-                        and raw_width_bits(r.attr_at(r.cols - 1))
-                        == int(WidthRole.SPACER_HEAD)
-                    )
-                    else r.cols
-                )
-                if r.text_used < eff_cols:
-                    pending_blanks += eff_cols - r.text_used
-                i += 1
-            else:
-                i += 1
-                break
-        lines.append("".join(parts))
-
+    if unwrap:
+        return _unwrapped_text(rows)
+    lines = [r.rstrip_text() for r in rows]
     while lines and lines[-1] == "":
         lines.pop()
     return "\n".join(lines)

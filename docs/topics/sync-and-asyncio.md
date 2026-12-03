@@ -88,10 +88,11 @@ stream, pass a configured {class}`~libvt.terminal.Terminal` to
 and {meth}`PtySession.wait_for() <libvt.aio.PtySession.wait_for>` test a
 substring or callable predicate against the current committed snapshot,
 then at synchronized frame and read boundaries, expiring unclosed `?2026`
-holds after `sync_timeout` seconds. Substring predicates match against
-{attr}`Snapshot.unwrapped_text <libvt.terminal.Snapshot.unwrapped_text>` across
-soft-wrapped rows while preserving hard linebreaks (`"\n"`). On timeout or
-premature EOF, both raise {exc}`~libvt.exc.TerminalTimeoutError` with the
+holds after `sync_timeout` seconds. String predicates search
+{attr}`~libvt.terminal.Snapshot.unwrapped_text`. Hard linebreaks stay `"\n"`.
+Pass a callable using {attr}`~libvt.terminal.Snapshot.text` to match physical
+rows. On timeout or premature EOF, both raise
+{exc}`~libvt.exc.TerminalTimeoutError` with the
 boxed screen and recent decoded input attached via `__notes__`:
 
 ```python
