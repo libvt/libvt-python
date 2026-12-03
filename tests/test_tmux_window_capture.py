@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import time
-import zlib
 
 import pytest
 
@@ -35,6 +34,7 @@ from libvt.style import (
     Style,
 )
 from libvt.testing import format_screen_box, serialize_vt_snapshot
+from tests import new_tmux_socket_name
 
 
 def _assert_screen_cell_invariants(
@@ -452,7 +452,7 @@ _SKIP_LIVE_TMUX = pytest.mark.skipif(
 @_SKIP_LIVE_TMUX
 async def test_live_tmux_pty_parity_three_pane_across_client_depths() -> None:
     """3-pane ``T``-junction matches unmodified ``tmux`` across 16/256/RGB clients."""
-    sock = f"libvt-win-t3-{os.getpid()}-{zlib.crc32(b't-junction')}"
+    sock = new_tmux_socket_name()
     w_cols, w_rows = 34, 10
     try:
         ver_out = _tmux_version()
@@ -609,7 +609,7 @@ async def test_live_tmux_pty_parity_three_pane_across_client_depths() -> None:
 @_SKIP_LIVE_TMUX
 async def test_live_tmux_pty_parity_two_pane_splits_and_full_width_wrap() -> None:
     """2-pane half-colors, ``pending_wrap`` cursor, and full-width ``│W`` wrap."""
-    sock = f"libvt-win-2p-{os.getpid()}-{zlib.crc32(b'two-pane')}"
+    sock = new_tmux_socket_name()
     w_cols, w_rows = 25, 8
     try:
         ver_out = _tmux_version()
@@ -712,7 +712,7 @@ async def test_live_tmux_pty_parity_two_pane_splits_and_full_width_wrap() -> Non
 @_SKIP_LIVE_TMUX
 async def test_live_tmux_pty_parity_zoomed_off_and_border_status_top() -> None:
     """Zoomed pane matches live ``tmux`` both with status ``off`` and ``top``."""
-    sock = f"libvt-win-zoom-{os.getpid()}-{zlib.crc32(b'zoomed')}"
+    sock = new_tmux_socket_name()
     w_cols, w_rows = 26, 7
     try:
         ver_out = _tmux_version()
@@ -773,7 +773,7 @@ async def test_live_tmux_pty_parity_zoomed_off_and_border_status_top() -> None:
 @_SKIP_LIVE_TMUX
 async def test_live_tmux_pty_parity_border_lines_and_border_status_top() -> None:
     """``pane-border-lines`` and ``pane-border-status top`` match live ``tmux``."""
-    sock = f"libvt-win-bdr-{os.getpid()}-{zlib.crc32(b'borders')}"
+    sock = new_tmux_socket_name()
     w_cols, w_rows = 36, 9
     try:
         ver_out = _tmux_version()
