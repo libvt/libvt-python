@@ -754,6 +754,8 @@ def _encode_key(
     b'\x1bOM'
     """
     report_events = bool(kitty_flags & KittyKeyboardFlags.REPORT_EVENT_TYPES)
+    report_all = bool(kitty_flags & KittyKeyboardFlags.REPORT_ALL_KEYS)
+    disambig = report_all or bool(kitty_flags & KittyKeyboardFlags.DISAMBIGUATE)
     if event.action == KeyAction.RELEASE and not report_events:
         return b""
     if (
@@ -782,6 +784,12 @@ def _encode_key(
             return f"\x1b[{final}".encode("ascii")
         return f"\x1b[1;{mod_param}{ev_suffix}{final}".encode("ascii")
 
+    # Kitty F3 uses a tilde so its reports cannot be mistaken for CPR.
+    if k_low == "f3" and (disambig or report_events):
+        return _format_kitty_csi(
+            13, mod_param=mod_param, ev_suffix=ev_suffix, final="~"
+        )
+
     # SS3 F1-F4
     if k_low in _SS3_FKEYS:
         final = _SS3_FKEYS[k_low]
@@ -805,11 +813,6 @@ def _encode_key(
             final="~",
         )
 
-    disambig = bool(
-        kitty_flags
-        & (KittyKeyboardFlags.DISAMBIGUATE | KittyKeyboardFlags.REPORT_ALL_KEYS),
-    )
-    report_all = bool(kitty_flags & KittyKeyboardFlags.REPORT_ALL_KEYS)
     use_xtmod = kitty_flags == KittyKeyboardFlags.NONE and modify_other_keys in (1, 2)
 
     # Keypad keys (DECNKM ?66 / ESC = / ESC >)

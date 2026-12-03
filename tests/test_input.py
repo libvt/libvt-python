@@ -48,6 +48,23 @@ def test_parse_rejects_ambiguous_plus_chords(chord: str) -> None:
         KeyEvent.parse(chord)
 
 
+@pytest.mark.parametrize("flags", [1, 2, 3, 8, 31])
+def test_kitty_f3_avoids_cursor_report(flags: int) -> None:
+    """Use the Kitty F3 tilde form for presses, repeats and releases."""
+    term = libvt.Terminal(rows=10, cols=40)
+    assert term.encode(KeyEvent("f3")) == b"\x1bOR"
+    assert term.encode(KeyEvent("f3", KeyMod.CTRL)) == b"\x1b[1;5R"
+    term.feed(b"\x1b[1;5H\x1b[6n")
+    assert term.drain_replies() == b"\x1b[1;5R"
+    term.feed(f"\x1b[>{flags}u".encode("ascii"))
+    assert term.encode(KeyEvent("f3")) == b"\x1b[13~"
+    assert term.encode(KeyEvent("f3", KeyMod.CTRL)) == b"\x1b[13;5~"
+    repeat = b"\x1b[13;5:2~" if flags & 2 else b"\x1b[13;5~"
+    release = b"\x1b[13;5:3~" if flags & 2 else b""
+    assert term.encode(KeyEvent("f3", KeyMod.CTRL, KeyAction.REPEAT)) == repeat
+    assert term.encode(KeyEvent("f3", KeyMod.CTRL, KeyAction.RELEASE)) == release
+
+
 def test_kitty_keyboard_stack_mouse_sgr_and_focus_encoding() -> None:
     """``KittyKeyboardStack`` isolates ``CSI u`` from ``SCORC`` and encodes input."""
     term = libvt.Terminal(rows=4, cols=20)

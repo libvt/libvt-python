@@ -20,6 +20,11 @@ The tmux profile carries the current cursor, including pending wrap,
 into the blank alternate screen. Send `CSI H` after entering if the
 application draws from the top left.
 
+### Kitty F3 (#82)
+
+Expect the `CSI 13 ~` form for F3 when disambiguation or event reporting
+is active. Modifiers and event types occupy the second parameter.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)
