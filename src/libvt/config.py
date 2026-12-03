@@ -222,6 +222,9 @@ class ScreenBehavior:
         When ``True``, ``DECSC`` / ``SCOSC`` uses an independent cursor save
         slot rather than sharing primary-screen state with ``?1049`` (and
         ``?1048`` is unrecognized).
+    alternate_entry_preserves_cursor : bool
+        Carry the current cursor position and pending wrap into the blank
+        alternate screen on ``?47h``, ``?1047h``, and ``?1049h``.
     ris_alt_screen : RisAltScreenBehavior
         Whether ``RIS`` (``ESC c``) exits to the primary screen
         (``EXIT_TO_PRIMARY``) or resets the active alternate screen in place
@@ -266,6 +269,7 @@ class ScreenBehavior:
     declrmm_enabled: bool = True
     xtsave_enabled: bool = True
     separate_alt_save_cursor: bool = False
+    alternate_entry_preserves_cursor: bool = False
     ris_alt_screen: RisAltScreenBehavior = RisAltScreenBehavior.EXIT_TO_PRIMARY
     allow_esc_k_title: bool = False
     cell_width_px: int = 8
