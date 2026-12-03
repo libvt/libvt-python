@@ -261,6 +261,18 @@ rec = FlightRecorder(max_bytes=-1)  # retained 64 bytes
 rec = FlightRecorder(max_bytes=64)
 ```
 
+#### Read missing tmux pane metadata (#170)
+
+{attr}`~libvt.contrib.tmux.capture.TmuxPaneMetadata.bracketed_paste_flag`
+is `None` when the server supplies neither a direct paste flag nor a
+nonempty list of parsed private modes.
+Use `flag is False` for a confirmed disabled mode and `flag is None`
+for an unknown mode.
+
+An empty tab ruler now restores a pane with every tab stop cleared.
+When a captured row contains a stored tab, `exact_cells` is false.
+The server exposes today's stops and omits the width of the stored tab.
+
 ## libvt 0.0.1a5 (2026-11-30)
 
 `libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and
