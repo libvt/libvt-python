@@ -59,6 +59,9 @@ GHOSTTY_PROFILE: Profile = Profile(
         cbt_preserves_pending_wrap=True,
         rep_uses_last_graphic=True,
     ),
+    input=InputBehavior(
+        reset_any_mouse_encoding=True,
+    ),
 )
 
 #: ``Kitty`` host terminal profile (CSI u keyboard stack, XTGETTCAP, reflow).

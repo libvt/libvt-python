@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 import libvt
-from libvt.config import ClipboardReadPolicy, Policy, ScreenBehavior
+from libvt.config import ClipboardReadPolicy, Policy, Profile, ScreenBehavior
 from libvt.exc import UnsafePasteError
 from libvt.input import (
     FocusEvent,
@@ -21,6 +21,91 @@ from libvt.input import (
     encode_input,
 )
 from libvt.modes import Mode, ModeState
+from libvt.profiles import GHOSTTY_PROFILE, XTERM_PROFILE
+
+
+def test_mouse_modes_follow_last_request() -> None:
+    """Tracking and encoding change independently with each selection."""
+    term = libvt.Terminal()
+    click = MouseEvent(
+        MouseButton.LEFT, MouseAction.PRESS, 1, 7, pixel_x=60, pixel_y=24
+    )
+    move = MouseEvent(MouseButton.NONE, MouseAction.MOVE, 1, 7)
+    term.feed(b"\x1b[?1003;1016h")
+    original = term.committed
+    assert term.encode(click) == b"\x1b[<0;60;24M"
+    assert term.encode(move) == b"\x1b[<35;60;24M"
+
+    term.feed(b"\x1b[?2026h\x1b[?1000;1006h")
+    assert term.encode(click) == b"\x1b[<0;8;2M"
+    assert term.encode(move) == b""
+    assert term.committed.modes == original.modes
+    term.feed(b"\x1b[?1003$p\x1b[?1000$p\x1b[?1016$p\x1b[?1006$p")
+    assert (
+        term.drain_replies()
+        == b"\x1b[?1003;2$y\x1b[?1000;1$y\x1b[?1016;2$y\x1b[?1006;1$y"
+    )
+    assert (
+        Mode.MOUSE_ANY_EVENT in original.modes
+        and Mode.MOUSE_SGR_PIXELS in original.modes
+    )
+    term.feed(b"\x1b[?2026l")
+    assert Mode.MOUSE_VT200 in term.committed.modes
+    assert Mode.MOUSE_SGR in term.committed.modes
+
+    term.feed(b"\x1b[?1003;1016h")
+    assert term.encode(click) == b"\x1b[<0;60;24M"
+    assert term.encode(move) == b"\x1b[<35;60;24M"
+    term.feed(b"\x1b[?1000l")
+    assert term.encode(click) == b""
+    term.feed(b"\x1b[?1000h\x1b[?1016l")
+    assert term.encode(click) == b'\x1b[M ("'
+
+
+@pytest.mark.parametrize(
+    ("profile", "packet"),
+    [(XTERM_PROFILE, b"\x1b[<0;8;2M"), (GHOSTTY_PROFILE, b'\x1b[M ("')],
+)
+def test_mouse_inactive_encoding_reset_by_profile(
+    profile: Profile, packet: bytes
+) -> None:
+    """Preserve each host's reset behavior through RIS and direct mode changes."""
+    term = libvt.Terminal(profile=profile)
+    event = MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 1, 7)
+    for _ in range(2):
+        term.feed(b"\x1b[?1000;1016;1006h")
+        term.modes.set_mode(Mode.MOUSE_SGR_PIXELS, enabled=False)
+        assert term.encode(event) == packet
+        cloned = term.modes.clone()
+        assert encode_input(event, modes=cloned) == packet
+        term.feed(b"\x1bc")
+
+
+def test_unsupported_pixel_mode_leaves_cell_encoding() -> None:
+    """Keep SGR cells when the profile has no pixel geometry."""
+    profile = Profile(
+        input=GHOSTTY_PROFILE.input, screen=ScreenBehavior(cell_width_px=0)
+    )
+    term = libvt.Terminal(profile=profile)
+    event = MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 1, 7)
+    term.feed(b"\x1b[?1000;1006;1016h\x1b[?1016l")
+    assert term.encode(event) == b"\x1b[<0;8;2M"
+    term.modes.set_mode(Mode.MOUSE_SGR_PIXELS, enabled=True)
+    term.modes.set_mode(Mode.MOUSE_SGR_PIXELS, enabled=False)
+    assert term.encode(event) == b"\x1b[<0;8;2M"
+
+
+def test_standalone_mouse_mode_state_keeps_request_order() -> None:
+    """Normalize an unordered state and honor subsequent requests."""
+    modes = ModeState(
+        {Mode.MOUSE_ANY_EVENT, Mode.MOUSE_VT200, Mode.MOUSE_SGR_PIXELS, Mode.MOUSE_SGR}
+    )
+    assert modes.enabled_modes() == {Mode.MOUSE_ANY_EVENT, Mode.MOUSE_SGR_PIXELS}
+    modes.set_mode(Mode.MOUSE_BUTTON_EVENT, enabled=True)
+    modes.set_mode(Mode.MOUSE_SGR, enabled=True)
+    assert modes.enabled_modes() == {Mode.MOUSE_BUTTON_EVENT, Mode.MOUSE_SGR}
+    event = MouseEvent(MouseButton.LEFT, MouseAction.MOVE, 1, 7)
+    assert encode_input(event, modes=modes) == b"\x1b[<32;8;2M"
 
 
 @pytest.mark.parametrize(

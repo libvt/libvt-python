@@ -55,6 +55,14 @@ ALT_SCREEN_MODES: frozenset[Mode] = frozenset(
     },
 )
 
+_MOUSE_TRACKING = (
+    Mode.MOUSE_ANY_EVENT,
+    Mode.MOUSE_BUTTON_EVENT,
+    Mode.MOUSE_VT200,
+    Mode.MOUSE_X10,
+)
+_MOUSE_ENCODING = (Mode.MOUSE_SGR_PIXELS, Mode.MOUSE_SGR)
+
 
 class DecrpmValue(enum.IntEnum):
     """``DECRPM`` status codes returned in ``CSI ? Ps ; Pm $ y`` replies."""
@@ -88,18 +96,27 @@ _RECOGNIZED_MODES: frozenset[int] = frozenset(int(m) for m in Mode)
 class ModeState:
     """Mutable set of active ANSI and DEC private modes."""
 
-    __slots__ = ("_enabled", "_on_mutate", "_on_set_mode")
+    __slots__ = ("_enabled", "_on_mutate", "_on_set_mode", "_reset_any_mouse_encoding")
 
     def __init__(
         self,
         enabled: set[Mode] | None = None,
         *,
+        reset_any_mouse_encoding: bool = False,
         on_mutate: collections.abc.Callable[[], None] | None = None,
         on_set_mode: collections.abc.Callable[[Mode, bool], bool] | None = None,
     ) -> None:
         self._enabled: set[Mode] = (
             set(_DEFAULT_ENABLED_MODES) if enabled is None else set(enabled)
         )
+        # An unordered set can contain old overlapping modes. Preserve the
+        # formerly effective mode when loading one without request order.
+        for group in (_MOUSE_TRACKING, _MOUSE_ENCODING):
+            selected = next((mode for mode in group if mode in self._enabled), None)
+            if selected is not None:
+                self._enabled.difference_update(group)
+                self._enabled.add(selected)
+        self._reset_any_mouse_encoding = reset_any_mouse_encoding
         self._on_mutate = on_mutate
         self._on_set_mode = on_set_mode
 
@@ -111,6 +128,13 @@ class ModeState:
         """Enable or disable *mode*."""
         if self._on_set_mode is not None and self._on_set_mode(mode, enabled):
             return
+        if mode in _MOUSE_TRACKING:
+            self._select_mouse_mode(_MOUSE_TRACKING, mode if enabled else None)
+            return
+        if mode in _MOUSE_ENCODING:
+            if enabled or mode in self._enabled or self._reset_any_mouse_encoding:
+                self._select_mouse_mode(_MOUSE_ENCODING, mode if enabled else None)
+            return
         present = mode in self._enabled
         if present == enabled:
             return
@@ -120,6 +144,17 @@ class ModeState:
             self._enabled.add(mode)
         else:
             self._enabled.discard(mode)
+
+    def _select_mouse_mode(
+        self, group: tuple[Mode, ...], selected: Mode | None
+    ) -> None:
+        target = {selected} if selected is not None else set()
+        if self._enabled.intersection(group) == target:
+            return
+        if self._on_mutate is not None:
+            self._on_mutate()
+        self._enabled.difference_update(group)
+        self._enabled.update(target)
 
     def sync_alt_screen(
         self,
@@ -165,7 +200,9 @@ class ModeState:
 
     def clone(self) -> ModeState:
         """Return an independent copy of this mode state."""
-        return ModeState(self._enabled)
+        return ModeState(
+            self._enabled, reset_any_mouse_encoding=self._reset_any_mouse_encoding
+        )
 
 
 __all__ = [

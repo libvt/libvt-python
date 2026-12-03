@@ -298,10 +298,14 @@ class InputBehavior:
     modify_other_keys_enabled : bool
         Accept ``CSI > 4 ; Pv m`` / ``CSI > 4 n`` and ``CSI ? 4 m``
         ``XTMODKEYS`` updates and queries (default ``True``).
+    reset_any_mouse_encoding : bool
+        A reset of either SGR mouse encoding selects classic coordinates.
+        By default the reset applies only to the selected encoding.
     """
 
     kitty_keyboard_enabled: bool = True
     modify_other_keys_enabled: bool = True
+    reset_any_mouse_encoding: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

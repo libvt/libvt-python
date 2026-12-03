@@ -1515,12 +1515,20 @@ def decode_tmux_capture(
     term.modes.set_mode(Mode.DECCKM, enabled=meta.keypad_cursor_flag)
     term.modes.set_mode(Mode.APPLICATION_KEYPAD, enabled=meta.keypad_flag)
     term.modes.set_mode(Mode.BRACKETED_PASTE, enabled=meta.bracketed_paste_flag)
-    term.modes.set_mode(Mode.MOUSE_VT200, enabled=meta.mouse_standard_flag)
-    term.modes.set_mode(Mode.MOUSE_BUTTON_EVENT, enabled=meta.mouse_button_flag)
-    term.modes.set_mode(Mode.MOUSE_ANY_EVENT, enabled=meta.mouse_any_flag)
-    term.modes.set_mode(Mode.MOUSE_SGR, enabled=meta.mouse_sgr_flag)
     term.modes.set_mode(Mode.FOCUS_EVENT, enabled=meta.focus_events_flag)
-    for priv_code in meta.private_modes:
+    mouse_flags = {
+        code
+        for code, active in (
+            (1000, meta.mouse_standard_flag),
+            (1002, meta.mouse_button_flag),
+            (1003, meta.mouse_any_flag),
+            (1006, meta.mouse_sgr_flag),
+        )
+        if active
+    }
+    # Capture metadata has no request order. Ascending mouse codes preserve
+    # the effective precedence of older metadata with overlapping flags.
+    for priv_code in sorted(meta.private_modes | mouse_flags):
         if 0 <= priv_code < DEC_PRIVATE_MASK and priv_code not in (
             3,
             47,

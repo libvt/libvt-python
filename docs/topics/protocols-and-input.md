@@ -156,6 +156,13 @@ b'\x1b[97;;97u'
 b'\x1b[97;1:3u'
 ```
 
+### Mouse mode selection
+
+Tracking and coordinates are selected independently. A new request
+replaces the previous selection in its group. A reset of the selected SGR
+encoding restores classic coordinates. `GHOSTTY_PROFILE` also restores
+classic coordinates when an inactive SGR encoding is reset.
+
 ## Paste encoding
 
 By default, {func}`~libvt.input.encode_paste` (and

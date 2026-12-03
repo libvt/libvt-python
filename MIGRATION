@@ -53,6 +53,14 @@ cursor state. When appending unrelated text, set its cursor position
 and rendition before writing. Close a captured OSC 8 hyperlink with
 `OSC 8 ; ; ST` and reset SGR and DECSCA with `CSI 0 m` and `CSI 0 " q`.
 
+### Mouse mode selection (#83)
+
+Select the desired tracking mode and coordinate format explicitly. Each
+request replaces the prior selection in its group. Resetting tracking
+turns tracking off. Resetting the selected coordinate format restores
+classic coordinates. `GHOSTTY_PROFILE` also clears the format when the
+inactive SGR format is reset.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

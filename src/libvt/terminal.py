@@ -2265,6 +2265,7 @@ class Terminal:
             self._on_screen_mutate, screen=self._screens.alternate
         )
         self._modes = ModeState(
+            reset_any_mouse_encoding=profile.input.reset_any_mouse_encoding,
             on_mutate=self._before_mutate,
             on_set_mode=self._intercept_mode_set,
         )
@@ -3603,6 +3604,7 @@ class Terminal:
                 Mode.ALT_SCREEN,
             )
             self._modes = ModeState(
+                reset_any_mouse_encoding=self._profile.input.reset_any_mouse_encoding,
                 on_mutate=self._before_mutate,
                 on_set_mode=self._intercept_mode_set,
             )
@@ -3748,13 +3750,9 @@ class Terminal:
             and not self._is_private_mode_supported(mode)
         ):
             return True
-        if (
-            mode == Mode.MOUSE_SGR_PIXELS
-            and enabled
-            and (
-                self._profile.screen.cell_width_px <= 0
-                or self._profile.screen.cell_height_px <= 0
-            )
+        if mode == Mode.MOUSE_SGR_PIXELS and (
+            self._profile.screen.cell_width_px <= 0
+            or self._profile.screen.cell_height_px <= 0
         ):
             return True
         if mode == Mode.DECTCEM:

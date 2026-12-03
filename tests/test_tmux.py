@@ -90,6 +90,22 @@ def test_capture_reports_hidden_continuation_state() -> None:
     } <= captured.completeness.unexposed_fields
 
 
+def test_capture_restores_mouse_state_from_unordered_metadata() -> None:
+    """Capture metadata restores the effective tracking and coordinate modes."""
+    meta = TmuxPaneMetadata(
+        cols=8,
+        rows=2,
+        mouse_any_flag=True,
+        private_modes=frozenset({1000, 1002, 1006, 1016}),
+    )
+    result = decode_tmux_capture(["ready", ""], metadata=meta)
+    enabled = result.snapshot.modes
+
+    assert Mode.MOUSE_ANY_EVENT in enabled
+    assert Mode.MOUSE_VT200 not in enabled and Mode.MOUSE_BUTTON_EVENT not in enabled
+    assert Mode.MOUSE_SGR_PIXELS in enabled and Mode.MOUSE_SGR not in enabled
+
+
 def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
     """``decode_tmux_capture`` reconstructs ACS, tabs, ``-J`` wraps, and zones."""
     cjk_meta = TmuxPaneMetadata(cols=4, rows=6, history_size=2)
