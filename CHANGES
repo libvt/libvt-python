@@ -6,6 +6,13 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Fixes
+
+#### Diagnose a bare PTY command (#165)
+
+Pass `open_pty([executable])` for a command with no arguments. A bare
+command string now raises `TypeError` before PTY allocation.
+
 ### Development
 
 #### Design review and issue skills (#155)
