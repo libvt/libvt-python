@@ -238,6 +238,11 @@ display or line erases and alignment tests. Custom profiles can select
 that behavior with `erase_severs_history_wrap=False` on
 {class}`~libvt.config.ScreenBehavior`.
 
+#### Pair boxed snapshot rows by viewport index (#151)
+
+{func}`~libvt.testing.format_vt_diff_lines` compares screen rows at matching
+viewport indices and lists changed or reordered style spans.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
@@ -355,6 +360,14 @@ scrubbers = [(r"pid=\d+ +", "pid=<PID> ")]
 ```
 
 See {ref}`topics-testing` for runnable examples.
+
+#### Refresh persisted boxed VT expectations (#151)
+
+Syrupy stores nested terminal frames in separate sections and labels their
+diffs by key path. Boxed snapshots record display columns when frame text
+admits more than one cell layout. Review the changed output and update
+affected expectations with
+`pytest --snapshot-update`.
 
 ## libvt 0.0.1a5 (2026-11-30)
 
