@@ -92,6 +92,14 @@ unknown tmux release or one before 3.5,
 is false and `unexposed_fields` lists `grapheme_widths`. Pass
 `tmux_version=` when decoding raw output to identify the server.
 
+#### Restore viewport state when replaying VT snapshots (#180)
+
+{meth}`~libvt.terminal.Snapshot.format` with
+{attr}`~libvt.terminal.OutputFormat.VT` restores scroll margins, cell
+protection, and the active SGR, OSC 8, and DECSCA pen. The formatter paints
+stored glyphs in their recorded widths and preserves pending wrap where it
+can reprint the captured margin glyph in place.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
