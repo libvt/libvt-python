@@ -245,6 +245,66 @@ def test_resize_active_geometry_invalidates_grapheme_anchor() -> None:
     assert (term.cols, term[0, 0].text, term.cursor.col) == (8, "e", 1)
 
 
+def test_retained_live_row_follows_current_columns() -> None:
+    """Keep full, sliced, and frozen row widths consistent after resizing."""
+    term = libvt.Terminal(rows=2, cols=6)
+    term.feed(b"b\x1b[31mana\x1b[0mna")
+    live = term[0]
+    part = live[1:5]
+    tail = term.screen[0][4:6]
+    frozen = term.committed[0]
+
+    term.resize(rows=2, cols=3, reflow=False)
+    assert len(live) == len(tuple(live)) == 3
+    assert live == term[0]
+    assert live[-1].text == "n"
+    assert live.display_text == "ban"
+    assert part == live[1:]
+    assert (len(part), part.display_text, part[-1].text) == (2, "an", "n")
+    assert [(run.start_col, run.end_col, run.style.fg) for run in part.runs] == [
+        (1, 3, AnsiColor.RED),
+    ]
+    assert len(tail) == 0
+    assert tail.display_text == ""
+    with pytest.raises(IndexError):
+        _ = live[3]
+    with pytest.raises(IndexError):
+        _ = part[-3]
+
+    term.resize(rows=2, cols=8, reflow=False)
+    assert len(live) == len(tuple(live)) == 8
+    assert live.display_text == "ban     "
+    assert live[7].text == " "
+    assert part.display_text == "an  "
+    assert tail.display_text == "  "
+    assert (len(frozen), frozen.display_text) == (6, "banana")
+    assert frozen[3].style.fg == AnsiColor.RED
+
+
+def test_row_from_live_region_clips_to_its_backing_width() -> None:
+    """Keep a region's mutable row indexable after shrinking the grid."""
+    term = libvt.Terminal(rows=2, cols=6)
+    term.feed_str("ab界cd")
+    region = term[:, :]
+    row = region[0]
+    tail = region[:1][0][1:]
+    frozen = term.committed[:, :][0]
+
+    term.resize(rows=2, cols=3, reflow=False)
+    assert len(row) == len(tuple(row)) == len(term[0]) == 3
+    assert row.display_text == "ab "
+    assert row[-3].text == "a"
+    assert row[2].text == row[-1].text == " "
+    assert row[1:] == tail == term[0][1:]
+    assert tail.display_text == "b "
+    with pytest.raises(IndexError):
+        _ = row[3]
+    with pytest.raises(IndexError):
+        _ = row[-4]
+    assert len(frozen) == 6
+    assert frozen.display_text == "ab界cd"
+
+
 def test_row_wide_healing_decslrm_scroll_and_rle_history() -> None:
     """``SPACER_HEAD`` heals on edit, ``DECSLRM`` scrolls, and ``FrozenRow`` packs."""
     narrow_term = libvt.Terminal(rows=3, cols=4)

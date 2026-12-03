@@ -410,6 +410,10 @@ def _format_display_row(row: RowLike, start_c: int, stop_c: int) -> str:
 class RowView(collections.abc.Sequence[Cell]):
     r"""Read-only sequence view over one live viewport or scrollback row.
 
+    A whole live row follows its backing row's width. A slice retains its
+    selected columns and clips them to the live width. Frozen rows keep their
+    captured width.
+
     Examples
     --------
     >>> term = Terminal(rows=2, cols=8)
@@ -432,13 +436,20 @@ class RowView(collections.abc.Sequence[Cell]):
         self._row = row
         self._screen = screen
         self._row_idx = row_idx
-        total_cols = screen.cols if screen is not None else row.cols
-        self._col_range = range(total_cols) if col_range is None else col_range
+        self._col_range = col_range
 
     def _current_row(self) -> RowLike:
         if self._screen is not None and 0 <= self._row_idx < len(self._screen._rows):
             return self._screen._rows[self._row_idx]
         return self._row
+
+    def _columns_for(self, row: RowLike) -> range:
+        cols = self._col_range
+        if cols is None:
+            return range(row.cols)
+        if isinstance(row, _Row) and cols.stop > row.cols:
+            return range(cols.start, row.cols, cols.step)
+        return cols
 
     @property
     def wrapped(self) -> bool:
@@ -449,34 +460,37 @@ class RowView(collections.abc.Sequence[Cell]):
     def text(self) -> str:
         """Return right-trimmed rendered text for this row slice."""
         row = self._current_row()
+        cols = self._columns_for(row)
         row_t_used = (
             row.text_used
             if isinstance(row, _Row)
             else (len(row.cells) if row.cells is not None else len(row.text))
         )
-        if self._col_range.start == 0 and self._col_range.stop >= row_t_used:
+        if cols.start == 0 and cols.stop >= row_t_used:
             return row.rstrip_text()
-        limit = min(self._col_range.stop, row_t_used)
-        if limit <= self._col_range.start:
+        limit = min(cols.stop, row_t_used)
+        if limit <= cols.start:
             return ""
         if isinstance(row, _Row):
-            raw = row.slice_text(self._col_range.start, limit)
+            raw = row.slice_text(cols.start, limit)
         else:
-            raw = "".join(row.char_at(c) for c in range(self._col_range.start, limit))
+            raw = "".join(row.char_at(c) for c in range(cols.start, limit))
         return raw.rstrip(" ")
 
     @property
     def display_text(self) -> str:
         """Return space-padded text spanning ``len(self)`` terminal columns."""
         row = self._current_row()
-        return _format_display_row(row, self._col_range.start, self._col_range.stop)
+        cols = self._columns_for(row)
+        return _format_display_row(row, cols.start, cols.stop)
 
     @property
     def runs(self) -> tuple[RowRun, ...]:
         """Return coalesced ``(style, hyperlink)`` spans up to ``used`` columns."""
         row = self._current_row()
-        limit = min(self._col_range.stop, row.used)
-        start_c = self._col_range.start
+        cols = self._columns_for(row)
+        limit = min(cols.stop, row.used)
+        start_c = cols.start
         if limit <= start_c:
             return ()
         if isinstance(row, FrozenRow):
@@ -527,7 +541,7 @@ class RowView(collections.abc.Sequence[Cell]):
 
     def __len__(self) -> int:
         """Return column count in this view."""
-        return len(self._col_range)
+        return len(self._columns_for(self._current_row()))
 
     @t.overload
     def __getitem__(self, index: int) -> Cell: ...
@@ -538,17 +552,18 @@ class RowView(collections.abc.Sequence[Cell]):
     def __getitem__(self, index: int | slice) -> Cell | RowView:
         """Index one :class:`Cell` or slice a sub-range :class:`RowView`."""
         row = self._current_row()
+        cols = self._columns_for(row)
         if isinstance(index, slice):
-            sub = _slice_indices(index, len(self._col_range))
-            base = self._col_range.start
+            sub = _slice_indices(index, len(cols))
+            base = cols.start
             return RowView(
                 row,
                 range(base + sub.start, base + sub.stop),
                 screen=self._screen,
                 row_idx=self._row_idx,
             )
-        norm = _normalize_index(index, len(self._col_range), axis="col")
-        return _materialize_cell(row, self._col_range.start + norm)
+        norm = _normalize_index(index, len(cols), axis="col")
+        return _materialize_cell(row, cols.start + norm)
 
     def __eq__(self, other: object) -> bool:
         """Compare two :class:`RowView` instances by wrapped state and cells."""
@@ -556,20 +571,18 @@ class RowView(collections.abc.Sequence[Cell]):
             return True
         if not isinstance(other, RowView):
             return NotImplemented
-        if len(self._col_range) != len(other._col_range):
-            return False
         r1 = self._current_row()
         r2 = other._current_row()
-        if r1 is r2 and self._col_range == other._col_range:
+        c1 = self._columns_for(r1)
+        c2 = other._columns_for(r2)
+        if len(c1) != len(c2):
+            return False
+        if r1 is r2 and c1 == c2:
             return True
-        if (
-            self._col_range == other._col_range
-            and self._col_range.start == 0
-            and self._col_range.step == 1
-        ):
+        if c1 == c2 and c1.start == 0 and c1.step == 1:
             f1 = r1.freeze() if isinstance(r1, _Row) else r1
             f2 = r2.freeze() if isinstance(r2, _Row) else r2
-            if self._col_range.stop >= max(f1.used, f2.used):
+            if c1.stop >= max(f1.used, f2.used):
                 return _frozen_content_key(f1) == _frozen_content_key(f2)
         if r1.wrapped != r2.wrapped:
             return False
@@ -599,9 +612,9 @@ def _row_view_to_full_frozen(value: object) -> tuple[int, FrozenRow] | None:
         return None
     r = value._current_row()
     fr = r.freeze() if isinstance(r, _Row) else r
-    v_cols = len(value._col_range)
-    if value._col_range.start == 0 and value._col_range.step == 1 and v_cols >= fr.used:
-        return v_cols, fr
+    cols = value._columns_for(r)
+    if cols.start == 0 and cols.step == 1 and len(cols) >= fr.used:
+        return len(cols), fr
     return None
 
 
