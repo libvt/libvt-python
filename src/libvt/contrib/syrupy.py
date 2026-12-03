@@ -9,9 +9,12 @@ fixture only when ``syrupy`` is active in ``pytest``.
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import functools
 import importlib
 import importlib.util
+import keyword
+import math
 import sys
 import types
 import typing as t
@@ -20,6 +23,7 @@ if t.TYPE_CHECKING:
     import pytest
     from syrupy.assertion import SnapshotAssertion
     from syrupy.extensions.amber import AmberSnapshotExtension
+    from syrupy.types import PropertyPath
 
     from libvt.testing import ScrubberSpec, _CompiledScrubbers
 
@@ -59,7 +63,167 @@ if t.TYPE_CHECKING:
             serialized_data: str | bytes,
             snapshot_data: str | bytes,
         ) -> collections.abc.Iterator[str]:
-            """Yield summary lines followed by TTY-colored or ASCII-caret diffs."""
+            """Yield VT row diagnostics or a standard Syrupy line diff."""
+
+
+type _SectionPart = (
+    tuple[t.Literal["key", "index", "literal", "float", "bytes"], str]
+    | tuple[t.Literal["tuple", "frozenset"], tuple[_SectionPart, ...]]
+)
+type _SectionPath = tuple[_SectionPart, ...]
+type _Sections = dict[_SectionPath, str]
+_SECTIONS_HEADER = "libvt snapshot sections 1"
+
+
+def _section_key(key: object) -> _SectionPart | None:
+    if type(key) is str:
+        return ("key", key)
+    if type(key) in (int, bool) or key is None:
+        return ("literal", repr(key))
+    if type(key) is float and math.isfinite(key):
+        return ("float", repr(key))
+    if type(key) is bytes:
+        return ("bytes", key.hex())
+    if type(key) is tuple or type(key) is frozenset:
+        items: list[_SectionPart] = []
+        for item in key:
+            encoded = _section_key(item)
+            if encoded is None:
+                return None
+            items.append(encoded)
+        if type(key) is tuple:
+            return ("tuple", tuple(items))
+        return ("frozenset", tuple(sorted(items)))
+    return None
+
+
+def _section_path(container: type[object], path: PropertyPath) -> _SectionPath | None:
+    parts: list[_SectionPart] = []
+    for key, child in path:
+        if issubclass(container, (list, tuple)) and type(key) is int:
+            part = ("index", str(key))
+        else:
+            part = _section_key(key)
+            if part is None:
+                return None
+        parts.append(part)
+        container = child
+    return tuple(parts)
+
+
+def _decode_section_part(raw: object) -> _SectionPart | None:
+    if not isinstance(raw, list) or len(raw) != 2:
+        return None
+    kind, value = raw
+    if kind == "tuple" or kind == "frozenset":
+        items = _decode_section_path(value)
+        if items is None or any(item[0] == "index" for item in items):
+            return None
+        if kind == "tuple":
+            return ("tuple", items)
+        return ("frozenset", tuple(sorted(items)))
+    if not isinstance(value, str):
+        return None
+    if kind == "key":
+        return ("key", value)
+    if kind == "index" and value.isdecimal():
+        return ("index", value)
+    if kind == "literal" and (
+        value in ("True", "False", "None") or value.lstrip("-").isdecimal()
+    ):
+        return ("literal", value)
+    if kind == "float":
+        numeric = float(value)
+        if math.isfinite(numeric) and repr(numeric) == value:
+            return ("float", value)
+    if kind == "bytes" and bytes.fromhex(value).hex() == value:
+        return ("bytes", value)
+    return None
+
+
+def _decode_section_path(raw: object) -> _SectionPath | None:
+    if not isinstance(raw, list):
+        return None
+    path: list[_SectionPart] = []
+    for item in raw:
+        part = _decode_section_part(item)
+        if part is None:
+            return None
+        path.append(part)
+    return tuple(path)
+
+
+def _encode_sections(body: str, sections: _Sections) -> str:
+    import json
+
+    lines = [_SECTIONS_HEADER, str(body.count("\n") + 1), body]
+    for path, frame in sections.items():
+        lines.extend((json.dumps((path, frame.count("\n") + 1)), frame))
+    return "\n".join(lines)
+
+
+def _decode_sections(value: str) -> tuple[str, _Sections] | None:
+    if not value.startswith(f"{_SECTIONS_HEADER}\n"):
+        return None
+
+    import json
+
+    lines = value.split("\n")
+    try:
+        body_stop = 2 + int(lines[1])
+        if not 2 < body_stop <= len(lines):
+            return None
+        sections: _Sections = {}
+        offset = body_stop
+        while offset < len(lines):
+            entry: object = json.loads(lines[offset])
+            if not isinstance(entry, list) or len(entry) != 2:
+                return None
+            raw_path, height = entry
+            path = _decode_section_path(raw_path)
+            if (
+                not path
+                or type(height) is not int
+                or not 0 < height < len(lines) - offset
+            ):
+                return None
+            if path in sections:
+                return None
+            end = offset + 1 + height
+            sections[path] = "\n".join(lines[offset + 1 : end])
+            offset = end
+    except (ValueError, RecursionError):
+        return None
+    return "\n".join(lines[2:body_stop]), sections
+
+
+def _format_section_part(part: _SectionPart, *, nested: bool = False) -> str:
+    kind, value = part
+    if isinstance(value, tuple):
+        items = ", ".join(_format_section_part(item, nested=True) for item in value)
+        if kind == "tuple":
+            suffix = "," if len(value) == 1 else ""
+            return f"({items}{suffix})"
+        return "frozenset({" + items + "})" if items else "frozenset()"
+    if kind == "index":
+        return f"#{value}"
+    if kind == "key" and (
+        nested or not value.isidentifier() or keyword.iskeyword(value)
+    ):
+        return repr(value)
+    if kind == "bytes":
+        return repr(bytes.fromhex(value))
+    return value
+
+
+def _format_section_path(path: _SectionPath) -> str:
+    return "".join(f"[{_format_section_part(part)}]" for part in path)
+
+
+def _sections_text(body: str, sections: _Sections) -> str:
+    return "\n".join(
+        (body, *(f"{_format_section_path(k)}\n{v}" for k, v in sections.items()))
+    )
 
 
 # SnapshotSession batches .ambr writes by (extension.__class__, snapshot_location);
@@ -71,202 +235,18 @@ def _build_extension_class(
     include_cursor_shape: bool = False,
     include_styles: bool = True,
 ) -> type[t.Any]:
-    import difflib
-    import re
-
     from libvt.testing import (
         VtScreenView,
         _compile_scrubbers,
-        _convert_nested,
         _extract_target,
-        _raw_box_interior,
-        _row_col_caret_and_summary,
+        _format_diff_body,
+        _format_vt_frame_diff,
+        _line_diff,
+        _read_boxed_frame,
         _serialize_extracted,
         _serialize_view,
-        format_vt_diff_lines,
+        _snapshot_lines,
     )
-
-    amber_open_re = re.compile(r"^(?P<indent>\s*)(?:(?P<key>.+?):\s*)?'''$")
-
-    def _unquote_key(raw_key: str) -> str:
-        k = raw_key.strip()
-        return k[1:-1] if len(k) >= 2 and k[0] == k[-1] and k[0] in ("'", '"') else k
-
-    def _parse_amber_vt(
-        lines: list[str],
-    ) -> tuple[dict[str, str], set[str], dict[int, int | None]]:
-        size_blocks: dict[str, str] = {}
-        vt_keys: set[str] = set()
-        line_cols: dict[int, int | None] = {}
-        anon_idx, i, n = 0, 0, len(lines)
-        while i < n:
-            m = amber_open_re.match(lines[i])
-            if m is None:
-                if "'(unchanged)'" in lines[i] and ":" in lines[i]:
-                    vt_keys.add(_unquote_key(lines[i].split(":", 1)[0]))
-                i += 1
-                continue
-            indent, raw_key = m.group("indent"), m.group("key")
-            j = i + 1
-            while j < n and not (
-                lines[j].startswith(f"{indent}'''")
-                and lines[j].strip() in ("'''", "''',")
-            ):
-                j += 1
-            if j >= n:
-                break
-            pad = f"{indent}  "
-            dedented = [ln.removeprefix(pad) for ln in lines[i + 1 : j]]
-            if raw_key is None:
-                key = f"#{anon_idx}"
-                anon_idx += 1
-            else:
-                key = _unquote_key(raw_key)
-            if dedented and dedented[0].startswith("size="):
-                size_blocks[key] = "\n".join(dedented)
-                vt_keys.add(key)
-                b_cols = next(
-                    (
-                        len(ln) - 2
-                        for ln in dedented
-                        if ln.startswith("┌") and ln.endswith("┐")
-                    ),
-                    None,
-                )
-                for lno in range(i + 1, j):
-                    line_cols[lno] = b_cols
-            elif any(ln.startswith(("- │", "+ │", "  ┌")) for ln in dedented):
-                vt_keys.add(key)
-            i = j + 1
-        return size_blocks, vt_keys, line_cols
-
-    def _indented_box(line: str) -> tuple[int, str] | None:
-        rest = line[2:]
-        stripped = rest.lstrip(" ")
-        body = _raw_box_interior(stripped)
-        if body is None:
-            return None
-        return 2 + len(rest) - len(stripped), body
-
-    def _diff_amber_vt_containers(
-        actual_str: str,
-        expected_str: str,
-        *,
-        color: bool,
-        context_lines: int = 2,
-    ) -> list[str] | None:
-        exp_lines = expected_str.splitlines()
-        act_lines = actual_str.splitlines()
-        exp_blocks, exp_keys, exp_lcols = _parse_amber_vt(exp_lines)
-        act_blocks, act_keys, act_lcols = _parse_amber_vt(act_lines)
-        all_keys = exp_keys | act_keys
-        if not all_keys:
-            return None
-        multi = len(all_keys) > 1
-        hdr_out: list[str] = []
-        body_summs: list[str] = []
-        for key, act_b in act_blocks.items():
-            exp_b = exp_blocks.get(key)
-            if exp_b is None or exp_b == act_b:
-                continue
-            prefix = f"[{key}] " if multi else ""
-            for s_ln in format_vt_diff_lines(
-                act_b, exp_b, color=False, context_lines=2
-            ):
-                if s_ln.startswith(("  ", "- ", "+ ")):
-                    break
-                if s_ln.startswith("header: "):
-                    if len(hdr_out) < 2:
-                        hdr_out.append(f"{prefix}{s_ln}")
-                else:
-                    body_summs.append(f"{prefix}{s_ln}")
-        summaries = [*hdr_out, *body_summs]
-
-        def _style_ln(ln: str) -> str:
-            if color and ln.startswith("- "):
-                return snap_style_fn(ln)
-            if color and ln.startswith("+ "):
-                return recv_style_fn(ln)
-            return ln
-
-        tagged: list[tuple[str, int | None, int | None]] = []
-        ei, ai = 0, 0
-        for ln in difflib.ndiff(exp_lines, act_lines):
-            if ln.startswith("? "):
-                continue
-            if ln.startswith("  "):
-                tagged.append((ln, ei, ai))
-                ei += 1
-                ai += 1
-            elif ln.startswith("- "):
-                tagged.append((ln, ei, None))
-                ei += 1
-            else:
-                tagged.append((ln, None, ai))
-                ai += 1
-
-        body_out: list[str] = []
-        idx = 0
-        while idx < len(tagged):
-            ln, e_no, _ = tagged[idx]
-            if ln.startswith("  "):
-                start = idx
-                while idx < len(tagged) and tagged[idx][0].startswith("  "):
-                    idx += 1
-                blk = [t_ln for t_ln, _, _ in tagged[start:idx]]
-                if context_lines > 0:
-                    body_out.extend(
-                        blk
-                        if len(blk) <= context_lines * 2
-                        else [*blk[:context_lines], "  ...", *blk[-context_lines:]]
-                    )
-                continue
-            if e_no is not None and e_no in exp_lcols and _indented_box(ln) is not None:
-                m_end = idx
-                while (
-                    m_end < len(tagged)
-                    and (me := tagged[m_end][1]) is not None
-                    and me in exp_lcols
-                    and _indented_box(tagged[m_end][0]) is not None
-                ):
-                    m_end += 1
-                p_end = m_end
-                while (
-                    p_end < len(tagged)
-                    and (pa := tagged[p_end][2]) is not None
-                    and pa in act_lcols
-                    and _indented_box(tagged[p_end][0]) is not None
-                ):
-                    p_end += 1
-                if p_end > m_end:
-                    m_run = tagged[idx:m_end]
-                    p_run = tagged[m_end:p_end]
-                    paired_n = min(len(m_run), len(p_run))
-                    for k in range(paired_n):
-                        lo_s, _, _ = m_run[k]
-                        ln_s, _, a_k = p_run[k]
-                        body_out.extend([_style_ln(lo_s), _style_ln(ln_s)])
-                        if not color:
-                            ob = _indented_box(lo_s)
-                            nb = _indented_box(ln_s)
-                            if ob is not None and nb is not None and a_k is not None:
-                                c_ln, _ = _row_col_caret_and_summary(
-                                    ob[1],
-                                    nb[1],
-                                    k,
-                                    box_cols=act_lcols.get(a_k),
-                                )
-                                if c_ln:
-                                    body_out.append(f"{' ' * nb[0]}{c_ln[2:]}")
-                    body_out.extend(
-                        _style_ln(r_ln)
-                        for r_ln, _, _ in (*m_run[paired_n:], *p_run[paired_n:])
-                    )
-                    idx = p_end
-                    continue
-            body_out.append(_style_ln(ln))
-            idx += 1
-        return [*summaries, *body_out] if summaries and context_lines > 0 else body_out
 
     amber_mod = importlib.import_module("syrupy.extensions.amber")
     term_mod = importlib.import_module("syrupy.terminal")
@@ -274,6 +254,9 @@ def _build_extension_class(
     reset_fn: collections.abc.Callable[[str], str] = term_mod.reset
     snap_style_fn: collections.abc.Callable[[str], str] = term_mod.snapshot_style
     recv_style_fn: collections.abc.Callable[[str], str] = term_mod.received_style
+    disable_color: collections.abc.Callable[
+        [], contextlib.AbstractContextManager[None]
+    ] = term_mod.disable_color
 
     class _VtSnapshotExtension(base_cls):
         r"""``syrupy`` ``.ambr`` extension for boxed VT and ``SGR`` snapshots.
@@ -378,43 +361,77 @@ def _build_extension_class(
             >>> "│API   │" in out and "│WORK  │" in out
             True
             """
-            matcher = kwargs.get("matcher")
+            matcher = kwargs.pop("matcher", None)
             resolved = matcher(data=data, path=()) if callable(matcher) else data
-            rendered: str | None = None
-            if isinstance(resolved, VtScreenView):
-                rendered = _serialize_view(
-                    resolved,
-                    scrubbers=self._scrubbers,
-                    include_cursor_shape=self._include_cursor_shape,
-                    include_styles=self._include_styles,
-                )
-            else:
-                extracted = _extract_target(resolved)
-                if extracted is not None:
-                    rendered = _serialize_extracted(
-                        extracted,
-                        scrubbers=self._scrubbers,
-                        include_cursor_shape=self._include_cursor_shape,
-                        include_styles=self._include_styles,
-                    )
+            rendered = self._serialize_target(resolved)
             if rendered is not None:
                 if callable(matcher):
                     rendered = "\n".join(
                         str(matcher(data=ln, path=("lines", i)))
-                        for i, ln in enumerate(rendered.splitlines())
+                        for i, ln in enumerate(_snapshot_lines(rendered))
                     )
                 return rendered
-            return str(
+            boxed: dict[int, str] = {}
+            converted = self._convert_nested(data, boxed)
+            sections: _Sections = {}
+
+            def collect(data: object, path: PropertyPath) -> object:
+                matched = matcher(data=data, path=path) if callable(matcher) else data
+                frame = boxed.get(id(data))
+                if frame is not None and isinstance(matched, str) and matched == frame:
+                    name = _section_path(type(converted), path)
+                    if name and name not in sections:
+                        sections[name] = frame
+                        return "<VT screen>"
+                return matched
+
+            body = str(
                 super().serialize(
-                    _convert_nested(
-                        data,
-                        scrubbers=self._scrubbers,
-                        include_cursor_shape=self._include_cursor_shape,
-                        include_styles=self._include_styles,
-                    ),
-                    **kwargs,
+                    converted, matcher=collect if boxed else matcher, **kwargs
                 )
             )
+            if (
+                sections
+                or body.startswith(f"{_SECTIONS_HEADER}\n")
+                or _read_boxed_frame(_snapshot_lines(body)) is not None
+            ):
+                return _encode_sections(body, sections)
+            return body
+
+        def _serialize_target(self, value: object) -> str | None:
+            if isinstance(value, VtScreenView):
+                return _serialize_view(
+                    value,
+                    scrubbers=self._scrubbers,
+                    include_cursor_shape=self._include_cursor_shape,
+                    include_styles=self._include_styles,
+                )
+            extracted = _extract_target(value)
+            if extracted is None:
+                return None
+            return _serialize_extracted(
+                extracted,
+                scrubbers=self._scrubbers,
+                include_cursor_shape=self._include_cursor_shape,
+                include_styles=self._include_styles,
+            )
+
+        def _convert_nested(self, value: object, boxed: dict[int, str]) -> object:
+            rendered = self._serialize_target(value)
+            if rendered is not None:
+                if _read_boxed_frame(_snapshot_lines(rendered)) is not None:
+                    boxed[id(rendered)] = rendered
+                return rendered
+            if isinstance(value, dict):
+                return {
+                    key: self._convert_nested(item, boxed)
+                    for key, item in value.items()
+                }
+            if isinstance(value, tuple):
+                return tuple(self._convert_nested(item, boxed) for item in value)
+            if isinstance(value, list):
+                return [self._convert_nested(item, boxed) for item in value]
+            return value
 
         def diff_snapshots(
             self,
@@ -423,20 +440,131 @@ def _build_extension_class(
         ) -> str:
             """Return compact line-level delta text for ``diff=`` step snapshots."""
             return "\n".join(
-                format_vt_diff_lines(
-                    str(serialized_data),
+                self._diff_report(
                     str(snapshot_data),
-                    color=False,
+                    str(serialized_data),
                     context_lines=0,
+                    color=False,
                 )
             )
+
+        def _diff_report(
+            self, expected: str, received: str, *, context_lines: int, color: bool
+        ) -> list[str]:
+            old_sections = _decode_sections(expected)
+            new_sections = _decode_sections(received)
+            if old_sections is not None and new_sections is not None:
+                before, old_frames = old_sections
+                after, new_frames = new_sections
+                summaries: dict[str, list[str]] = {
+                    "header: ": [],
+                    "row ": [],
+                    "styles: ": [],
+                }
+                budgets = {"header: ": 2, "row ": 4, "styles: ": 2}
+                boxes: list[str] = []
+                for name in dict.fromkeys((*old_frames, *new_frames)):
+                    old, new = old_frames.get(name, ""), new_frames.get(name, "")
+                    if old == new:
+                        continue
+                    label = _format_section_path(name)
+                    lines = self._diff_frame_or_text(
+                        old,
+                        new,
+                        context_lines=context_lines,
+                        color=color,
+                        indent="  " * (len(name) + 1),
+                    )
+                    boxes.append(label)
+                    for line in lines:
+                        for prefix, group in summaries.items():
+                            if line.startswith(prefix):
+                                if len(group) < budgets[prefix]:
+                                    group.append(f"{label} {line}")
+                                break
+                        else:
+                            boxes.append(line)
+                result = [line for group in summaries.values() for line in group]
+                result.extend(boxes)
+                if before != after:
+                    result.extend(
+                        self._diff_text(
+                            before, after, context_lines=context_lines, color=color
+                        )
+                    )
+                return result
+            if old_sections is not None or new_sections is not None:
+                before = (
+                    _sections_text(*old_sections)
+                    if old_sections is not None
+                    else expected
+                )
+                after = (
+                    _sections_text(*new_sections)
+                    if new_sections is not None
+                    else received
+                )
+                return self._diff_text(
+                    before, after, context_lines=context_lines, color=color
+                )
+
+            return self._diff_frame_or_text(
+                expected, received, context_lines=context_lines, color=color
+            )
+
+        def _diff_frame_or_text(
+            self,
+            expected: str,
+            received: str,
+            *,
+            context_lines: int,
+            color: bool,
+            indent: str = "",
+        ) -> list[str]:
+            old, new = _snapshot_lines(expected), _snapshot_lines(received)
+            snapshot_style = snap_style_fn if color else None
+            received_style = recv_style_fn if color else None
+            frame = _format_vt_frame_diff(
+                old,
+                new,
+                context_lines=context_lines,
+                snapshot_style_fn=snapshot_style,
+                received_style_fn=received_style,
+                indent=indent,
+            )
+            if frame is not None:
+                return frame
+            if indent:
+                return _format_diff_body(
+                    _line_diff(old, new),
+                    context_lines=context_lines,
+                    snapshot_style_fn=snapshot_style,
+                    received_style_fn=received_style,
+                    indent=indent,
+                )
+            return self._diff_text(
+                expected, received, context_lines=context_lines, color=color
+            )
+
+        def _diff_text(
+            self, expected: str, received: str, *, context_lines: int, color: bool
+        ) -> list[str]:
+            if context_lines == 0:
+                return _format_diff_body(
+                    _line_diff(_snapshot_lines(expected), _snapshot_lines(received)),
+                    context_lines=0,
+                    snapshot_style_fn=None,
+                    received_style_fn=None,
+                )
+            with contextlib.nullcontext() if color else disable_color():
+                return list(super().diff_lines(received, expected))
 
         def diff_lines(
             self,
             serialized_data: str | bytes,
             snapshot_data: str | bytes,
         ) -> collections.abc.Iterator[str]:
-            """Yield summary lines followed by TTY-colored or ASCII-caret box diffs.
+            """Yield VT row diagnostics or a standard Syrupy line diff.
 
             Examples
             --------
@@ -455,26 +583,14 @@ def _build_extension_class(
             >>> any("row 0 cols 0..4: 'PASS' -> 'FAIL'" in ln for ln in lines)
             True
             """
-            act_str = str(serialized_data)
-            exp_str = str(snapshot_data)
             color_on = bool(reset_fn("")) and sys.stdout.isatty()
-            diff_out = _diff_amber_vt_containers(
-                act_str,
-                exp_str,
-                color=color_on,
+            lines = self._diff_report(
+                str(snapshot_data),
+                str(serialized_data),
                 context_lines=2,
+                color=color_on,
             )
-            if diff_out is None:
-                diff_out = format_vt_diff_lines(
-                    act_str,
-                    exp_str,
-                    color=color_on,
-                    context_lines=2,
-                    snapshot_style_fn=snap_style_fn,
-                    received_style_fn=recv_style_fn,
-                )
-            for ln in diff_out:
-                yield reset_fn(ln) if color_on else ln
+            yield from lines
 
     _VtSnapshotExtension.__module__ = __name__
     _VtSnapshotExtension.__name__ = "VtSnapshotExtension"

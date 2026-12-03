@@ -349,15 +349,20 @@ def test_region_scrubbing_part_of_a_glyph_remeasures_it() -> None:
     )
 
 
-@pytest.mark.parametrize("original", ["✈️a", "a✈️"])
-def test_region_scrubbers_preserve_glyphs_inside_match(original: str) -> None:
+@pytest.mark.parametrize(
+    ("original", "column_map"),
+    [("✈️a", "[2,1,1,1,1,1]"), ("a✈️", "[1,2,1,1,1,1]")],
+)
+def test_region_scrubbers_preserve_glyphs_inside_match(
+    original: str, column_map: str
+) -> None:
     """Preserve stored glyphs in a regex match's unchanged prefix or suffix."""
     term = Terminal(rows=1, cols=6)
     term.feed_str(f"\x1b[?2027l{original}\x1b[31mX\x1b[?2027h")
     replacement = original.replace("a", "b")
     expected = (
         f"size=6x1 region=True\n┌──────┐\n│{replacement}X   │\n└──────┘\n"
-        "styles:\n  r0[2..3]: fg=red"
+        f'styles:\n  r0[2..3]: fg=red\ncolumns: {{"0":{column_map}}}'
     )
     for rule in [("a", "b"), (original, replacement)]:
         assert serialize_vt_snapshot(term.committed[:, :], scrubbers=[rule]) == expected
@@ -419,17 +424,21 @@ def test_temp_path_snapshots_with_caller_geometry(tmp_path: pathlib.Path) -> Non
 
 
 @pytest.mark.parametrize(
-    ("source", "pattern", "replacement", "glyph"),
+    ("source", "pattern", "replacement", "glyph", "column_map"),
     [
-        ("©!", "!", "\ufe0f", "©️"),
-        ("👩🏻", "🏻", "🏼", "👩🏼"),
-        ("👩 ", " ", "\u200d💻", "👩‍💻"),
-        ("9️⃣", "9", "3", "3️⃣"),
-        ("🇺!🇸", "!", "", "🇺🇸"),
+        ("©!", "!", "\ufe0f", "©️", "[2,0,1,1,1,1,1,1]"),
+        ("👩🏻", "🏻", "🏼", "👩🏼", None),
+        ("👩 ", " ", "\u200d💻", "👩‍💻", None),
+        ("9️⃣", "9", "3", "3️⃣", "[3,0,1,1,1,1,1,1]"),
+        ("🇺!🇸", "!", "", "🇺🇸", None),
     ],
 )
 def test_scrubbed_grapheme_uses_actual_cluster_width(
-    source: str, pattern: str, replacement: str, glyph: str
+    source: str,
+    pattern: str,
+    replacement: str,
+    glyph: str,
+    column_map: str | None,
 ) -> None:
     """A changed code point can join unchanged neighbors in a glyph."""
     term = Terminal(rows=1, cols=8)
@@ -443,6 +452,8 @@ def test_scrubbed_grapheme_uses_actual_cluster_width(
         "  r0[0..2]: fg=cyan\n"
         "  r0[2..3]: fg=red"
     )
+    if column_map is not None:
+        expected += f'\ncolumns: {{"0":{column_map}}}'
     oracle = Terminal(rows=1, cols=8)
     oracle.feed_str(f"\x1b[36m{glyph}\x1b[31mQ")
     assert serialize_vt_snapshot(oracle) == expected
@@ -475,7 +486,10 @@ def test_explicit_region_uses_frame_grapheme_mode() -> None:
     """An explicit crop measures replacements with its frame's ?2027 mode."""
     term = Terminal(rows=1, cols=6)
     term.feed_str("\x1b[?2027l\x1b[32mAxB")
-    expected_box = "┌──────┐\n│A©️B   │\n└──────┘\nstyles:\n  r0[0..3]: fg=green"
+    expected_box = (
+        "┌──────┐\n│A©️B   │\n└──────┘\nstyles:\n  r0[0..3]: fg=green\n"
+        'columns: {"0":[1,2,1,1,1,1]}'
+    )
     scrubbers = [(r"x", "©️")]
     assert serialize_vt_snapshot(term.committed, scrubbers=scrubbers).endswith(
         expected_box
@@ -914,8 +928,9 @@ def test_format_vt_diff_lines_multirow_pairing_style_deltas_and_diff_guard() -> 
         serialize_vt_snapshot(t_plain),
         serialize_vt_snapshot(t_styled),
     )
-    reordered_a = "styles:\n  r0[0..1]: fg=red\n  r1[0..1]: fg=blue"
-    reordered_b = "styles:\n  r1[0..1]: fg=blue\n  r0[0..1]: fg=red"
+    boxed = "┌─┐\n│A│\n│B│\n└─┘\nstyles:\n"
+    reordered_a = boxed + "  r0[0..1]: fg=red\n  r1[0..1]: fg=blue"
+    reordered_b = boxed + "  r1[0..1]: fg=blue\n  r0[0..1]: fg=red"
     assert (
         "styles: r0[0..1]: fg=red, r1[0..1]: fg=blue -> "
         "r1[0..1]: fg=blue, r0[0..1]: fg=red"
@@ -934,6 +949,170 @@ def test_format_vt_diff_lines_multirow_pairing_style_deltas_and_diff_guard() -> 
     assert not any(ln.startswith("row ") for ln in adj_diff)
     plus_caret_idx = adj_diff.index("+   │ ^         ^    │")
     assert adj_diff[plus_caret_idx + 1] == "    │1 selected      │"
+
+
+def test_format_vt_diff_lines_uses_viewport_row_indices() -> None:
+    """Identical text on different rows cannot hide changes in place."""
+    old = Terminal(rows=3, cols=5)
+    old.feed(b"A\r\nB\r\nC")
+    new = Terminal(rows=3, cols=5)
+    new.feed(b"B\r\nC\r\nD")
+
+    assert format_vt_diff_lines(
+        serialize_vt_snapshot(new), serialize_vt_snapshot(old)
+    ) == [
+        "row 0 cols 0..1: 'A' -> 'B'",
+        "row 1 cols 0..1: 'B' -> 'C'",
+        "row 2 cols 0..1: 'C' -> 'D'",
+        "  size=5x3 cursor=(2,1,vis=True) alt=False modes=[]",
+        "  ┌─────┐",
+        "- │A    │",
+        "+ │B    │",
+        "  │^    │",
+        "- │B    │",
+        "+ │C    │",
+        "  │^    │",
+        "- │C    │",
+        "+ │D    │",
+        "  │^    │",
+        "  └─────┘",
+    ]
+
+
+def test_format_vt_diff_lines_uses_each_frames_display_width() -> None:
+    """The same code point can occupy different columns in each frame."""
+    old = Terminal(rows=1, cols=5)
+    old.feed("AΩB".encode())
+    cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    new = Terminal(rows=1, cols=5, profile=cjk)
+    new.feed("AΩC".encode())
+
+    assert format_vt_diff_lines(
+        serialize_vt_snapshot(new), serialize_vt_snapshot(old)
+    ) == [
+        (
+            "header: size=5x1 cursor=(0,3,vis=True) alt=False modes=[] -> "
+            "size=5x1 cursor=(0,4,vis=True) alt=False modes=[]"
+        ),
+        "row 0 cols 2..4: 'B ' -> 'C'",
+        "- size=5x1 cursor=(0,3,vis=True) alt=False modes=[]",
+        "+ size=5x1 cursor=(0,4,vis=True) alt=False modes=[]",
+        "  ┌─────┐",
+        "- │AΩB  │",
+        "+ │AΩC │",
+        "  │  ^^ │",
+        "  └─────┘",
+    ]
+
+
+def test_diff_respects_variation_width_when_ambiguous_width_also_fits() -> None:
+    """Cell positions disambiguate widening by a selector and by a profile."""
+    profile = Profile(unicode=UnicodeBehavior(vs16_always_wide=True))
+    old = Terminal(rows=1, cols=5, profile=profile)
+    old.feed("A\N{VARIATION SELECTOR-16}XΩ".encode())
+    new = Terminal(rows=1, cols=5, profile=profile)
+    new.feed("A\N{VARIATION SELECTOR-16}YΩ".encode())
+    assert old.committed[0, 0].width == 2
+    assert old.committed[0, 2].text == "X"
+
+    before, after = serialize_vt_snapshot(old), serialize_vt_snapshot(new)
+    changed = format_vt_diff_lines(after, before)
+    assert changed[0] == "row 0 cols 2..3: 'X' -> 'Y'"
+    assert "  │  ^  │" in changed
+    assert serialize_vt_snapshot(vt_screen(new, diff=old)).splitlines()[0] == changed[0]
+    assert before.endswith('columns: {"0":[2,0,1,1,1]}')
+
+    legacy = format_vt_diff_lines(
+        after.partition("\ncolumns: ")[0], before.partition("\ncolumns: ")[0]
+    )
+    assert not any(line.startswith("row ") or "^" in line for line in legacy)
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029"], ids=("LS", "PS"))
+def test_vt_frame_with_unicode_separator_keeps_physical_row(separator: str) -> None:
+    """Unicode separators inside a screen cell do not end the stored row."""
+    old = Terminal(rows=1, cols=6)
+    old.feed_str(f"A{separator}X")
+    new = Terminal(rows=1, cols=6)
+    new.feed_str(f"A{separator}Y")
+    assert old.committed[0, 1].text == separator
+
+    lines = format_vt_diff_lines(serialize_vt_snapshot(new), serialize_vt_snapshot(old))
+    assert lines[0] == "row 0 cols 2..3: 'X' -> 'Y'"
+    assert f"- │A{separator}X   │" in lines
+    assert "  │  ^   │" in lines
+    assert (
+        format_vt_diff_lines(
+            serialize_vt_snapshot(new).replace("\n", "\r\n"),
+            serialize_vt_snapshot(old).replace("\n", "\r\n"),
+        )
+        == lines
+    )
+
+
+def test_format_vt_diff_lines_preserves_wrap_only_change() -> None:
+    """A wide character at the right edge can change only the wrap flag."""
+    old = Terminal(rows=2, cols=3)
+    old.feed("AB\r\n界".encode())
+    new = Terminal(rows=2, cols=3)
+    new.feed("AB界".encode())
+
+    assert format_vt_diff_lines(
+        serialize_vt_snapshot(new), serialize_vt_snapshot(old)
+    ) == [
+        "  size=3x2 cursor=(1,2,vis=True) alt=False modes=[]",
+        "  ┌───┐",
+        "- │AB │",
+        "+ │AB │W",
+        "  │界 │",
+        "  └───┘",
+    ]
+
+
+def test_format_vt_diff_lines_nested_diff_boxes_and_strict_styles() -> None:
+    """Diffing ``vt_screen(..., diff=...)`` ignores inner ``^`` carets as rows."""
+    base = Terminal(rows=2, cols=16)
+    base.feed(b"[x] api   [ ] db\r\n1 selected")
+    step1 = Terminal(rows=2, cols=16)
+    step1.feed(b"[x] api   [x] db\r\n2 selected")
+    step2 = Terminal(rows=2, cols=16)
+    step2.feed(b"[ ] api   [x] db\r\n1 selected")
+
+    d1 = serialize_vt_snapshot(vt_screen(step1, diff=base))
+    d2 = serialize_vt_snapshot(vt_screen(step2, diff=base))
+    meta_diff = format_vt_diff_lines(d2, d1)
+    assert not any(ln.startswith("row ") and "^" in ln for ln in meta_diff)
+
+    step1_r0 = Terminal(rows=2, cols=16)
+    step1_r0.feed(b"[x] api   [x] db\r\n1 selected")
+    d1_r0 = serialize_vt_snapshot(vt_screen(step1_r0, diff=base))
+    adj_diff = format_vt_diff_lines(d2, d1_r0)
+    assert not any(ln.startswith("row ") for ln in adj_diff)
+    plus_caret_idx = adj_diff.index("+   │ ^         ^    │")
+    assert adj_diff[plus_caret_idx + 1] == "    │1 selected      │"
+
+    compact_d1 = "\n".join(
+        format_vt_diff_lines(
+            serialize_vt_snapshot(step1_r0),
+            serialize_vt_snapshot(base),
+            context_lines=0,
+        )
+    )
+    compact_d2 = "\n".join(
+        format_vt_diff_lines(
+            serialize_vt_snapshot(step2),
+            serialize_vt_snapshot(base),
+            context_lines=0,
+        )
+    )
+    compact_adj = format_vt_diff_lines(compact_d2, compact_d1)
+    assert compact_adj[-1] == "+   │ ^         ^    │"
+
+    non_vt_a = "dict({\n  'cfg': '''\n    styles:\n      theme: dark\n  ''',\n})"
+    non_vt_b = "dict({\n  'cfg': '''\n    styles:\n      theme: light\n  ''',\n})"
+    assert not any(
+        ln.startswith("styles:") for ln in format_vt_diff_lines(non_vt_b, non_vt_a)
+    )
 
 
 @pytest.mark.skipif(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections.abc
 import doctest
 import importlib.metadata
 import importlib.util
@@ -12,6 +13,8 @@ import subprocess
 import sys
 
 import pytest
+from syrupy.data import Snapshot as SyrupySnapshot, SnapshotCollection
+from syrupy.extensions.amber import AmberSnapshotExtension
 
 from libvt.contrib.syrupy import (
     VtSnapshotExtension,
@@ -356,6 +359,7 @@ def test_step_diff_and_pane_duck_typing_in_syrupy(
     test_file = tmp_path / "test_step_and_pane.py"
     test_file.write_text(
         """
+import os
 import pytest
 from libvt.contrib.syrupy import VtSnapshotExtension
 from libvt.contrib.tmux.capture import decode_tmux_capture
@@ -369,7 +373,8 @@ class FakeLibtmuxPane:
         self.calls = 0
     def capture_vt(self):
         self.calls += 1
-        return decode_tmux_capture(["PANE_ROW_0", "PANE_ROW_1"], rows=2, cols=12)
+        footer = os.environ.get("PANE_FOOTER", "PANE_ROW_1")
+        return decode_tmux_capture(["PANE_ROW_0", footer], rows=2, cols=12)
 
 def test_incremental_diff_and_single_capture(vt_terminal, s_vt):
     vt_terminal.resize(rows=3, cols=14)
@@ -410,6 +415,17 @@ def test_incremental_diff_and_single_capture(vt_terminal, s_vt):
         check=False,
     )
     assert ok.returncode == 0, ok.stdout + ok.stderr
+    changed = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "syrupy", str(test_file)],
+        env={**env, "PANE_FOOTER": "PANE_ROW_2"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert changed.returncode == 1, changed.stdout + changed.stderr
+    assert "pane_duck" in changed.stdout
+    assert "row 1 cols 9..10: '1' -> '2'" in changed.stdout
 
 
 def test_vt_snapshot_extension_docstring_examples_execute() -> None:
@@ -672,13 +688,14 @@ def test_vt_snapshot_extension_amber_container_diffs(
         "header: size=24x3 cursor=(2,13,vis=True) alt=False modes=[] -> "
         "size=24x3 cursor=(2,16,vis=True) alt=False modes=[]"
     )
-    assert lines[:5] == [
+    summaries = [
         expected_hdr,
         "row 0 cols 0..21: 'Cloning into alpha...' -> '+ Synced alpha       '",
         "row 1 cols 0..14: 'Receiving: 12%' -> 'x Failed beta '",
         "row 2 cols 1..16: 'yncing [0/2]   ' -> 'ummary: 2 repos'",
         "styles: r0[0..21]: fg=green -> r0[0..14]: fg=green, r1[0..13]: fg=red",
     ]
+    assert lines[:5] == [f"[step] {summary}" for summary in summaries]
     r0_idx = lines.index("-     │Cloning into alpha...   │")
     assert lines[r0_idx : r0_idx + 9] == [
         "-     │Cloning into alpha...   │",
@@ -763,3 +780,216 @@ def test_vt_snapshot_extension_amber_container_diffs(
     )
     assert "[#1] row 0 cols 0..5: 'READY' -> 'ERROR'" in list_diff
     assert "[#1] styles: r0[0..5]: fg=green -> r0[0..5]: fg=red" in list_diff
+
+
+def test_vt_snapshot_extension_diffs_legacy_nested_values_as_text() -> None:
+    """A nested string and VT view with identical rendered text share a line diff."""
+    ext = VtSnapshotExtension()
+    old = Terminal(rows=1, cols=4)
+    old.feed(b"LEFT")
+    new = Terminal(rows=1, cols=4)
+    new.feed(b"NEXT")
+    amber = AmberSnapshotExtension()
+    expected = amber.serialize(
+        {
+            "node": {
+                "note": serialize_vt_snapshot(old),
+                "pane": serialize_vt_snapshot(old),
+            }
+        }
+    )
+    received = amber.serialize(
+        {
+            "node": {
+                "note": serialize_vt_snapshot(new),
+                "pane": serialize_vt_snapshot(new),
+            }
+        }
+    )
+
+    lines = list(ext.diff_lines(received, expected))
+
+    assert not any("row 0 cols" in line or "│^ ^ │" in line for line in lines)
+    assert sum("│LEFT│" in line for line in lines) == 2
+    assert sum("│NEXT│" in line for line in lines) == 2
+
+
+def test_saved_nested_frames_keep_key_paths_and_carets(tmp_path: pathlib.Path) -> None:
+    """Stored section keys distinguish nested frames from equal strings."""
+    ext = VtSnapshotExtension()
+    old = Terminal(rows=1, cols=4)
+    old.feed(b"LEFT")
+    new = Terminal(rows=1, cols=4)
+    new.feed(b"NEXT")
+    before = ext.serialize(
+        {"node": {"pane": vt_screen(old), "note": serialize_vt_snapshot(old)}}
+    )
+    after = ext.serialize(
+        {"node": {"note": serialize_vt_snapshot(new), "pane": vt_screen(new)}}
+    )
+    path = str(tmp_path / "screens.ambr")
+    collection = SnapshotCollection(location=path)
+    collection.add(SyrupySnapshot(name="screens", data=before))
+    ext.write_snapshot_collection(snapshot_collection=collection)
+    saved = ext.read_snapshot_collection(path).get("screens")
+    assert saved is not None and isinstance(saved.data, str)
+
+    lines = list(ext.diff_lines(after, saved.data))
+
+    assert "[node][pane] row 0 cols 0..3: 'LEF' -> 'NEX'" in lines
+    assert "        │^ ^ │" in lines
+    assert not any("[node][note] row" in line for line in lines)
+    assert sum("│LEFT│" in line for line in lines) == 2
+    assert sum("│NEXT│" in line for line in lines) == 2
+
+
+def test_nested_frame_sections_honor_amber_filters() -> None:
+    """Only included, unmodified screens become sections."""
+    ext = VtSnapshotExtension()
+    old = Terminal(rows=1, cols=5)
+    old.feed(b"LEFT")
+    new = Terminal(rows=1, cols=5)
+    new.feed(b"NEXT")
+
+    def serialize(term: Terminal) -> str:
+        return ext.serialize(
+            ([{"a'b": vt_screen(term), "hidden": vt_screen(term)}], vt_screen(term)),
+            exclude=lambda prop, path: prop == "hidden",
+            matcher=lambda data, path: (
+                "<masked>" if path and path[-1][0] == 1 else data
+            ),
+        )
+
+    expected, received = serialize(old), serialize(new)
+    assert "hidden" not in received and "<masked>" in received
+    lines = list(ext.diff_lines(received, expected))
+    assert "[#0][#0][\"a'b\"] row 0 cols 0..3: 'LEF' -> 'NEX'" in lines
+    assert sum("│NEXT │" in line for line in lines) == 1
+
+
+@pytest.mark.parametrize("kind", ["sections", "box"])
+def test_opaque_snapshot_keeps_boxed_text_opaque(kind: str) -> None:
+    """A custom representation can contain a complete VT or section record."""
+
+    class Verbatim:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def __repr__(self) -> str:
+            return self.text
+
+    ext = VtSnapshotExtension()
+    old = Terminal(rows=1, cols=4)
+    old.feed(b"LEFT")
+    new = Terminal(rows=1, cols=4)
+    new.feed(b"NEXT")
+
+    def render(term: Terminal) -> str:
+        if kind == "sections":
+            return ext.serialize({"pane": vt_screen(term)})
+        return serialize_vt_snapshot(term)
+
+    expected = ext.serialize(Verbatim(render(old)))
+    received = ext.serialize(Verbatim(render(new)))
+
+    lines = list(ext.diff_lines(received, expected))
+    assert any("│NEXT│" in line for line in lines)
+    assert not any("row 0 cols" in line for line in lines)
+    assert not any("│^ ^ │" in line for line in lines)
+
+
+def test_distinct_dictionary_key_types_get_independent_frame_diffs() -> None:
+    """A boolean key and its string spelling identify different screens."""
+    ext = VtSnapshotExtension()
+
+    def frame(value: bytes) -> Terminal:
+        term = Terminal(rows=1, cols=6)
+        term.feed(value)
+        return term
+
+    old = ext.serialize({"True": frame(b"AA"), True: frame(b"BB")})
+    new = ext.serialize({True: frame(b"DD"), "True": frame(b"CC")})
+
+    lines = list(ext.diff_lines(new, old))
+    assert "['True'] row 0 cols 0..2: 'AA' -> 'CC'" in lines
+    assert "[True] row 0 cols 0..2: 'BB' -> 'DD'" in lines
+    assert lines.count("      │^^    │") == 2
+
+
+@pytest.mark.parametrize(
+    ("key", "label"),
+    [
+        (1.5, "1.5"),
+        (("logs", (True, -2.25)), "('logs', (True, -2.25))"),
+        (b"ops", "b'ops'"),
+        (frozenset({1, 2}), "frozenset({1, 2})"),
+    ],
+    ids=("float", "tuple", "bytes", "frozenset"),
+)
+def test_saved_nested_frame_keys_preserve_types(
+    key: collections.abc.Hashable, label: str, tmp_path: pathlib.Path
+) -> None:
+    """Round-trip a typed key alongside a string with the same spelling."""
+    ext = VtSnapshotExtension()
+    old, new = Terminal(rows=1, cols=4), Terminal(rows=1, cols=4)
+    old.feed(b"LEFT")
+    new.feed(b"NEXT")
+    path = str(tmp_path / "panes.ambr")
+    collection = SnapshotCollection(location=path)
+    collection.add(
+        SyrupySnapshot(
+            name="panes", data=ext.serialize({"panes": {key: old, label: new}})
+        )
+    )
+    ext.write_snapshot_collection(snapshot_collection=collection)
+    saved = ext.read_snapshot_collection(path).get("panes")
+    assert saved is not None and isinstance(saved.data, str)
+
+    lines = list(
+        ext.diff_lines(ext.serialize({"panes": {label: old, key: new}}), saved.data)
+    )
+
+    assert f"[panes][{label}] row 0 cols 0..3: 'LEF' -> 'NEX'" in lines
+    assert f"[panes][{label!r}] row 0 cols 0..3: 'NEX' -> 'LEF'" in lines
+    assert lines.count("        │^ ^ │") == 2
+
+
+def test_nested_frame_uses_amber_diff_for_custom_key() -> None:
+    """An arbitrary key can have the same representation as a builtin key."""
+
+    class Key:
+        def __repr__(self) -> str:
+            return "('logs', 1)"
+
+    ext = VtSnapshotExtension()
+    key = Key()
+    old, new = Terminal(rows=1, cols=4), Terminal(rows=1, cols=4)
+    old.feed(b"LEFT")
+    new.feed(b"NEXT")
+    reports = list(ext.diff_lines(ext.serialize({key: new}), ext.serialize({key: old})))
+
+    assert any("│LEFT│" in line for line in reports)
+    assert any("│NEXT│" in line for line in reports)
+    assert not any("row 0 cols" in line or "│^ ^ │" in line for line in reports)
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029"], ids=("LS", "PS"))
+def test_saved_nested_frame_preserves_unicode_row_width(
+    separator: str, tmp_path: pathlib.Path
+) -> None:
+    """Amber round-trips a Unicode separator as a cell within the box."""
+    ext = VtSnapshotExtension()
+    old = Terminal(rows=1, cols=6)
+    old.feed_str(f"A{separator}X")
+    new = Terminal(rows=1, cols=6)
+    new.feed_str(f"A{separator}Y")
+    path = str(tmp_path / "pane.ambr")
+    collection = SnapshotCollection(location=path)
+    collection.add(SyrupySnapshot(name="pane", data=ext.serialize({"pane": old})))
+    ext.write_snapshot_collection(snapshot_collection=collection)
+    expected = ext.read_snapshot_collection(path).get("pane")
+    assert expected is not None and isinstance(expected.data, str)
+
+    lines = list(ext.diff_lines(ext.serialize({"pane": new}), expected.data))
+    assert "[pane] row 0 cols 2..3: 'X' -> 'Y'" in lines
+    assert "      │  ^   │" in lines

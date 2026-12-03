@@ -63,13 +63,15 @@ diff highlighters when `ESC` bytes split across color spans.
 {func}`~libvt.testing.serialize_vt_snapshot` serializes terminals, snapshots,
 {class}`~libvt.screen.Screen` grids, {meth}`~libvt.screen.Screen.region`
 slices, {class}`~libvt.contrib.tmux.capture.TmuxCaptureResult` bundles, and
-duck-typed pane objects into three plain-text sections:
+duck-typed pane objects into these plain-text sections:
 
 1. A canonical metadata header (`size`, `cursor`, `alt`, non-default `modes`).
 2. A column-exact Unicode `┌──┐` viewport box read from
    {attr}`~libvt.terminal.Terminal.committed`.
-3. Run-length `styles:` spans recording `SGR` attributes, 16/256/RGB colors,
+3. Optional run-length `styles:` spans recording `SGR` attributes, 16/256/RGB colors,
    underline colors, and `OSC 8` hyperlinks.
+4. An optional `columns:` footer for rows whose cell boundaries cannot be
+   recovered from the text and box width alone.
 
 ```python
 >>> import libvt
@@ -281,9 +283,10 @@ row 1 cols 0..1: '1' -> '2'
 
 ### Compact failure diffs
 
-{func}`~libvt.testing.format_vt_diff_lines` leads with `header:`,
-`row R cols C0..C1:`, and `styles:` summaries ahead of column-aligned `^`
-carets (or ANSI-styled lines when callbacks are supplied):
+{func}`~libvt.testing.format_vt_diff_lines` pairs two boxed snapshots by
+viewport row. The diff starts with changed header, row and style summaries.
+Carets mark changed display columns. Set `color=True` and supply style callbacks
+to show colored expected and received lines.
 
 ```python
 >>> import libvt
@@ -512,6 +515,17 @@ Projects that disable plugin autoload can select all three modules in
 ```python
 >>> pytest_plugins = ["syrupy", "libvt.pytest_plugin", "libvt.contrib.syrupy"]
 ```
+
+When a dict, list or tuple contains screens, Syrupy labels their diffs with
+paths such as `[panes][('logs', 1)]`. Dictionary paths accept built-in strings,
+bytes, integers, booleans, finite floats, `None`, and tuples or frozensets of
+those keys. The `.ambr` snapshot stores those screens in separate sections.
+Paths with other keys, ordinary values, and legacy container snapshots use
+Syrupy's line diff.
+
+For independently named assertions, use
+`assert vt_screen(left) == vt_snapshot(name="left")` for one screen and
+`assert vt_screen(right) == vt_snapshot(name="right")` for the next.
 
 ### Shared row scrubbers
 
