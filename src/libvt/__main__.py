@@ -6,6 +6,7 @@ import argparse
 import pathlib
 import sys
 
+from libvt._ucd import sanitize_terminal_text
 from libvt.codec import format_explain
 from libvt.terminal import render, strip
 
@@ -51,7 +52,11 @@ def main(argv: list[str] | None = None) -> int:
     p_strip.add_argument("file", nargs="?", default="-", help="Input file or '-'")
 
     args = parser.parse_args(argv)
-    raw = _read_input(args.file)
+    try:
+        raw = _read_input(args.file)
+    except OSError as exc:
+        path = sanitize_terminal_text(args.file)
+        parser.error(f"cannot read {path}: {exc.strerror or exc}")
 
     if args.command == "explain":
         out = format_explain(raw)
