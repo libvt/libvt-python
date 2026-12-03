@@ -196,6 +196,55 @@ def test_resize_soft_wrap_join_alt_crop_and_inband_2048() -> None:
     assert (term[0].text, term[0].wrapped) == ("0123456789", False)
 
 
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize(
+    ("active_alt", "resize_inactive"),
+    [(False, False), (False, True), (True, True)],
+    ids=["same-geometry", "resize-alternate", "resize-primary"],
+)
+def test_same_size_resize_keeps_pending_grapheme(
+    split: bool, active_alt: bool, resize_inactive: bool
+) -> None:
+    """Keep the grapheme anchor while honoring the in-band resize mode."""
+    term = libvt.Terminal(rows=2, cols=6, record_events=True)
+    if active_alt:
+        term.feed(b"\x1b[?1049h")
+    inactive = term.screens.primary if active_alt else term.screens.alternate
+    if resize_inactive:
+        inactive.resize(rows=3, cols=7)
+    term.feed(b"\x1b[?2048h\x1b[31me")
+    accent = "\u0301".encode()
+    if split:
+        term.feed(accent[:1])
+    before = term.committed
+    term.drain_events()
+    term.resize(rows=2, cols=6)
+    assert (term.rows, term.cols) == (inactive.rows, inactive.cols) == (2, 6)
+    term.feed(accent[1:] if split else accent)
+
+    assert term.lines == ("e\u0301", "")
+    assert term[0, 0].style.fg == AnsiColor.RED
+    assert term.cursor == before.cursor
+    assert before.lines == ("e", "")
+    assert term.drain_replies() == b"\x1b[48;2;6;32;48t"
+    assert term.drain_events() == (InBandResize(rows=2, cols=6),)
+
+    term.resize(rows=2, cols=8)
+    assert term.lines == ("e\u0301", "")
+    assert term.cols == 8
+    assert term.drain_replies() == b"\x1b[48;2;8;32;64t"
+    assert term.drain_events() == (InBandResize(rows=2, cols=8),)
+
+
+def test_resize_active_geometry_invalidates_grapheme_anchor() -> None:
+    """Clear the grapheme anchor when the active grid changes geometry."""
+    term = libvt.Terminal(rows=2, cols=6)
+    term.feed(b"e")
+    term.resize(rows=2, cols=8)
+    term.feed_str("\u0301")
+    assert (term.cols, term[0, 0].text, term.cursor.col) == (8, "e", 1)
+
+
 def test_row_wide_healing_decslrm_scroll_and_rle_history() -> None:
     """``SPACER_HEAD`` heals on edit, ``DECSLRM`` scrolls, and ``FrozenRow`` packs."""
     narrow_term = libvt.Terminal(rows=3, cols=4)

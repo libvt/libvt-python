@@ -9,6 +9,7 @@ import collections.abc
 import dataclasses
 import encodings.cp437
 import enum
+import functools
 import html
 import itertools
 import os
@@ -2095,6 +2096,12 @@ class Terminal:
             profile=profile,
             on_mutate=self._on_screen_mutate,
         )
+        self._screens.primary._on_mutate = functools.partial(
+            self._on_screen_mutate, screen=self._screens.primary
+        )
+        self._screens.alternate._on_mutate = functools.partial(
+            self._on_screen_mutate, screen=self._screens.alternate
+        )
         self._modes = ModeState(
             on_mutate=self._before_mutate,
             on_set_mode=self._intercept_mode_set,
@@ -3277,6 +3284,9 @@ class Terminal:
     ) -> None:
         r"""Resize terminal screens to ``(rows, cols)``.
 
+        A resize to the active screen's current dimensions preserves the
+        grapheme in progress.
+
         Examples
         --------
         >>> from libvt.testing import format_screen_box
@@ -3294,7 +3304,6 @@ class Terminal:
             raise ValueError(msg)
         eff_reflow = self._profile.screen.reflow_on_resize if reflow is None else reflow
         self._before_mutate()
-        self._clear_cluster_anchor()
         old_zones = tuple(self._prompt_zones)
         zone_pins = tuple((z.abs_row, z.col) for z in old_zones)
         remapped_pins = self._screens._resize_with_pins(
@@ -3507,13 +3516,13 @@ class Terminal:
                 ),
             )
 
-    def _on_screen_mutate(self, structural: bool) -> None:
+    def _on_screen_mutate(
+        self, structural: bool, *, screen: Screen | None = None
+    ) -> None:
         self._before_mutate()
-        self._last_printed = ""
-        self._last_printed_pos = None
-        self._cluster_state = CLUSTER_NONE
-        self._cluster_len = 0
-        self._pending_prepend = ""
+        if screen is None or screen is self._screens.active:
+            self._last_printed = ""
+            self._clear_cluster_anchor()
         if structural:
             self._epoch += 1
 
