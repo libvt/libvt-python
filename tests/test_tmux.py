@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 import selectors
@@ -2083,8 +2084,12 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="attached tmux requires a POSIX PTY")
-@pytest.mark.parametrize("stale", [False, True])
-def test_attached_tmux_screen_example(tmp_path: pathlib.Path, stale: bool) -> None:
+@pytest.mark.parametrize(
+    ("stale", "optimized"), [(False, False), (True, False), (True, True)]
+)
+def test_attached_tmux_screen_example(
+    tmp_path: pathlib.Path, stale: bool, optimized: bool
+) -> None:
     """Exercise the guide against a real attached client and a stale origin."""
     binary = shutil.which(os.environ.get("TMUX_BIN", "tmux"))
     if binary is None:
@@ -2102,6 +2107,8 @@ def test_attached_tmux_screen_example(tmp_path: pathlib.Path, stale: bool) -> No
         pytest.skip("tmux capture-pane -N is unavailable")
     script = pathlib.Path(__file__).resolve().parents[1] / "examples/tmux_screens.py"
     args = [sys.executable, str(script), "--tmux", binary]
+    if optimized:
+        args.insert(1, "-O")
     if stale:
         args.append("--stale-origin")
     result = subprocess.run(
@@ -2119,3 +2126,36 @@ def test_attached_tmux_screen_example(tmp_path: pathlib.Path, stale: bool) -> No
         assert ("mode capture at scroll offset: Ledger entry 00" in result.stdout) == (
             "M" in flags
         )
+
+
+@pytest.mark.asyncio
+async def test_tmux_example_reaps_cancelled_command(tmp_path: pathlib.Path) -> None:
+    """Drain full command pipes and reap the child when the caller cancels."""
+    if sys.platform == "win32":
+        pytest.skip("the tmux guide runs on a POSIX terminal")
+    from examples.tmux_screens import _run
+
+    ready = tmp_path / "ready"
+    script = (
+        "import os, pathlib, sys, time\n"
+        "sys.stdout.buffer.write(b'O' * 262144)\n"
+        "sys.stderr.buffer.write(b'E' * 262144)\n"
+        "ready = pathlib.Path(sys.argv[1])\n"
+        "pending = ready.with_suffix('.tmp')\n"
+        "pending.write_text(str(os.getpid()))\n"
+        "pending.rename(ready)\n"
+        "time.sleep(30)\n"
+    )
+    task = asyncio.create_task(
+        _run(sys.executable, "-c", script, str(ready), env=dict(os.environ))
+    )
+    try:
+        async with asyncio.timeout(4):
+            while not ready.exists():
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(ready.read_text()), 0)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import os
 import pathlib
 import shutil
@@ -24,6 +25,28 @@ from libvt.style import AnsiColor
 START = (12, 84)
 RESIZED = (14, 68)
 PIN = (2, 3)
+
+
+def _check(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+async def _run(*argv: str, env: dict[str, str], check: bool = True) -> str:
+    """Read both pipes while the attached client continues to receive output."""
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env
+    )
+    try:
+        async with asyncio.timeout(5):
+            output, error = await proc.communicate()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.communicate()
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, argv, output, error)
+    return output.decode().rstrip("\n")
 
 
 def _guest(role: str) -> None:
@@ -50,9 +73,9 @@ def _guest(role: str) -> None:
                 msg = "Incomplete mouse report"
                 raise EOFError(msg)
             packet.extend(byte)
-        assert packet.startswith(b"\x1b[<") and byte == edge, bytes(packet)
+        _check(packet.startswith(b"\x1b[<") and byte == edge, f"Mouse bytes {packet!r}")
         button, col, row = map(int, packet[3:].split(b";"))
-        assert button == 0, button
+        _check(button == 0, f"Expected the left mouse button, received {button}")
         os.write(
             1, f"\x1b[{line};1HPicker {label} row={row - 1} col={col - 1}".encode()
         )
@@ -68,24 +91,20 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
     profile = tmux_profile(version)
 
     with tempfile.TemporaryDirectory(prefix="vt-tmux-") as folder:
+        env["TMPDIR"] = folder
         socket = pathlib.Path(folder) / "s"
         server = [binary, "-u", "-S", str(socket), "-f", "/dev/null"]
 
-        def tm(*args: str) -> str:
-            return subprocess.check_output(
-                [*server, *args],
-                env=env,
-                text=True,
-                timeout=5,
-            ).rstrip("\n")
+        tm = functools.partial(_run, *server, env=env)
 
-        flags = tm("list-commands", "capture-pane").partition("[")[2].partition("]")[0]
+        commands = await tm("list-commands", "capture-pane")
+        flags = commands.partition("[")[2].partition("]")[0]
         if "N" not in flags:
             msg = "This example requires a tmux build with capture-pane -N"
             raise RuntimeError(msg)
 
-        def geometry(pane: str) -> tuple[int, int, int, int]:
-            value = tm(
+        async def geometry(pane: str) -> tuple[int, int, int, int]:
+            value = await tm(
                 "display-message",
                 "-p",
                 "-t",
@@ -95,13 +114,13 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
             top, left, height, width = map(int, value.split())
             return top, left, height, width
 
-        def capture(pane: str) -> tuple[str, ...]:
+        async def capture(pane: str) -> tuple[str, ...]:
             bundle = build_tmux_capture_command(pane, tmux_version=version)
-            return bundle.parse(tm(*bundle.argv), profile=profile).snapshot.lines
+            return bundle.parse(await tm(*bundle.argv), profile=profile).snapshot.lines
 
         guest = [sys.executable, "-u", str(pathlib.Path(__file__).resolve()), "--guest"]
         try:
-            archive = tm(
+            archive = await tm(
                 "new-session",
                 "-d",
                 "-s",
@@ -116,11 +135,11 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
                 *guest,
                 "archive",
             )
-            tm("set", "-g", "status", "on")
-            tm("set", "-g", "status-position", "top")
-            tm("set", "-g", "mouse", "on")
-            tm("set", "-g", "mode-style", "fg=yellow,bg=blue")
-            picker = tm(
+            await tm("set", "-g", "status", "on")
+            await tm("set", "-g", "status-position", "top")
+            await tm("set", "-g", "mouse", "on")
+            await tm("set", "-g", "mode-style", "fg=yellow,bg=blue")
+            picker = await tm(
                 "split-window",
                 "-dh",
                 "-t",
@@ -131,7 +150,7 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
                 *guest,
                 "picker",
             )
-            tm("select-pane", "-t", archive)
+            await tm("select-pane", "-t", archive)
             async with open_pty(
                 [*server, "attach-session", "-t", "=desk"],
                 rows=START[0],
@@ -143,11 +162,11 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
                 await client.wait_for("Picker READY", timeout=6)
 
                 # Compare the application grid with the rendered client.
-                tm("copy-mode", "-t", archive)
-                tm("send-keys", "-X", "-t", archive, "history-top")
-                tm("send-keys", "-X", "-t", archive, "begin-selection")
-                tm("send-keys", "-X", "-t", archive, "cursor-right")
-                pane_y, pane_x, height, width = geometry(archive)
+                await tm("copy-mode", "-t", archive)
+                await tm("send-keys", "-X", "-t", archive, "history-top")
+                await tm("send-keys", "-X", "-t", archive, "begin-selection")
+                await tm("send-keys", "-X", "-t", archive, "cursor-right")
+                pane_y, pane_x, height, width = await geometry(archive)
                 # This example puts one status row above the window.
                 client_y = 1 + pane_y
                 rows = slice(client_y, client_y + height)
@@ -165,10 +184,16 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
                     ),
                     timeout=6,
                 )
-                assert visible[client_y, pane_x].text == "L"
-                assert visible[client_y, pane_x + 4].style.bg != AnsiColor.BLUE
-                app = capture(archive)
-                assert "ARCHIVE LIVE" in app and "Ledger entry 00" not in app
+                _check(visible[client_y, pane_x].text == "L", "Missing selected L")
+                _check(
+                    visible[client_y, pane_x + 4].style.bg != AnsiColor.BLUE,
+                    "Selection extends past the marked cells",
+                )
+                app = await capture(archive)
+                _check(
+                    "ARCHIVE LIVE" in app and "Ledger entry 00" not in app,
+                    "Pane capture did not show the live archive",
+                )
                 sys.stdout.write(
                     "app pane: ARCHIVE LIVE\nattached copy mode: Ledger entry 00\n"
                 )
@@ -176,9 +201,11 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
                 # Read the mode grid at the current scroll offset.
                 if "M" in flags:
                     scroll = int(
-                        tm("display-message", "-p", "-t", archive, "#{scroll_position}")
+                        await tm(
+                            "display-message", "-p", "-t", archive, "#{scroll_position}"
+                        )
                     )
-                    mode_rows = tm(
+                    mode_rows = await tm(
                         "capture-pane",
                         "-p",
                         "-M",
@@ -192,25 +219,27 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
                     attached_rows = visible[rows, cols].lines
                     # Compare ledger labels before any copy-mode decorations.
                     label_width = len(ledger[0])
-                    assert tuple(
-                        row[:label_width] for row in mode_rows.splitlines()
-                    ) == tuple(row[:label_width] for row in attached_rows)
+                    _check(
+                        tuple(row[:label_width] for row in mode_rows.splitlines())
+                        == tuple(row[:label_width] for row in attached_rows),
+                        "Copy-mode rows differ from the attached viewport",
+                    )
                     sys.stdout.write("mode capture at scroll offset: Ledger entry 00\n")
 
                 # Leave copy mode before sending application input.
-                tm("send-keys", "-X", "-t", archive, "cancel")
+                await tm("send-keys", "-X", "-t", archive, "cancel")
                 await client.wait_for("ARCHIVE LIVE", timeout=6)
-                old_left = geometry(picker)[1]
+                old_left = (await geometry(picker))[1]
                 client.resize(rows=RESIZED[0], cols=RESIZED[1])
                 deadline = asyncio.get_running_loop().time() + 6
                 while True:
-                    native = tm(
+                    native = await tm(
                         "list-clients",
                         "-F",
                         "#{client_height} #{client_width} "
                         "#{window_height} #{window_width}",
                     )
-                    top, left, pane_rows, pane_cols = geometry(picker)
+                    top, left, pane_rows, pane_cols = await geometry(picker)
                     snap = client.terminal.committed
                     outer_row = 1 + top + PIN[0]
                     outer_col = left + PIN[1]
@@ -231,8 +260,10 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
                         raise AssertionError(msg)
                     await asyncio.sleep(0.025)
 
-                assert (
-                    tm("display-message", "-p", "-t", "desk:", "#{pane_id}") == archive
+                active = await tm("display-message", "-p", "-t", "desk:", "#{pane_id}")
+                _check(
+                    active == archive,
+                    f"Expected the archive to own focus, got {active}",
                 )
                 if stale_origin:
                     outer_col = old_left + PIN[1]
@@ -245,26 +276,24 @@ async def _demo(binary: str, version: str, *, stale_origin: bool) -> None:
                 receipt = await client.wait_for("Picker release", timeout=6)
                 want = f"Picker release row={PIN[0]} col={PIN[1]}"
                 actual = receipt[1 + top + 5, left : left + pane_cols].lines[0]
-                assert actual == want, (
-                    f"Picker reported {actual.removeprefix('Picker ')}, wanted {want}"
+                _check(
+                    actual == want,
+                    f"Picker reported {actual.removeprefix('Picker ')}, wanted {want}",
                 )
-                assert f"Picker press row={PIN[0]} col={PIN[1]}" in receipt.text
-                assert (
-                    tm("display-message", "-p", "-t", "desk:", "#{pane_id}") == picker
+                _check(
+                    f"Picker press row={PIN[0]} col={PIN[1]}" in receipt.text,
+                    "Picker missed the button press",
+                )
+                active = await tm("display-message", "-p", "-t", "desk:", "#{pane_id}")
+                _check(
+                    active == picker, f"Expected the picker to own focus, got {active}"
                 )
                 client.send_key("v")
                 await client.wait_for("Picker key v", timeout=6)
                 # The child has received both button edges and the key.
                 sys.stdout.write(f"Picker received press, release and key at {PIN}\n")
         finally:
-            await asyncio.to_thread(
-                subprocess.run,
-                [*server, "kill-server"],
-                env=env,
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
+            await tm("kill-server", check=False)
 
 
 def _main() -> None:

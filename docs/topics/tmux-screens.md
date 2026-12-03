@@ -84,8 +84,8 @@ the active pane and sending the key.
 
 From the repository root with libvt installed, run the
 {download}`example <../../examples/tmux_screens.py>` on POSIX with tmux 3.1 or
-newer that advertises `capture-pane -N`. The example starts a private server and shuts it
-down on exit.
+newer that advertises `capture-pane -N`. The example starts a private server
+and shuts it down on exit.
 
 ```console
 $ python examples/tmux_screens.py
