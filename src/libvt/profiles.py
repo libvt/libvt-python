@@ -55,6 +55,7 @@ GHOSTTY_PROFILE: Profile = Profile(
     queries=QueryBehavior(
         xtsmgraphics_enabled=False,
     ),
+    screen=ScreenBehavior(rep_uses_last_graphic=True),
 )
 
 #: ``Kitty`` host terminal profile (CSI u keyboard stack, XTGETTCAP, reflow).

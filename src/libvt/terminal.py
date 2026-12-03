@@ -3406,6 +3406,10 @@ class Terminal:
         if len(self._replies) + len(payload) <= self._limits.max_reply_bytes:
             self._replies.extend(payload)
 
+    def _interrupt_rep(self) -> None:
+        if not self._profile.screen.rep_uses_last_graphic:
+            self._last_printed = ""
+
     def _clear_cluster_anchor(self) -> None:
         self._last_printed_pos = None
         self._cluster_state = CLUSTER_NONE
@@ -3535,7 +3539,8 @@ class Terminal:
         self._protected = False
         self._hyperlink = None
         self._sync_pen_cache()
-        self._last_printed = ""
+        if not soft or not self._profile.screen.rep_uses_last_graphic:
+            self._last_printed = ""
         self._clear_cluster_anchor()
         def_g: tuple[Charset, Charset, Charset, Charset] = (
             "B",
@@ -3685,7 +3690,7 @@ class Terminal:
     ) -> None:
         self._before_mutate()
         if screen is None or screen is self._screens.active:
-            self._last_printed = ""
+            self._interrupt_rep()
             self._clear_cluster_anchor()
         if structural:
             self._epoch += 1
@@ -4370,7 +4375,8 @@ class Terminal:
                                 )
                             self._cluster_state = next_state
                             self._cluster_len = prev_cluster_len + 1
-                            self._last_printed = combined
+                            if not self._profile.screen.rep_uses_last_graphic:
+                                self._last_printed = combined
                             self._last_printed_pos = (nr, eff_left)
                             if eff_left + 1 >= eff_right:
                                 self._set_cursor(
@@ -4436,7 +4442,8 @@ class Terminal:
                         if pc == 0 and w_override == 1:
                             scr.heal_wrapped_spacer_head(pr)
                         self._cluster_len += 1
-                        self._last_printed = row_obj.char_at(pc)
+                        if not self._profile.screen.rep_uses_last_graphic:
+                            self._last_printed = row_obj.char_at(pc)
                         if (
                             w_override == 2
                             and cur_role == int(WidthRole.NARROW)
@@ -4617,7 +4624,9 @@ class Terminal:
                     policy=sixel_pol,
                 )
 
-            self._last_printed = ch_full
+            self._last_printed = (
+                ch if self._profile.screen.rep_uses_last_graphic else ch_full
+            )
             self._last_printed_pos = (c_row, placed_col)
             self._cluster_state = next_state
             self._cluster_len = len(ch_full)
@@ -4660,7 +4669,7 @@ class Terminal:
         )
 
     def _handle_execute(self, byte: int) -> None:
-        self._last_printed = ""
+        self._interrupt_rep()
         scr = self._screens.active
         _, _, left, right = self._effective_margins(scr)
         if byte == 0x07:  # BEL
@@ -4754,7 +4763,7 @@ class Terminal:
         self._apply_saved_cursor(saved)
 
     def _handle_esc(self, intermediates: bytes, final: int) -> None:
-        self._last_printed = ""
+        self._interrupt_rep()
         scr = self._screens.active
         if not intermediates:
             if final == 0x37:  # ESC 7 DECSC
@@ -5596,7 +5605,7 @@ class Terminal:
         final: int,
     ) -> None:
         prev_printed = self._last_printed
-        self._last_printed = ""
+        self._interrupt_rep()
         if params.colon_mask != 0 and not (
             prefix == 0 and not intermediates and final == ord("m")
         ):
@@ -6291,7 +6300,7 @@ class Terminal:
             self._unhandled("csi", f"CSI {ch_final}")
 
     def _handle_window_rename(self, raw: bytes) -> None:
-        self._last_printed = ""
+        self._interrupt_rep()
         try:
             name = raw.decode("utf-8", errors="strict")
         except UnicodeDecodeError:
@@ -6732,7 +6741,7 @@ class Terminal:
         )
 
     def _handle_osc(self, code: int, data: bytes, terminator: bytes) -> None:
-        self._last_printed = ""
+        self._interrupt_rep()
         out_term = b"\x07" if terminator == b"\x07" else b"\x1b\\"
 
         if code == 0:
@@ -7126,7 +7135,7 @@ class Terminal:
         final: int,
         data: bytes,
     ) -> None:
-        self._last_printed = ""
+        self._interrupt_rep()
         # DECRQSS: DCS $ q <req> ST
         if prefix == 0 and intermediates == b"$" and final == ord("q"):
             if self._profile.queries.decrqss_enabled:
@@ -7241,7 +7250,7 @@ class Terminal:
         self._unhandled("dcs", f"DCS {inter_s}{chr(final)}")
 
     def _handle_apc(self, data: bytes) -> None:
-        self._last_printed = ""
+        self._interrupt_rep()
         if data.startswith(b"G"):
             scr = self._screens.active
             orig_row, orig_col = scr._cur_row, scr._cur_col

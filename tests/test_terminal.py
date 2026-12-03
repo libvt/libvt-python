@@ -1566,3 +1566,51 @@ def test_terminal_and_recorder_handle_strided_and_empty_multidim_views() -> None
     rev_strided.release()
     empty_2d.release()
     empty_2d_u16.release()
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        b"\x1b[2;2H",
+        b"\x1b[31m\x1b[2;2H",
+        b"\r\x1b[2;2H",
+        b"\x1b]2;title\x07\x1b[2;2H",
+        b"\x1bPq\x1b\\\x1b[2;2H",
+    ],
+)
+@pytest.mark.parametrize(
+    ("text", "repeated"), [("abc", "cc"), ("界", "界界"), ("e\u0301", "ee")]
+)
+def test_rep_keeps_the_last_ghostty_graphic(
+    control: bytes, text: str, repeated: str
+) -> None:
+    """Ghostty repeats its last spacing character at the new cursor."""
+    for profile in (GHOSTTY_PROFILE, XTERM_PROFILE):
+        for split in (False, True):
+            terminal = libvt.Terminal(rows=3, cols=8, profile=profile)
+            before = terminal.committed
+            data = text.encode() + control + b"\x1b[2b"
+            for part in [bytes((b,)) for b in data] if split else [data]:
+                terminal.feed(part)
+            snap = terminal.committed
+            ghostty = profile == GHOSTTY_PROFILE
+            assert snap.lines == (text, " " + repeated if ghostty else "", "")
+            width = (4 if text == "界" else 2) if ghostty else 0
+            assert (snap.cursor.row, snap.cursor.col, snap[1].wrapped) == (
+                1,
+                1 + width,
+                False,
+            )
+            if ghostty and b"31m" in control:
+                assert [snap[1, col].style.fg for col in range(1, 1 + width)] == [
+                    1
+                ] * width
+            assert before.lines == ("", "", "")
+
+
+def test_rep_ghostty_soft_and_hard_reset() -> None:
+    """A hard reset clears retained REP history. A soft reset keeps it."""
+    for reset, expected in ((b"\x1b[!p", "abbb"), (b"\x1bc", "")):
+        terminal = libvt.Terminal(rows=2, cols=8, profile=GHOSTTY_PROFILE)
+        terminal.feed(b"ab" + reset + b"\x1b[2b")
+        assert terminal.lines[0] == expected
