@@ -35,7 +35,7 @@ from libvt.input import (
     PasteEvent,
 )
 from libvt.parser import _byte_view, _parse_ascii_uint
-from libvt.terminal import FlightRecorder, Snapshot, Terminal
+from libvt.terminal import FlightRecorder, Snapshot, StopOn, Terminal
 
 type TtyMode = t.Literal["cooked", "cbreak", "raw"]
 
@@ -315,6 +315,88 @@ def _resolve_write_limits(
     return eff_hw, max_write_buffer
 
 
+async def _join_close_task[T](task: asyncio.Task[T]) -> T:
+    """Join the cleanup task even when its caller is cancelled."""
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait((task,))
+        except asyncio.CancelledError as error:
+            cancelled = error
+    if cancelled is not None:
+        raise cancelled from task.exception()
+    return task.result()
+
+
+@dataclasses.dataclass(eq=False, slots=True)
+class _FrameWait:
+    """Hold one published batch for an observer."""
+
+    predicate: collections.abc.Callable[[Snapshot], bool]
+    frames: tuple[Snapshot, ...] = ()
+
+
+_FRAMES_PER_BATCH = 32
+
+
+class _FrameWaits:
+    """Publish one shared batch, then let its observers consume it."""
+
+    def __init__(self, changed: asyncio.Event) -> None:
+        self._active: set[_FrameWait] = set()
+        self._changed = changed
+        self.drained = asyncio.Event()
+        self.drained.set()
+
+    @contextlib.contextmanager
+    def watch(
+        self, predicate: collections.abc.Callable[[Snapshot], bool]
+    ) -> collections.abc.Generator[_FrameWait, None, None]:
+        waiter = _FrameWait(predicate)
+        self._active.add(waiter)
+        try:
+            yield waiter
+        finally:
+            self._active.remove(waiter)
+            self._release_batch()
+
+    def _release_batch(self) -> None:
+        if not any(waiter.frames for waiter in self._active):
+            self.drained.set()
+
+    def match(self, waiter: _FrameWait, current: Snapshot) -> Snapshot | None:
+        frames, waiter.frames = waiter.frames, ()
+        self._release_batch()
+        for frame in frames:
+            if waiter.predicate(frame):
+                return frame
+        if frames and frames[-1] is current:
+            return None
+        return current if waiter.predicate(current) else None
+
+    def feed(self, terminal: Terminal, data: bytes, offset: int = 0) -> int:
+        """Feed until the chunk ends or one frame batch is ready."""
+        assert self.drained.is_set()
+        if not self._active:
+            terminal.feed(data if offset == 0 else memoryview(data)[offset:])
+            return len(data)
+        frames: list[Snapshot] = []
+        while offset < len(data) and len(frames) < _FRAMES_PER_BATCH:
+            before = terminal.committed_generation
+            offset = terminal.feed_until(
+                data, offset=offset, stop=StopOn.SYNC_START | StopOn.SYNC_END
+            ).offset
+            if terminal.committed_generation != before:
+                frames.append(terminal.committed)
+        if frames:
+            batch = tuple(frames)
+            self.drained.clear()
+            for waiter in self._active:
+                waiter.frames = batch
+            self._changed.set()
+        return offset
+
+
 class AsyncTerminalStream:
     """Bidirectional ``asyncio`` stream adapter over :class:`~libvt.terminal.Terminal`.
 
@@ -363,6 +445,9 @@ class AsyncTerminalStream:
         self.max_write_buffer = eff_max
         self._mouse_tracker = MouseTracker()
         self._frame_event = asyncio.Event()
+        self._frame_waits = _FrameWaits(self._frame_event)
+        self._read_pending: tuple[bytes, int] | None = None
+        self._eof_pending = False
         self._drain_event = asyncio.Event()
         self._drain_event.set()
         self._write_wakeup = asyncio.Event()
@@ -382,6 +467,7 @@ class AsyncTerminalStream:
         self._read_task: asyncio.Task[bool] | None = None
         self._read_waiters = 0
         self._writer_task: asyncio.Task[None] | None = None
+        self._frame_drain_task: asyncio.Task[None] | None = None
         if self.terminal._on_reply_queued is None:
             self.terminal._on_reply_queued = self._flush_terminal_replies
 
@@ -940,6 +1026,7 @@ class AsyncTerminalStream:
 
     def _mark_eof(self) -> None:
         self._eof = True
+        self._eof_pending = False
         self._cancel_sync_timer()
         self.terminal.expire_synchronized_output()
         self._sync_started_at = None
@@ -984,11 +1071,24 @@ class AsyncTerminalStream:
             self._frame_event.set()
 
     async def pump_once(self) -> bool:
-        """Feed one chunk and return whether data arrived.
+        """Feed one stream read and return whether it delivered data.
 
-        Concurrent callers share the pending read. EOF or close returns
-        ``False``. Cancelling the last caller releases the reader.
+        Concurrent callers join the current read and share its result.
+        EOF or close returns ``False``. Cancelling the last caller releases
+        the reader.
         """
+        if not await self._pump_batch():
+            return False
+        while self._read_pending is not None and await self._pump_batch():
+            pass
+        if self._eof_pending:
+            await self._frame_waits.drained.wait()
+            if not self._closed:
+                self._mark_eof()
+        return True
+
+    async def _pump_batch(self) -> bool:
+        """Share the reader task that advances one frame batch."""
         while not self._closed and not self._eof:
             task = self._read_task
             if task is not None and not task.done() and task.cancelling():
@@ -1021,20 +1121,57 @@ class AsyncTerminalStream:
         return False
 
     async def _read_chunk(self) -> bool:
-        """Feed the bytes from the stream-owned read."""
-        chunk = await self.reader.read(self.chunk_size)
+        """Feed a frame batch from the current input read."""
+        if self._closed:
+            return False
+        await self._frame_waits.drained.wait()
+        if self._closed:
+            return False
+        pending = self._read_pending
+        chunk, offset = (
+            (await self.reader.read(self.chunk_size), 0) if pending is None else pending
+        )
         if not chunk:
             self._mark_eof()
             return False
-        self.terminal.feed(chunk)
+        offset = self._frame_waits.feed(self.terminal, chunk, offset)
+        self._read_pending = (chunk, offset) if offset < len(chunk) else None
+        self._eof_pending = self.reader.at_eof()
         replies = self.terminal.drain_replies()
-        if self.reader.at_eof():
-            self._mark_eof()
-        else:
+        self._mark_eof_if_drained()
+        if not self._eof:
             self._update_sync_timer(time.monotonic())
         if replies and self.writer is not None and not self._closed:
             self._enqueue_stream_write(replies, is_reply=True)
         return True
+
+    def _mark_eof_if_drained(self) -> None:
+        if (
+            self._eof_pending
+            and self._read_pending is None
+            and self._frame_waits.drained.is_set()
+        ):
+            self._mark_eof()
+
+    async def _finish_pending_read(self) -> None:
+        """Publish the remaining bytes already received from the reader."""
+        while self._read_pending is not None:
+            await self._frame_waits.drained.wait()
+            pending = self._read_pending
+            if pending is None:
+                break
+            chunk, offset = pending
+            if offset == len(chunk):
+                self._read_pending = None
+                break
+            self._read_pending = (
+                chunk,
+                self._frame_waits.feed(self.terminal, chunk, offset),
+            )
+            self.terminal.drain_replies()
+        if self._eof_pending:
+            await self._frame_waits.drained.wait()
+            self._mark_eof_if_drained()
 
     async def _pump_loop(self) -> None:
         try:
@@ -1044,8 +1181,28 @@ class AsyncTerminalStream:
             self._cancel_sync_timer()
             self._frame_event.set()
 
+    async def _finish_received_frames(self) -> None:
+        """Share delivery of the bytes received before stream close."""
+        task = self._frame_drain_task
+        if task is None:
+            if self._read_pending is None and not self._eof_pending:
+                return
+            task = self._frame_drain_task = asyncio.create_task(
+                self._finish_pending_read()
+            )
+        try:
+            await _join_close_task(task)
+        finally:
+            if self._frame_drain_task is task and task.done():
+                self._frame_drain_task = None
+                self._read_pending = None
+                self._eof_pending = False
+
     def start(self) -> asyncio.Task[None]:
         """Start background stream pumping on the running event loop."""
+        if self._closed and (self._read_pending is not None or self._eof_pending):
+            msg = "Cannot start a stream while delivering frames from its last read"
+            raise RuntimeError(msg)
         if self._task is None or self._task.done():
             self._closed = False
             self._task = asyncio.create_task(self._pump_loop())
@@ -1054,7 +1211,10 @@ class AsyncTerminalStream:
         return self._task
 
     async def aclose(self) -> None:
-        """Cancel pump and writer tasks, expire ``?2026`` holds, and close writer."""
+        """Close the stream and deliver pending frames from its last read.
+
+        Concurrent closes share the drain of frames already received.
+        """
         self._closed = True
         self._write_wakeup.set()
         self._drain_event.set()
@@ -1083,16 +1243,19 @@ class AsyncTerminalStream:
                 self.terminal._on_reply_queued = None
             self._task = None
             self._writer_task = None
-            self._write_queue.clear()
-            self._write_buffered_bytes = 0
-            self._writer_draining = False
-            self._drain_event.set()
-            self._cancel_sync_timer()
-            self.terminal.expire_synchronized_output()
-            self._sync_started_at = None
-            self._sync_gen_tracked = None
-            self._last_committed_gen = self.terminal.committed_generation
-            self._frame_event.set()
+            try:
+                await self._finish_received_frames()
+            finally:
+                self._write_queue.clear()
+                self._write_buffered_bytes = 0
+                self._writer_draining = False
+                self._drain_event.set()
+                self._cancel_sync_timer()
+                self.terminal.expire_synchronized_output()
+                self._sync_started_at = None
+                self._sync_gen_tracked = None
+                self._last_committed_gen = self.terminal.committed_generation
+                self._frame_event.set()
 
     async def __aenter__(self) -> t.Self:
         """Start background pumping when entering an ``async with`` block."""
@@ -1120,8 +1283,8 @@ class AsyncTerminalStream:
         Parameters
         ----------
         predicate : collections.abc.Callable[[Snapshot], bool] | str
-            Callable tested against each committed snapshot, or a substring
-            searched inside ``snapshot.text``.
+            Callable evaluated in the waiting task at read and synchronized
+            frame boundaries, or a substring searched inside ``snapshot.text``.
         timeout : float
             Maximum wait duration in seconds before raising
             :exc:`~libvt.exc.TerminalTimeoutError`.
@@ -1141,73 +1304,82 @@ class AsyncTerminalStream:
             expires.
         """
         _validate_nonneg_seconds(timeout, "timeout")
+
         check = (
             (lambda snap: predicate in snap.text)
             if isinstance(predicate, str)
             else predicate
         )
-        deadline = time.monotonic() + timeout
-        while True:
-            if self._task is not None and self._task.done():
-                if self._task.cancelled():
-                    self._task = None
-                else:
-                    task_exc = self._task.exception()
-                    if task_exc is not None:
-                        raise task_exc
-            now = time.monotonic()
-            if self.terminal.synchronized:
-                self._update_sync_timer(now)
-            ended = self._eof or self._closed
-            snap = self.terminal.snapshot() if ended else self.terminal.committed
-            if check(snap):
-                return snap
-            if ended:
-                reason = (
-                    "stream reached EOF before predicate matched"
-                    if self._eof
-                    else "stream closed before predicate matched"
-                )
-                raise _make_timeout_error(
-                    self.terminal,
-                    snap,
-                    reason,
-                    eof=self._eof,
-                    attach_note=attach_note,
-                )
-            remaining = deadline - now
-            if remaining <= 0:
-                live = self.terminal.snapshot()
-                raise _make_timeout_error(
-                    self.terminal,
-                    live,
-                    f"timed out after {timeout:.2f}s waiting for terminal state",
-                    eof=False,
-                    attach_note=attach_note,
-                )
-            self._frame_event.clear()
-            if self.terminal.synchronized:
-                sync_rem = (
-                    self.sync_timeout
-                    if self._sync_started_at is None
-                    else max(0.0, self._sync_started_at + self.sync_timeout - now)
-                )
-                wait_slice = min(remaining, sync_rem)
-            else:
-                wait_slice = remaining
-            if self._task is None:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self.pump_once(), timeout=wait_slice)
+        with self._frame_waits.watch(check) as waiter:
+            deadline = time.monotonic() + timeout
+            while True:
+                if self._task is not None and self._task.done():
+                    if self._task.cancelled():
+                        self._task = None
+                    else:
+                        task_exc = self._task.exception()
+                        if task_exc is not None:
+                            raise task_exc
+                now = time.monotonic()
                 if self.terminal.synchronized:
-                    self._update_sync_timer(time.monotonic())
-            else:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        self._frame_event.wait(),
-                        timeout=wait_slice,
+                    self._update_sync_timer(now)
+                ended = self._eof or (
+                    self._closed
+                    and self._read_pending is None
+                    and not self._eof_pending
+                )
+                snap = self.terminal.snapshot() if ended else self.terminal.committed
+                match = self._frame_waits.match(waiter, snap)
+                if match is not None:
+                    if self._task is None:
+                        self._mark_eof_if_drained()
+                    return match
+                if ended:
+                    reason = (
+                        "stream reached EOF before predicate matched"
+                        if self._eof
+                        else "stream closed before predicate matched"
                     )
+                    raise _make_timeout_error(
+                        self.terminal,
+                        snap,
+                        reason,
+                        eof=self._eof,
+                        attach_note=attach_note,
+                    )
+                remaining = deadline - now
+                if remaining <= 0:
+                    live = self.terminal.snapshot()
+                    raise _make_timeout_error(
+                        self.terminal,
+                        live,
+                        f"timed out after {timeout:.2f}s waiting for terminal state",
+                        eof=False,
+                        attach_note=attach_note,
+                    )
+                self._frame_event.clear()
                 if self.terminal.synchronized:
-                    self._update_sync_timer(time.monotonic())
+                    sync_rem = (
+                        self.sync_timeout
+                        if self._sync_started_at is None
+                        else max(0.0, self._sync_started_at + self.sync_timeout - now)
+                    )
+                    wait_slice = min(remaining, sync_rem)
+                else:
+                    wait_slice = remaining
+                if self._task is None and not self._closed:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._pump_batch(), timeout=wait_slice)
+                    if self.terminal.synchronized:
+                        self._update_sync_timer(time.monotonic())
+                else:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            self._frame_event.wait(),
+                            timeout=wait_slice,
+                        )
+                    if self.terminal.synchronized:
+                        self._update_sync_timer(time.monotonic())
 
 
 class PtySession:
@@ -1276,6 +1448,10 @@ class PtySession:
         self.max_write_buffer = eff_max
         self._mouse_tracker = MouseTracker()
         self._frame_event = asyncio.Event()
+        self._frame_waits = _FrameWaits(self._frame_event)
+        self._read_followup: asyncio.Task[None] | None = None
+        self._close_task: asyncio.Task[int] | None = None
+        self._draining_master = False
         self._drain_event = asyncio.Event()
         self._drain_event.set()
         self._eof = False
@@ -1538,11 +1714,14 @@ class PtySession:
         ):
             raise self._async_write_error
 
-    def _drain_nonblocking_master(self) -> None:
+    async def _drain_nonblocking_master(self) -> None:
         """Consume buffered non-blocking bytes from ``master_fd`` on teardown."""
+        if self._read_followup is not None:
+            await self._read_followup
         if self._closed or self._fd_closed or self._eof:
             return
         for _ in range(256):
+            await self._frame_waits.drained.wait()
             try:
                 chunk = os.read(self._master_fd, 16_384)
             except (BlockingIOError, InterruptedError):
@@ -1555,11 +1734,43 @@ class PtySession:
             if not chunk:
                 self._eof = True
                 break
-            self.terminal.feed(chunk)
+            offset = 0
+            while offset < len(chunk):
+                await self._frame_waits.drained.wait()
+                offset = self._frame_waits.feed(self.terminal, chunk, offset)
         self.terminal.drain_replies()
 
+    def _feed_read_batch(self, chunk: bytes, offset: int = 0) -> int:
+        offset = self._frame_waits.feed(self.terminal, chunk, offset)
+        if not self._draining_master:
+            replies = self.terminal.drain_replies()
+            if replies:
+                self._enqueue_write(replies, is_reply=True)
+            self._sync_frame_wakeup(time.monotonic())
+        return offset
+
+    async def _continue_read(self, chunk: bytes, offset: int) -> None:
+        try:
+            while offset < len(chunk):
+                await self._frame_waits.drained.wait()
+                offset = self._feed_read_batch(chunk, offset)
+            await self._frame_waits.drained.wait()
+        finally:
+            self._read_followup = None
+            if not (self._draining_master or self._closed or self._eof):
+                loop = asyncio.get_running_loop()
+                loop.add_reader(self._master_fd, self._on_readable)
+                self._reader_registered = True
+
+    def _delay_read(self, chunk: bytes, offset: int) -> None:
+        self._remove_reader()
+        self._read_followup = asyncio.create_task(self._continue_read(chunk, offset))
+
     def _on_readable(self) -> None:
-        if self._closed or self._fd_closed:
+        if self._closed or self._fd_closed or self._draining_master:
+            return
+        if not self._frame_waits.drained.is_set():
+            self._delay_read(b"", 0)
             return
         try:
             chunk = os.read(self._master_fd, 16_384)
@@ -1575,11 +1786,9 @@ class PtySession:
         if not chunk:
             self._mark_eof()
             return
-        self.terminal.feed(chunk)
-        replies = self.terminal.drain_replies()
-        if replies:
-            self._enqueue_write(replies, is_reply=True)
-        self._sync_frame_wakeup(time.monotonic())
+        offset = self._feed_read_batch(chunk)
+        if offset < len(chunk):
+            self._delay_read(chunk, offset)
 
     def send(self, data: collections.abc.Buffer | str, /) -> None:
         """Enqueue raw *data* bytes (or UTF-8 string) onto the PTY write queue."""
@@ -1647,8 +1856,8 @@ class PtySession:
         Parameters
         ----------
         predicate : collections.abc.Callable[[Snapshot], bool] | str
-            Callable tested against each committed snapshot, or a substring
-            searched inside ``snapshot.text``.
+            Callable evaluated in the waiting task at read and synchronized
+            frame boundaries, or a substring searched inside ``snapshot.text``.
         timeout : float
             Maximum wait duration in seconds before raising
             :exc:`~libvt.exc.TerminalTimeoutError`.
@@ -1667,62 +1876,78 @@ class PtySession:
             If the PTY reaches EOF/close before matching or *timeout* expires.
         """
         _validate_nonneg_seconds(timeout, "timeout")
+
         check = (
             (lambda snap: predicate in snap.text)
             if isinstance(predicate, str)
             else predicate
         )
-        deadline = time.monotonic() + timeout
-        while True:
-            if self._read_error is not None:
-                err = self._read_error
-                self._read_error = None
-                raise err
-            now = time.monotonic()
-            if self.terminal.synchronized:
-                self._sync_frame_wakeup(now)
-            ended = self._eof or self._closed
-            snap = self.terminal.snapshot() if ended else self.terminal.committed
-            if check(snap):
-                return snap
-            if ended:
-                reason = (
-                    "PTY reached EOF before predicate matched"
-                    if self._eof
-                    else "PTY session closed before predicate matched"
-                )
-                raise _make_timeout_error(
-                    self.terminal,
-                    snap,
-                    reason,
-                    eof=self._eof,
-                    attach_note=attach_note,
-                )
-            remaining = deadline - now
-            if remaining <= 0:
-                live = self.terminal.snapshot()
-                raise _make_timeout_error(
-                    self.terminal,
-                    live,
-                    f"timed out after {timeout:.2f}s waiting for PTY state",
-                    eof=False,
-                    attach_note=attach_note,
-                )
-            self._frame_event.clear()
-            if self.terminal.synchronized:
-                sync_rem = (
-                    self.sync_timeout
-                    if self._sync_started_at is None
-                    else max(0.0, self._sync_started_at + self.sync_timeout - now)
-                )
-                wait_slice = min(remaining, sync_rem)
-            else:
-                wait_slice = remaining
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._frame_event.wait(), timeout=wait_slice)
+        with self._frame_waits.watch(check) as waiter:
+            deadline = time.monotonic() + timeout
+            while True:
+                if self._read_error is not None:
+                    err = self._read_error
+                    self._read_error = None
+                    raise err
+                now = time.monotonic()
+                if self.terminal.synchronized:
+                    self._sync_frame_wakeup(now)
+                ended = self._eof or self._closed
+                snap = self.terminal.snapshot() if ended else self.terminal.committed
+                match = self._frame_waits.match(waiter, snap)
+                if match is not None:
+                    return match
+                if ended:
+                    reason = (
+                        "PTY reached EOF before predicate matched"
+                        if self._eof
+                        else "PTY session closed before predicate matched"
+                    )
+                    raise _make_timeout_error(
+                        self.terminal,
+                        snap,
+                        reason,
+                        eof=self._eof,
+                        attach_note=attach_note,
+                    )
+                remaining = deadline - now
+                if remaining <= 0:
+                    live = self.terminal.snapshot()
+                    raise _make_timeout_error(
+                        self.terminal,
+                        live,
+                        f"timed out after {timeout:.2f}s waiting for PTY state",
+                        eof=False,
+                        attach_note=attach_note,
+                    )
+                self._frame_event.clear()
+                if self.terminal.synchronized:
+                    sync_rem = (
+                        self.sync_timeout
+                        if self._sync_started_at is None
+                        else max(0.0, self._sync_started_at + self.sync_timeout - now)
+                    )
+                    wait_slice = min(remaining, sync_rem)
+                else:
+                    wait_slice = remaining
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._frame_event.wait(), timeout=wait_slice)
 
     async def aclose(self) -> int:
         """Signal the owned process group, drain PTY output, and close master fd."""
+        task = self._close_task
+        if task is None:
+            if self._closed:
+                return self.process.returncode or 0
+            task = self._close_task = asyncio.create_task(self._close_pty())
+        try:
+            return await _join_close_task(task)
+        finally:
+            if self._close_task is task and task.done():
+                self._close_task = None
+
+    async def _close_pty(self) -> int:
+        """Tear down the child and deliver the final output as one operation."""
         try:
             if self.process.returncode is None:
                 if sys.platform == "win32":
@@ -1765,29 +1990,32 @@ class PtySession:
                 await self.process.wait()
             raise
         finally:
-            was_closed = self._closed
             if self.terminal._on_reply_queued == self._flush_terminal_replies:
                 self.terminal._on_reply_queued = None
+            self._draining_master = True
             self._cancel_sync_timer()
             self._remove_reader()
             self._remove_writer()
-            self._drain_nonblocking_master()
-            self._closed = True
-            self._write_queue.clear()
-            self._write_head_offset = 0
-            self._write_buffered_bytes = 0
-            self._drain_event.set()
-            if not self._fd_closed:
-                self._fd_closed = True
-                with contextlib.suppress(OSError):
-                    os.close(self._master_fd)
-            self.terminal.expire_synchronized_output()
-            self._sync_started_at = None
-            self._sync_gen_tracked = None
-            if not was_closed:
-                self.terminal.notify_process_exit()
-            self._last_committed_gen = self.terminal.committed_generation
-            self._frame_event.set()
+            try:
+                await self._drain_nonblocking_master()
+            finally:
+                was_closed = self._closed
+                self._closed = True
+                self._write_queue.clear()
+                self._write_head_offset = 0
+                self._write_buffered_bytes = 0
+                self._drain_event.set()
+                if not self._fd_closed:
+                    self._fd_closed = True
+                    with contextlib.suppress(OSError):
+                        os.close(self._master_fd)
+                self.terminal.expire_synchronized_output()
+                self._sync_started_at = None
+                self._sync_gen_tracked = None
+                if not was_closed:
+                    self.terminal.notify_process_exit()
+                self._last_committed_gen = self.terminal.committed_generation
+                self._frame_event.set()
 
         return self.process.returncode or 0
 
