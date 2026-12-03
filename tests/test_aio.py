@@ -586,3 +586,201 @@ async def test_pty_session_send_accepts_strided_and_empty_multidim_memoryviews()
         await sess.drain()
         snap = await sess.wait_for("GOT=ABCDEFGHIJKL", timeout=3.0)
         assert "GOT=ABCDEFGHIJKL" in snap.text
+
+
+class _CountingReader(asyncio.StreamReader):
+    def __init__(self) -> None:
+        super().__init__()
+        self.reading = asyncio.Event()
+        self.active_reads = 0
+        self.peak_reads = 0
+
+    async def read(self, n: int = -1) -> bytes:
+        self.active_reads += 1
+        self.peak_reads = max(self.peak_reads, self.active_reads)
+        self.reading.set()
+        try:
+            return await super().read(n)
+        finally:
+            self.active_reads -= 1
+
+
+@pytest.mark.parametrize("direct", [False, True], ids=["wait", "pump"])
+async def test_closed_foreground_reader_releases_successor(direct: bool) -> None:
+    """Leave bytes supplied after close for the next reader."""
+    reader = _CountingReader()
+    stream = AsyncTerminalStream(reader, rows=2, cols=8)
+    if direct:
+        pump = asyncio.create_task(stream.pump_once())
+    else:
+        waiter = asyncio.create_task(stream.wait_for("NEXT"))
+    await reader.reading.wait()
+    await stream.aclose()
+    reader.feed_data(b"NEXT")
+    reader.feed_eof()
+    if direct:
+        assert await pump is False
+    else:
+        with pytest.raises(TerminalTimeoutError, match="stream closed"):
+            await waiter
+    assert await reader.read() == b"NEXT"
+    assert stream.terminal.committed.lines == ("", "")
+
+
+@pytest.mark.parametrize("chunk_size", [1, 65536], ids=["split", "whole"])
+async def test_observers_share_one_read_and_keep_frozen_frames(chunk_size: int) -> None:
+    """A direct pump and a waiter observe a committed wide, styled glyph."""
+    reader = _CountingReader()
+    stream = AsyncTerminalStream(reader, rows=2, cols=8, chunk_size=chunk_size)
+    before = stream.terminal.committed
+    pumping = asyncio.create_task(stream.pump_once())
+    await reader.reading.wait()
+    waiting = asyncio.Event()
+
+    def ready(snap: libvt.Snapshot) -> bool:
+        waiting.set()
+        return snap[0].text == "界Z"
+
+    waiter = asyncio.create_task(stream.wait_for(ready))
+    await waiting.wait()
+    reader.feed_data(b"\x1b[?2026h\x1b[32m" + "界Z".encode() + b"\x1b[?2026l")
+    try:
+        assert await pumping
+        snap = await waiter
+        assert snap.lines == ("界Z", "")
+        assert (snap.cursor.row, snap.cursor.col, snap[0].wrapped) == (0, 3, False)
+        assert [snap[0, i].style.fg for i in range(4)] == [2, 2, 2, None]
+        assert before.lines == ("", "")
+        assert reader.peak_reads == 1
+    finally:
+        await stream.aclose()
+
+
+async def test_cancel_one_foreground_waiter_keeps_the_other_reading() -> None:
+    """Cancelling one subscriber leaves the other attached to its pending read."""
+    reader = _CountingReader()
+    stream = AsyncTerminalStream(reader)
+    first = asyncio.create_task(stream.wait_for("OLD"))
+    await reader.reading.wait()
+    subscribed = asyncio.Event()
+
+    def ready(snap: libvt.Snapshot) -> bool:
+        subscribed.set()
+        return snap[0].text == "NEXT"
+
+    second = asyncio.create_task(stream.wait_for(ready))
+    await subscribed.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    reader.feed_data(b"NEXT")
+    try:
+        assert (await second)[0].text == "NEXT"
+        assert reader.peak_reads == 1
+    finally:
+        await stream.aclose()
+
+
+async def test_last_foreground_timeout_releases_reader_without_close() -> None:
+    """A timed-out one-shot waiter leaves no background reader behind."""
+    reader = _CountingReader()
+    stream = AsyncTerminalStream(reader)
+    with pytest.raises(TerminalTimeoutError):
+        await stream.wait_for("OLD", timeout=0.02)
+    assert reader.active_reads == 0
+    reader.feed_data(b"NEXT")
+    reader.feed_eof()
+    assert await reader.read() == b"NEXT"
+    await stream.aclose()
+
+
+async def test_close_joins_an_already_cancelling_read() -> None:
+    """Close allows the reader to finish asynchronous cancellation cleanup."""
+    entered = asyncio.Event()
+    unwinding = asyncio.Event()
+    finish = asyncio.Event()
+    released = asyncio.Event()
+
+    class Reader(asyncio.StreamReader):
+        async def read(self, n: int = -1) -> bytes:
+            entered.set()
+            try:
+                return await super().read(n)
+            finally:
+                unwinding.set()
+                await finish.wait()
+                released.set()
+
+    stream = AsyncTerminalStream(Reader())
+    first = asyncio.create_task(stream.pump_once())
+    await entered.wait()
+    first.cancel()
+    await unwinding.wait()
+    closed = asyncio.create_task(stream.aclose())
+    try:
+        await asyncio.sleep(0)
+        first.cancel("cancelled again while close is joining the read")
+        await asyncio.sleep(0)
+        assert not closed.done()
+    finally:
+        finish.set()
+        await closed
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    assert released.is_set()
+
+
+async def test_direct_pump_shares_a_running_background_read() -> None:
+    """Feed one chunk while a direct caller and background pump both own it."""
+    reader = _CountingReader()
+    stream = AsyncTerminalStream(reader)
+    pump = stream.start()
+    await reader.reading.wait()
+    direct = asyncio.create_task(stream.pump_once())
+    await asyncio.sleep(0)
+    reader.feed_data(b"x")
+    try:
+        async with asyncio.timeout(1):
+            assert await direct
+        reader.feed_eof()
+        await pump
+        assert stream.terminal.committed[0].text == "x"
+        assert reader.peak_reads == 1
+    finally:
+        await stream.aclose()
+
+
+async def test_last_observer_cancelled_during_close_leaves_cleanup_running() -> None:
+    """Let close finish a cancelled read even when its last observer leaves."""
+    reading = asyncio.Event()
+    unwinding = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    class Reader(asyncio.StreamReader):
+        async def read(self, n: int = -1) -> bytes:
+            reading.set()
+            try:
+                return await super().read(n)
+            finally:
+                unwinding.set()
+                await release.wait()
+                finished.set()
+
+    stream = AsyncTerminalStream(Reader())
+    direct = asyncio.create_task(stream.pump_once())
+    await reading.wait()
+    close = asyncio.create_task(stream.aclose())
+    cleanup = asyncio.create_task(unwinding.wait())
+    try:
+        await asyncio.wait((close, cleanup), return_when=asyncio.FIRST_COMPLETED)
+        assert unwinding.is_set()
+        direct.cancel()
+        await asyncio.sleep(0)
+    finally:
+        if not direct.cancelling():
+            direct.cancel()
+        release.set()
+        await asyncio.gather(direct, close, cleanup, return_exceptions=True)
+    assert finished.is_set()
+    assert direct.cancelled()
