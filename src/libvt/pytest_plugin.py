@@ -14,7 +14,7 @@ if t.TYPE_CHECKING:
     from libvt.aio import PtySession, TtyMode
     from libvt.config import Limits, Policy, Profile
     from libvt.events import Event
-    from libvt.parser import Parser
+    from libvt.parser import Parser, ParserEncoding
     from libvt.terminal import FlightRecorder, Terminal
 
 
@@ -31,6 +31,7 @@ class TerminalFactory(t.Protocol):
         policy: Policy = ...,
         limits: Limits = ...,
         on_event: collections.abc.Callable[[Event], None] | None = None,
+        encoding: ParserEncoding = "utf-8",
         record_events: bool = False,
         recorder: FlightRecorder | None = None,
     ) -> Terminal:
@@ -54,6 +55,8 @@ class PtyFactory(t.Protocol):
         profile: Profile = ...,
         policy: Policy = ...,
         limits: Limits = ...,
+        encoding: ParserEncoding = "utf-8",
+        record_events: bool = False,
         sync_timeout: float = 1.0,
         write_high_water: int | None = None,
         max_write_buffer: int = 16_777_216,
@@ -119,7 +122,7 @@ def vt_factory() -> TerminalFactory:
     TerminalFactory
         Keyword-configurable constructor accepting ``rows``, ``cols``,
         ``scrollback``, ``profile``, ``policy``, ``limits``, ``on_event``,
-        ``record_events``, and ``recorder``.
+        ``encoding``, ``record_events``, and ``recorder``.
 
     Examples
     --------
@@ -140,6 +143,7 @@ def vt_factory() -> TerminalFactory:
         policy: Policy = DEFAULT_POLICY,
         limits: Limits = DEFAULT_LIMITS,
         on_event: collections.abc.Callable[[Event], None] | None = None,
+        encoding: ParserEncoding = "utf-8",
         record_events: bool = False,
         recorder: FlightRecorder | None = None,
     ) -> Terminal:
@@ -151,6 +155,7 @@ def vt_factory() -> TerminalFactory:
             policy=policy,
             limits=limits,
             on_event=on_event,
+            encoding=encoding,
             record_events=record_events,
             recorder=recorder,
         )
@@ -207,6 +212,8 @@ def vt_pty() -> PtyFactory:
         profile: Profile = DEFAULT_PROFILE,
         policy: Policy = DEFAULT_POLICY,
         limits: Limits = DEFAULT_LIMITS,
+        encoding: ParserEncoding = "utf-8",
+        record_events: bool = False,
         sync_timeout: float = 1.0,
         write_high_water: int | None = None,
         max_write_buffer: int = 16_777_216,
@@ -223,6 +230,8 @@ def vt_pty() -> PtyFactory:
             profile=profile,
             policy=policy,
             limits=limits,
+            encoding=encoding,
+            record_events=record_events,
             sync_timeout=sync_timeout,
             write_high_water=write_high_water,
             max_write_buffer=max_write_buffer,

@@ -62,6 +62,26 @@ Pass the executable and its arguments as a sequence, for example
 `open_pty([sys.executable, "-i"])`. For an executable with no arguments,
 pass `open_pty([executable])`.
 
+### Choose the startup encoding
+
+Pass `encoding="latin-1"` to {func}`~libvt.aio.open_pty` when the child
+writes Latin-1. Pass `record_events=True` to retain events from its first
+read. The `vt_pty` fixture accepts the same arguments. With an existing
+stream, pass a configured {class}`~libvt.terminal.Terminal` to
+{class}`~libvt.aio.AsyncTerminalStream`.
+
+```python
+>>> import os
+>>> from libvt import Terminal
+>>> from libvt.events import Bell
+>>> term = Terminal.from_size(
+...     os.terminal_size((8, 2)), encoding="latin-1", record_events=True
+... )
+>>> term.feed(b"caf\xe9\x07")
+>>> term[0].text, term.drain_events() == (Bell(),)
+('café', True)
+```
+
 ### Waiting for screen state
 
 {meth}`AsyncTerminalStream.wait_for() <libvt.aio.AsyncTerminalStream.wait_for>`
