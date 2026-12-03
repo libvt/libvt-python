@@ -17,7 +17,7 @@ from libvt._ucd import WidthRole
 from libvt.config import DEFAULT_PROFILE, Profile, ScreenBehavior, UnicodeBehavior
 from libvt.events import InBandResize
 from libvt.modes import Mode
-from libvt.profiles import XTERM_PROFILE
+from libvt.profiles import GHOSTTY_PROFILE, XTERM_PROFILE
 from libvt.screen import Cursor, Screen
 from libvt.style import (
     AnsiColor,
@@ -27,6 +27,8 @@ from libvt.style import (
     Style,
     UnderlineStyle,
 )
+from libvt.terminal import ResyncReason
+from libvt.testing import serialize_vt_snapshot
 
 
 def _assert_grid_invariants(term: libvt.Terminal) -> None:
@@ -174,6 +176,248 @@ def test_resize_pending_wrap_and_reflow_cases(case: ResizeCase) -> None:
         term.cursor.col,
         term.cursor.pending_wrap,
     ) == case.expected_cursor
+
+
+@pytest.mark.parametrize("bytewise", [False, True], ids=["whole", "bytewise"])
+@pytest.mark.parametrize(
+    ("erase", "expected"),
+    [
+        pytest.param(b"\x1b[H\x1b[J", ("", ""), id="ed0-home"),
+        pytest.param(b"\x1b[H\x1b[1J", (" jklmnop", "qr"), id="ed1-prefix"),
+        pytest.param(b"\x1b[1J", ("", ""), id="ed1-lower"),
+        pytest.param(b"\x1b[2J", ("", ""), id="ed2"),
+        pytest.param(b"\x1b[H\x1b[K", ("", "qr"), id="el0-home"),
+        pytest.param(b"\x1b[1;8H\x1b[1K", ("", "qr"), id="el1-full"),
+        pytest.param(b"\x1b[H\x1b[2K", ("", "qr"), id="el2"),
+    ],
+)
+def test_erase_severs_history_wrap(
+    erase: bytes, expected: tuple[str, str], *, bytewise: bool
+) -> None:
+    """Erasing the incoming continuation seals the preceding scrollback row."""
+    term = libvt.Terminal(rows=2, cols=8)
+    term.feed(b"abcdefghijklmnopqr")
+    old_history = term.screen.history
+    assert [(row.text, row.wrapped) for row in old_history] == [("abcdefgh", True)]
+
+    if bytewise:
+        for byte in erase[:-1]:
+            term.feed(bytes((byte,)))
+            assert term.screen.history[-1].wrapped
+        term.feed(erase[-1:])
+    else:
+        term.feed(erase)
+
+    assert term.lines == expected
+    assert [(row.text, row.wrapped) for row in term.screen.history] == [
+        ("abcdefgh", False)
+    ]
+    assert old_history[-1].wrapped
+    if erase == b"\x1b[2J":
+        term.feed(b"\x1b[HFresh")
+        assert serialize_vt_snapshot(term, scrubbers=[(r"Fresh", "OK")]) == (
+            "size=8x2 cursor=(0,2,vis=True) alt=False modes=[]\n"
+            "┌────────┐\n│OK      │\n│        │\n└────────┘"
+        )
+        term.resize(rows=2, cols=16, reflow=True)
+        assert term.lines == ("Fresh", "")
+        assert (term.cursor.row, term.cursor.col) == (0, 5)
+
+
+@pytest.mark.parametrize(
+    "erase",
+    [
+        b"\x1b[1;2H\x1b[J",
+        b"\x1b[J",
+        b"\x1b[1;2H\x1b[K",
+        b"\x1b[1;2H\x1b[1K",
+        b"\x1b[2K",
+        b"\x1b[H\x1b[X",
+        b"\x1b[?1049h\x1b[2J\x1b[?1049l",
+    ],
+    ids=[
+        "ed0-right",
+        "ed0-lower",
+        "el0-right",
+        "el1-prefix",
+        "el2-lower",
+        "ech",
+        "alt",
+    ],
+)
+def test_erase_elsewhere_preserves_history_wrap(erase: bytes) -> None:
+    """An erase outside the incoming boundary leaves scrollback intact."""
+    term = libvt.Terminal(rows=2, cols=8)
+    term.feed(b"abcdefghijklmnopqr")
+    history = term.snapshot()._history
+    term.feed(erase)
+    assert term.snapshot()._history is history
+    assert term.screen.history[-1].wrapped
+
+
+def test_erase_wrap_honors_host_and_scroll_clear() -> None:
+    """Ghostty retains the link, and scroll clear moves the linked rows together."""
+    ghostty = libvt.Terminal(rows=2, cols=8, profile=GHOSTTY_PROFILE)
+    ghostty.feed(b"abcdefghijklmnopqr\x1b[2J\x1b[HFresh")
+    assert ghostty.screen.history[-1].wrapped
+    ghostty.resize(rows=2, cols=16)
+    assert ghostty.lines == ("abcdefghFresh", "")
+    assert (ghostty.cursor.row, ghostty.cursor.col) == (0, 13)
+
+    alignment = libvt.Terminal(rows=2, cols=8, profile=GHOSTTY_PROFILE)
+    alignment.feed(b"abcdefghijklmnopqr\x1b#8")
+    assert alignment.history[-1].wrapped
+    alignment.resize(rows=2, cols=16)
+    assert alignment.lines == ("abcdefghEEEEEEEE", "EEEEEEEE")
+    assert (alignment.cursor.row, alignment.cursor.col) == (0, 8)
+
+    profile = Profile(screen=ScreenBehavior(ed2_scrolls_primary_to_history=True))
+    scroll = libvt.Terminal(rows=2, cols=8, profile=profile)
+    scroll.feed(b"abcdefghijklmnopqr\x1b[2J\x1b[HFresh")
+    assert [(row.text, row.wrapped) for row in scroll.screen.history] == [
+        ("abcdefgh", True),
+        ("ijklmnop", True),
+        ("qr", False),
+    ]
+    assert scroll.lines == ("Fresh", "")
+
+
+def test_erase_history_wrap_one_column_respects_phantom_cursor() -> None:
+    """A phantom-column EL0 preserves the link until a physical erase."""
+    profile = Profile(screen=ScreenBehavior(pending_wrap_phantom_col=True))
+    term = libvt.Terminal(rows=2, cols=1, profile=profile)
+    term.feed(b"ABC\x1b[HB\x1b[K")
+    assert term.cursor.pending_wrap
+    assert term.lines == ("B", "C")
+    assert term.screen.history[-1].wrapped
+
+    term.feed(b"\x1b[H\x1b[KX")
+    assert not term.screen.history[-1].wrapped
+    term.resize(rows=2, cols=4)
+    assert term.lines == ("X", "C")
+
+
+@pytest.mark.parametrize(
+    ("erase", "cols"),
+    [(b"\x1b[2J", 8), (b"\x1b[1;2H\x1b[K", 10)],
+    ids=["whole-display", "wide-tail-after-crop-resize"],
+)
+def test_erase_history_wrap_seals_wide_padding_and_keeps_bce(
+    erase: bytes, cols: int
+) -> None:
+    """A row relieved of its wrap keeps the background of its retired padding."""
+    term = libvt.Terminal(rows=2, cols=8)
+    term.feed_str("\x1b[44mabcdefg界ijklmnopq")
+    old_history = term.screen.history
+    assert old_history[-1][7].width_role is WidthRole.SPACER_HEAD
+    assert old_history[-1][7].style.bg is AnsiColor.BLUE
+    assert term[0][0].text == "界"
+    assert term[0][1].width_role is WidthRole.SPACER_TAIL
+    term.resize(rows=2, cols=cols, reflow=False)
+    term.feed(b"\x1b[41m" + erase)
+    assert not term.screen.history[-1].wrapped
+    assert term.screen.history[-1].text == "abcdefg"
+    assert term.screen.history[-1][7].width_role is WidthRole.NARROW
+    assert term.screen.history[-1][7].style.bg is AnsiColor.BLUE
+    assert term[0].text == ("" if cols == 8 else " ")
+    assert term[0][1].style.bg is AnsiColor.RED
+    assert term.screen._rows[0].used == cols
+    assert term.screen._rows[0].text_used == (0 if cols == 8 else 1)
+    assert old_history[-1].wrapped
+    assert old_history[-1][7].width_role is WidthRole.SPACER_HEAD
+
+
+def test_selective_erase_keeps_history_wrap_into_protected_wide_cell() -> None:
+    """A protected grapheme at the continuation's origin keeps its padding."""
+    term = libvt.Terminal(rows=2, cols=8)
+    term.feed_str('abcdefg\x1b[1"q界\x1b[0"qijklmnopq')
+    history = term.snapshot()._history
+    term.feed(b"\x1b[1;2H\x1b[?K\x1b[?2J")
+    assert term.snapshot()._history is history
+    assert term[0][0].text == "界"
+    assert term[0][0].protected
+    assert term.screen.history[-1][7].width_role is WidthRole.SPACER_HEAD
+
+
+@pytest.mark.parametrize(
+    "erase",
+    [b"\x1b[2;2H\x1b[?K", b"\x1b[1;8H\x1b[?K"],
+    ids=["target-wide-tail", "preceding-padding"],
+)
+def test_selective_erase_keeps_protected_wide_cell_across_visible_rows(
+    erase: bytes,
+) -> None:
+    """Selective erase must honor protection when healing across a row boundary."""
+    term = libvt.Terminal(rows=3, cols=8)
+    term.feed_str('abcdefg\x1b[1"q界\x1b[0"qxyz')
+    assert term.screen[0][7].width_role is WidthRole.SPACER_HEAD
+    term.feed(erase)
+    assert term.screen[1][0].text == "界"
+    assert term.screen[1][0].protected
+    assert term.screen[1][1].width_role is WidthRole.SPACER_TAIL
+
+
+@pytest.mark.parametrize("hard_lines", [511, 512], ids=["sealed-block", "tail"])
+def test_erase_history_wrap_cow_and_held_frame(hard_lines: int) -> None:
+    """Publish the changed history row with the held frame and reuse older blocks."""
+    term = libvt.Terminal(rows=2, cols=8, scrollback=300)
+    term.feed(b"q\r\n" * hard_lines + b"abcdefghijklmnopqr")
+    old = term.committed
+    old_token = term.sync_token()
+    working_token = term.sync_token(view="working")
+    assert len(old.history) == 300
+    assert old.history[-1].wrapped
+
+    term.feed(b"\x1b[?2026h\x1b[2J")
+    assert term.committed.history[-1].wrapped
+    assert not term.changes_since(old_token).has_changes
+    working = term.changes_since(working_token, view="working")
+    assert working.resync_reason is ResyncReason.EPOCH_CHANGED
+    assert not working.new_history[-1].wrapped
+
+    term.feed(b"\x1b[?2026l")
+    delta = term.changes_since(old_token)
+    assert delta.resync_reason is ResyncReason.EPOCH_CHANGED
+    assert delta.snapshot.lines == ("", "")
+    assert not delta.history_cleared
+    assert delta.history_evicted == delta.viewport_scroll_up == 0
+    assert len(delta.new_history) == 300
+    assert (delta.new_history[-1].text, delta.new_history[-1].wrapped) == (
+        "abcdefgh",
+        False,
+    )
+    before = old._history
+    after = delta.snapshot._history
+    assert after.head_offset == before.head_offset
+    assert after.blocks[0] is before.blocks[0]
+    assert (after.blocks[-1] is before.blocks[-1]) is bool(before.tail)
+    assert old.history[-1].wrapped
+    term.feed(b"\x1b[2J")
+    assert not term.changes_since(delta.token).full_resync
+
+
+def test_reflow_keeps_blank_viewport_padding_after_a_hard_history_line() -> None:
+    """A width change preserves existing bottom padding after a hard line break."""
+    term = libvt.Terminal(rows=2, cols=8)
+    term.feed(b"abcdefgh\r\nFresh\r\n\x1b[1;6H")
+    assert term.lines == ("Fresh", "")
+    assert not term.history[-1].wrapped
+
+    term.resize(rows=2, cols=16)
+    assert term.lines == ("Fresh", "")
+    assert (term.cursor.row, term.cursor.col) == (0, 5)
+    assert term.history[-1].text == "abcdefgh"
+
+
+def test_reflow_joins_an_untouched_history_continuation() -> None:
+    """Reflow still joins the viewport and history across a live soft wrap."""
+    term = libvt.Terminal(rows=2, cols=8)
+    term.feed(b"abcdefghijklmnopqr")
+    assert term.history[-1].wrapped
+    term.resize(rows=2, cols=16)
+    assert term.lines == ("abcdefghijklmnop", "qr")
+    assert (term.cursor.row, term.cursor.col) == (1, 2)
+    assert not term.history
 
 
 def test_resize_soft_wrap_join_alt_crop_and_inband_2048() -> None:

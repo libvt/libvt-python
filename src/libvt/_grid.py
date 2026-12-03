@@ -18,6 +18,7 @@ from __future__ import annotations
 import array
 import bisect
 import collections.abc
+import dataclasses
 import operator
 import typing as t
 from dataclasses import dataclass
@@ -1409,19 +1410,18 @@ class _HistoryBuffer:
         last = self[-1]
         if not last.wrapped:
             return False
-        thawed = last.thaw()
-        if thawed.cols > 0:
-            thawed.clear_spacer_head(thawed.cols - 1)
-        thawed.wrapped = False
-        severed = thawed.freeze()
-        raw = self._head_offset + (self._len - 1)
-        b_idx = raw >> _HISTORY_BLOCK_SHIFT
-        off = raw & _HISTORY_BLOCK_MASK
-        if b_idx < len(self._blocks):
-            blk = self._blocks[b_idx]
-            self._blocks[b_idx] = (*blk[:off], severed, *blk[off + 1 :])
+        end = last.cols - 1
+        if raw_width_bits(last.attr_at(end)) == int(WidthRole.SPACER_HEAD):
+            row = last.thaw()
+            row.clear_spacer_head(end)
+            row.wrapped = False
+            severed = row.freeze()
         else:
-            self._tail[off] = severed
+            severed = dataclasses.replace(last, wrapped=False)
+        if self._tail:
+            self._tail[-1] = severed
+        else:
+            self._blocks[-1] = (*self._blocks[-1][:-1], severed)
         self._snapshot = None
         return True
 

@@ -195,6 +195,10 @@ class ScreenBehavior:
         When ``True``, primary-screen ``CSI 2 J`` (and ``CSI J`` at ``(0, 0)``)
         scrolls rows up to the last non-empty or image-bearing row into
         scrollback before clearing with ``BCE``.
+    erase_severs_history_wrap : bool
+        When ``True``, an in-place ``ED`` or ``EL`` that erases the incoming
+        continuation at the top of the screen ends the scrollback line, as
+        does ``DECALN``. When ``False``, these operations retain the soft wrap.
     top_margin_scrolls_to_history : bool
         When ``True``, primary-screen full-width upward scrolls push
         ``DECSTBM``'s top row into scrollback even when ``top > 0``.
@@ -266,6 +270,7 @@ class ScreenBehavior:
     reflow_on_resize: bool = True
     ed3_clears_scrollback_on_alt: bool = False
     ed2_scrolls_primary_to_history: bool = False
+    erase_severs_history_wrap: bool = True
     top_margin_scrolls_to_history: bool = False
     hpr_vpr_enabled: bool = True
     il_dl_resets_col: bool = True
