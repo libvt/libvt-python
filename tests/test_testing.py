@@ -435,3 +435,24 @@ def test_live_tmux_server_vs_pure_terminal_snapshot_parity(
             capture_output=True,
             check=False,
         )
+
+
+@pytest.mark.parametrize("limit", [0, 1, 8, 64, 65])
+@pytest.mark.parametrize("chunk_size", [1, 7, 80])
+def test_recorder_retains_exact_configured_tail(limit: int, chunk_size: int) -> None:
+    """The same byte bound applies to one write, split writes and reuse."""
+    data = bytes(range(80))
+    recorder = FlightRecorder(max_bytes=limit)
+    for end in range(0, len(data), chunk_size):
+        recorder.record(data[end : end + chunk_size])
+    assert recorder.total_bytes == len(data)
+    assert recorder.tail(100) == data[len(data) - limit :]
+    recorder.clear()
+    recorder.record(b"x")
+    assert (recorder.total_bytes, recorder.tail()) == (1, b"x" if limit else b"")
+
+
+def test_recorder_rejects_negative_capacity() -> None:
+    """Report an invalid retention bound at construction."""
+    with pytest.raises(ValueError, match="max_bytes"):
+        FlightRecorder(max_bytes=-1)

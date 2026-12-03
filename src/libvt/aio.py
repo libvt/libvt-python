@@ -2247,6 +2247,7 @@ async def open_pty(
         raise ValueError(msg)
     _validate_nonneg_seconds(sync_timeout, "sync_timeout")
     eff_hw, eff_max = _resolve_write_limits(write_high_water, max_write_buffer)
+    recorder = FlightRecorder(max_bytes=limits.max_recorder_bytes)
 
     if python_executable is None:
         if getattr(sys, "frozen", False) or not sys.executable:
@@ -2268,7 +2269,6 @@ async def open_pty(
             osc7_hosts=DEFAULT_OSC7_HOSTS | frozenset({fqdn, short}),
         )
 
-    recorder = FlightRecorder(max_bytes=limits.max_recorder_bytes)
     terminal = Terminal(
         rows=rows,
         cols=cols,
