@@ -440,3 +440,49 @@ def test_explicit_skip(vt_snapshot):
     )
     assert disabled.returncode == 0, disabled.stdout + disabled.stderr
     assert "1 skipped" in disabled.stdout
+
+
+@pytest.mark.parametrize("modules", [False, True], ids=["entry-points", "modules"])
+def test_explicit_plugin_loading_exposes_vt_snapshot(
+    modules: bool, tmp_path: pathlib.Path
+) -> None:
+    """Explicit module and entry-point loading both expose vt_snapshot."""
+    pytest.importorskip("syrupy")
+    env = _child_env()
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    if modules:
+        (tmp_path / "conftest.py").write_text(
+            "pytest_plugins = ['syrupy', 'libvt.pytest_plugin', "
+            "'libvt.contrib.syrupy']\n",
+            encoding="utf-8",
+        )
+    else:
+        args.extend(["-p", "syrupy", "-p", "libvt", "-p", "libvt_syrupy"])
+    case = tmp_path / "test_receipt.py"
+    first = (
+        "from libvt import Terminal\n"
+        "from libvt.testing import vt_screen\n"
+        "def test_receipt(vt_snapshot):\n"
+        "    t = Terminal(rows=1, cols=8)\n"
+        "    t.feed(b'RIGHT')\n"
+        "    assert vt_screen(t) == vt_snapshot\n"
+        "def test_control(snapshot):\n"
+        "    assert 'control' == snapshot\n"
+    )
+    case.write_text(first, encoding="utf-8")
+
+    def run(*options: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [*args, *options],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+
+    original = run("--snapshot-update")
+    assert original.returncode == 0, original.stdout + original.stderr

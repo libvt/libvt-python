@@ -382,7 +382,7 @@ def __getattr__(name: str) -> object:
 
 
 def __dir__() -> list[str]:
-    names = ["get_vt_snapshot_extension"]
+    names = ["get_vt_snapshot_extension", "pytest_configure"]
     if importlib.util.find_spec("syrupy") is not None:
         names.append("VtSnapshotExtension")
     return sorted(names)
