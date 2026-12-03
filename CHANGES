@@ -19,6 +19,12 @@ policy for issue investigation and fixes from a checkout.
 Each pane or window integration test opens its own tmux socket. One
 worker can finish and stop its server while another is still capturing.
 
+#### Compare written spaces in the Ghostty oracle (#157)
+
+The compiled Ghostty comparison preserves spaces printed by the
+application. An erase-to-end-of-line control still leaves unused cells
+out of the extracted text.
+
 ## libvt 0.0.1a5 (2026-11-30)
 
 `libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and
