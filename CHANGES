@@ -45,6 +45,11 @@ parser state.
 The HTML formatter hides the glyph and its decorations for `SGR 8` while
 preserving the cell background and occupied width.
 
+#### Parse chords with a literal plus key (#187)
+
+{meth}`~libvt.input.KeyEvent.parse` accepts `"ctrl++"` and other chords that
+end with a literal plus key.
+
 ### Development
 
 #### Design review and issue skills (#155)
