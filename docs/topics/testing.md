@@ -486,8 +486,9 @@ with no dependency on `syrupy` or any other snapshot tool:
 [fzf](https://github.com/junegunn/fzf) reads candidates from standard input,
 draws its picker on the controlling terminal, and writes the accepted record
 to standard output. Use {func}`~libvt.aio.open_pty` for the screen and redirect
-the records to files. These two channels let the test check what the user
-highlighted *and* what the calling program receives.
+the records to files in the test directory. The picker gets an 8-row,
+40-column PTY and uses that directory for temporary files. The test checks
+the highlighted row on the PTY and reads the selected record from the file.
 
 The test uses [pytest-asyncio](https://pytest-asyncio.readthedocs.io/).
 Install fzf on a POSIX host, then run both outcomes from the repository root.
