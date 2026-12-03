@@ -13,12 +13,14 @@ from libvt.contrib.tmux import (
     TMUX_METADATA_FORMAT,
     TmuxLineFlags,
     TmuxPaneMetadata,
+    TmuxPaneSync,
     build_tmux_capture_command,
     decode_tmux_capture,
     parse_flagged_line,
     tmux_profile,
     unescape_tmux_control_output,
 )
+from libvt.exc import ProtocolError
 from libvt.modes import Mode
 from libvt.style import AnsiColor, IndexedColor
 from tests import new_tmux_socket_name
@@ -1168,3 +1170,19 @@ def test_capture_query_uses_selected_version(
         assert term.drain_replies() == reply
         term.feed(b"\x1b[>0q")
         assert term.drain_replies() == reply
+
+
+def test_older_tmux_attach_identifies_one_shot_capture() -> None:
+    """An unsupported pause request leaves a compatible one-shot path."""
+    old = libvt.Terminal(rows=4, cols=32, profile=tmux_profile("3.1c"))
+    old.feed(b"\x1b[>0q")
+    assert old.drain_replies() == b""
+    sync = TmuxPaneSync("%0", tmux_version="tmux 3.1c")
+    with pytest.raises(ProtocolError, match=r"3\.2.*build_tmux_capture_command"):
+        sync.begin_attach()
+    assert sync.phase.value == "unattached"
+    assert (
+        TmuxPaneSync("%0", tmux_version="3.2a")
+        .begin_attach()
+        .startswith("refresh-client -A ")
+    )

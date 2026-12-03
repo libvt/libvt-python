@@ -138,8 +138,13 @@ two-phase `refresh-client -A '%N:pause'` barrier and atomic `capture-pane` +
 ```
 
 Read the selected server's version with `tmux display-message -p '#{version}'`
-and pass it as `tmux_version=` to the capture command. The pane's
-`XTVERSION` reply preserves the server's release suffix.
+and pass it as `tmux_version=` to the capture command or pane sync. On
+tmux 3.1c, use
+{func}`~libvt.contrib.tmux.capture.build_tmux_capture_command` for a one-shot
+capture. The pause barrier and the pane's `XTVERSION` reply work on 3.2a.
+A server without `capture-pane -N` can still supply plain text through
+`capture-pane -p`. Pane metadata also varies by release. For example,
+tmux 3.7 exposes the bracketed-paste state.
 
 ## Concurrency and thread ownership
 

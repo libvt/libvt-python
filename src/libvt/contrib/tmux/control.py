@@ -935,12 +935,27 @@ class TmuxPaneSync:
             ``;``-chained ``refresh-client -A '%N:pause'`` + nonce barrier line
             to write (followed by ``\n``) to the control client's stdin.
 
+        Raises
+        ------
+        libvt.exc.ProtocolError
+            If the selected server version predates the tmux 3.2 pause barrier.
+
         Examples
         --------
         >>> from libvt.contrib.tmux.control import TmuxPaneSync
         >>> TmuxPaneSync("%2").begin_attach().startswith("refresh-client -A '%2:pause'")
         True
         """
+        from libvt.contrib.tmux.profile import parse_tmux_version
+        from libvt.exc import ProtocolError
+
+        if parse_tmux_version(self.tmux_version) < (3, 2):
+            msg = (
+                "Pause-based attach requires tmux 3.2 or newer. "
+                "Use build_tmux_capture_command for a one-shot capture on a server "
+                "with capture-pane -N, or capture-pane -p for plain text."
+            )
+            raise ProtocolError(msg)
         marker = f"__LIBVT_PAUSED_{os.urandom(6).hex()}__"
         self._pause_marker = marker.encode("ascii")
         self._phase = TmuxAttachPhase.PAUSING
