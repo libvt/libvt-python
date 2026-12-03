@@ -33,6 +33,11 @@ A callback for a completed control may raise. Once its caller handles the
 exception, the next input packet starts in the completed control’s final
 parser state.
 
+#### Keep the background of concealed cells in HTML (#178)
+
+The HTML formatter hides the glyph and its decorations for `SGR 8` while
+preserving the cell background and occupied width.
+
 ### Development
 
 #### Design review and issue skills (#155)
