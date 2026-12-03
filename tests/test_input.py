@@ -23,6 +23,31 @@ from libvt.input import (
 from libvt.modes import Mode, ModeState
 
 
+@pytest.mark.parametrize(
+    ("chord", "modifiers", "wire"),
+    [
+        ("+", KeyMod.NONE, b"\x1b[43u"),
+        ("ctrl++", KeyMod.CTRL, b"\x1b[43;5u"),
+        ("alt++", KeyMod.ALT, b"\x1b[43;3u"),
+        ("Ctrl+alt++", KeyMod.CTRL | KeyMod.ALT, b"\x1b[43;7u"),
+    ],
+)
+def test_parse_literal_plus(chord: str, modifiers: KeyMod, wire: bytes) -> None:
+    """A trailing plus is the key after any named modifiers."""
+    term = libvt.Terminal()
+    term.feed(b"\x1b[>8u")
+    event = KeyEvent.parse(chord)
+    assert event == KeyEvent("+", modifiers)
+    assert term.encode(event) == wire
+
+
+@pytest.mark.parametrize("chord", ["++", "ctrl+++", "ctrl++a", "other++"])
+def test_parse_rejects_ambiguous_plus_chords(chord: str) -> None:
+    """Extra separators and unknown modifier names still raise."""
+    with pytest.raises(ValueError, match="unknown key modifier"):
+        KeyEvent.parse(chord)
+
+
 def test_kitty_keyboard_stack_mouse_sgr_and_focus_encoding() -> None:
     """``KittyKeyboardStack`` isolates ``CSI u`` from ``SCORC`` and encodes input."""
     term = libvt.Terminal(rows=4, cols=20)

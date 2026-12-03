@@ -200,7 +200,8 @@ class KeyEvent:
         ----------
         chord : str
             ``+``-separated modifier and key specification (e.g. ``"ctrl+c"``,
-            ``"ctrl+shift+1"``, ``"up"``).
+            ``"ctrl+shift+1"``, ``"up"``). Use ``"+"`` for the plus key and
+            ``"ctrl++"`` for a modified plus.
         action : KeyAction, default KeyAction.PRESS
             Key press, repeat, or release action.
 
@@ -226,10 +227,14 @@ class KeyEvent:
         >>> ev = KeyEvent.parse("ctrl+shift+1")
         >>> (ev.key, ev.shifted_key)
         ('1', '!')
+        >>> KeyEvent.parse("alt+ctrl++").key
+        '+'
         """
         if chord == "+":
             return cls(key="+", action=action)
-        parts = chord.split("+")
+        parts = (
+            [*chord[:-2].split("+"), "+"] if chord.endswith("++") else chord.split("+")
+        )
         mods = KeyMod.NONE
         for raw_mod in parts[:-1]:
             m = _MOD_NAMES.get(raw_mod.strip().lower())

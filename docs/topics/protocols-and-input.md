@@ -130,6 +130,8 @@ b'\x1b[27;5;59~'
 >>> term.feed(b"\x1b[>5u")
 >>> term.encode(KeyEvent.parse("ctrl+shift+1"))
 b'\x1b[49:33;6u'
+>>> term.encode(KeyEvent.parse("ctrl++"))
+b'\x1b[43;5u'
 ```
 
 ## Paste encoding
