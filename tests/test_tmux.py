@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 import time
 
 import pytest
@@ -12,6 +13,7 @@ import libvt
 from libvt.config import Profile, UnicodeBehavior
 from libvt.contrib.tmux import (
     TMUX_METADATA_FORMAT,
+    TmuxCaptureResult,
     TmuxLineFlags,
     TmuxPaneMetadata,
     TmuxPaneSync,
@@ -25,6 +27,7 @@ from libvt.exc import ProtocolError
 from libvt.input import PasteEvent
 from libvt.modes import Mode
 from libvt.style import AnsiColor, IndexedColor
+from libvt.testing import serialize_vt_snapshot
 from tests import new_tmux_socket_name
 
 
@@ -147,9 +150,9 @@ def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
         metadata=TmuxPaneMetadata(cols=4, rows=3, history_size=1),
         joined_capture=["H0", "\tX"],
     )
-    assert stripped_res.completeness.exact_wraps is True
+    assert stripped_res.completeness.exact_wraps is False
     assert stripped_res.completeness.exact_cells is False
-    assert "pane_tabs" in stripped_res.completeness.unexposed_fields
+    assert {"pane_tabs", "capture_rows"} <= stripped_res.completeness.unexposed_fields
     assert [r.text for r in stripped_res.snapshot.history] == ["H0"]
     assert stripped_res.snapshot.lines == ("   X", "", "")
 
@@ -390,6 +393,252 @@ def test_live_tmux_capture_pane_roundtrip() -> None:
         )
 
 
+@pytest.mark.parametrize("flagged", [False, True])
+def test_raw_capture_coverage_needs_all_viewport_rows(flagged: bool) -> None:
+    """Explicit empty rows count as evidence, including a single blank row."""
+    mark = "- " if flagged else ""
+    main = [f"{mark}OK", mark]
+    full = decode_tmux_capture(main, rows=2, cols=2, flagged=flagged)
+    assert full.snapshot.lines == ("OK", "")
+    assert full.completeness.exact_cells
+    partial = decode_tmux_capture(main[:1], rows=2, cols=2, flagged=flagged)
+    assert partial.snapshot.lines == ("OK", "")
+    assert not partial.completeness.exact_cells
+    assert "capture_rows" in partial.completeness.unexposed_fields
+
+
+@pytest.mark.parametrize("flagged", [False, True])
+def test_raw_pair_needs_requested_history_and_active_rows(flagged: bool) -> None:
+    """Equal lengths are insufficient when the requested history is absent."""
+    mark = "- " if flagged else ""
+    trimming = [mark, f"{mark}XY", mark]
+    styles = [f"{mark}\x1b[41m  ", f"{mark}\x1b[49mXY", mark]
+    meta = TmuxPaneMetadata(rows=2, cols=2, history_size=4)
+    full = decode_tmux_capture(
+        trimming,
+        metadata=meta,
+        untrimmed_capture=styles,
+        history_lines=1,
+        flagged=flagged,
+        trim_trailing=True,
+    )
+    assert full.completeness.exact_cells
+    assert full.snapshot.lines == ("XY", "")
+    assert full.snapshot.history[0][0].style.bg is AnsiColor.RED
+    partial = decode_tmux_capture(
+        trimming[1:],
+        metadata=meta,
+        untrimmed_capture=styles[1:],
+        history_lines=1,
+        flagged=flagged,
+        trim_trailing=True,
+    )
+    assert not partial.completeness.exact_cells
+    assert not partial.completeness.exact_wraps
+    assert "capture_rows" in partial.completeness.unexposed_fields
+
+
+def test_raw_pair_needs_requested_saved_primary_rows() -> None:
+    """Count actual saved rows before creating the fixed-size screen."""
+
+    def capture(saved: list[str], raw_saved: list[str]) -> TmuxCaptureResult:
+        return decode_tmux_capture(
+            ["- A", "- "],
+            metadata=TmuxPaneMetadata(rows=2, cols=2, alternate_on=True),
+            flagged=True,
+            trim_trailing=True,
+            untrimmed_capture=["- A ", "- "],
+            saved_primary_capture=saved,
+            saved_primary_untrimmed_capture=raw_saved,
+        )
+
+    full = capture(["- ", "- "], ["- \x1b[42m  ", "- "])
+    assert full.completeness.exact_cells
+    assert full.terminal.screens.primary[0, 1].style.bg is AnsiColor.GREEN
+    missing = capture(["- "], ["- \x1b[42m  "])
+    assert not missing.completeness.exact_cells
+    assert not missing.completeness.exact_wraps
+    assert {
+        "capture_rows",
+        "saved_primary_screen",
+    } <= missing.completeness.unexposed_fields
+
+
+def test_trimmed_only_exposes_missing_trailing_cells() -> None:
+    """The written extent gives no evidence about omitted colors."""
+    result = decode_tmux_capture(b"\n", rows=1, cols=1, trim_trailing=True)
+    assert result.snapshot.lines == ("",)
+    assert result.snapshot[0, 0].style.bg is None
+    assert not result.completeness.exact_cells
+    assert "trailing_cells" in result.completeness.unexposed_fields
+
+
+def test_legacy_untrimmed_keeps_color_and_reports_ambiguous_text() -> None:
+    """Without -T, the same styled wire can represent written or erased spaces."""
+    result = decode_tmux_capture(b"\x1b[41m        \n\x1b[49mOK\n", rows=2, cols=8)
+    assert result.snapshot.lines == ("", "OK")
+    assert result.snapshot[0, 7].style.bg is AnsiColor.RED
+    assert result.snapshot[1, 7].style.bg is None
+    assert not result.completeness.exact_cells
+    assert "trailing_cells" in result.completeness.unexposed_fields
+
+
+def test_matched_pair_preserves_empty_styled_cell_at_width_one() -> None:
+    """A sole blank row retains both its empty text and its BCE style."""
+    result = decode_tmux_capture(
+        b"\n",
+        rows=1,
+        cols=1,
+        trim_trailing=True,
+        untrimmed_capture=b"\x1b[41m \n",
+    )
+    assert result.completeness.exact_cells
+    assert result.snapshot.lines == ("",)
+    assert serialize_vt_snapshot(result.snapshot) == (
+        "size=1x1 cursor=(0,0,vis=True) alt=False modes=[]\n"
+        "┌─┐\n│ │\n└─┘\nstyles:\n  r0[0..1]: bg=red"
+    )
+
+
+@pytest.mark.parametrize(
+    "untrimmed",
+    [b"\x1b[41mA \n", b"B\x1b[41m \n", b"AB\n", b"A\x1b[41m \n\n"],
+)
+def test_mismatched_companion_cannot_supply_trailing_style(untrimmed: bytes) -> None:
+    """Reject wrong row counts, text, or prefix styles in a companion."""
+    result = decode_tmux_capture(
+        b"A\n",
+        rows=1,
+        cols=2,
+        trim_trailing=True,
+        untrimmed_capture=untrimmed,
+    )
+    assert result.snapshot.lines == ("A",)
+    assert tuple(cell.style.bg for cell in result.snapshot[0]) == (None, None)
+    assert not result.completeness.exact_cells
+    assert "trailing_cells" in result.completeness.unexposed_fields
+
+
+def test_paired_capture_carries_independent_sgr_across_wide_and_blank_rows() -> None:
+    """Each command has its own SGR state, including a reset on the next row."""
+    result = decode_tmux_capture(
+        ["W abc", "X 日\x1b[44m  ", "- X"],
+        untrimmed_capture=["W abc ", "X 日\x1b[44m  ", "- X\x1b[41m   "],
+        metadata=TmuxPaneMetadata(rows=3, cols=4, cursor_x=1, cursor_y=2),
+        flagged=True,
+        trim_trailing=True,
+    )
+    assert result.snapshot.lines == ("abc", "日  ", "X")
+    assert [row.wrapped for row in result.snapshot] == [True, False, False]
+    assert (result.snapshot.cursor.row, result.snapshot.cursor.col) == (2, 1)
+    assert result.snapshot[2, 0].style.bg is AnsiColor.BLUE
+    assert result.snapshot[2, 3].style.bg is AnsiColor.RED
+    assert result.completeness.exact_cells and result.completeness.exact_wraps
+
+
+def test_paired_capture_preserves_alt_view_and_saved_primary() -> None:
+    """Restore captured cell styles independently for history and both screens."""
+    result = decode_tmux_capture(
+        ["- ", "- ALT", "- "],
+        untrimmed_capture=["- \x1b[41m        ", "- \x1b[49mALT\x1b[44m     ", "- "],
+        saved_primary_capture=["- P  ", "- "],
+        saved_primary_untrimmed_capture=["- P  \x1b[42m     ", "- \x1b[43m        "],
+        metadata=TmuxPaneMetadata(
+            rows=2, cols=8, alternate_on=True, alternate_saved_x=3, history_size=2
+        ),
+        history_lines=1,
+        flagged=True,
+        trim_trailing=True,
+    )
+    assert result.completeness.exact_cells and result.completeness.exact_wraps
+    assert result.snapshot.active_is_alt
+    assert result.snapshot.lines == ("ALT", "")
+    assert result.snapshot[0, 7].style.bg is AnsiColor.BLUE
+    assert result.snapshot[1, 7].style.bg is None
+    result.terminal.feed(b"\x1b[?1049l")
+    snap = result.terminal.snapshot()
+    assert snap.lines == ("P  ", "")
+    assert snap[0, 7].style.bg is AnsiColor.GREEN
+    assert snap[1, 7].style.bg is AnsiColor.YELLOW
+    assert snap.cursor.col == 3
+    assert len(snap.history) == 1
+    assert snap.history[0].text == ""
+    assert snap.history[0][7].style.bg is AnsiColor.RED
+    assert result.snapshot[0, 7].style.bg is AnsiColor.BLUE
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux binary not installed")
+def test_live_capture_preserves_erase_color_and_printed_spaces() -> None:
+    """Capture written red spaces and a blue erasure in one pane."""
+    with tempfile.TemporaryDirectory(prefix="libvt-bce-") as tmp:
+        tmux = ["tmux", "-S", f"{tmp}/socket", "-f", "/dev/null"]
+        version = subprocess.check_output(["tmux", "-V"], text=True).strip()
+        try:
+            subprocess.run(
+                [
+                    *tmux,
+                    "new-session",
+                    "-d",
+                    "-x",
+                    "8",
+                    "-y",
+                    "4",
+                    "sh",
+                    "-c",
+                    (
+                        "printf '\\033[41m        \\033[0m\\033[2;1H"
+                        "\\033[44m\\033[K\\033[0m\\033[3;1HX'; sleep 30"
+                    ),
+                ],
+                check=True,
+                timeout=5,
+            )
+            cmd = build_tmux_capture_command("%0", tmux_version=version)
+            for _ in range(100):
+                wire = subprocess.check_output([*tmux, *cmd.argv], timeout=5)
+                result = cmd.parse(wire, profile=tmux_profile(version))
+                if result.snapshot.lines[2] == "X":
+                    break
+                time.sleep(0.01)
+            else:
+                pytest.fail("tmux pane did not finish writing the two rows")
+            assert result.snapshot.lines[:3] == (
+                " " * 8 if cmd.trim_trailing else "",
+                "",
+                "X",
+            )
+            assert (
+                tuple(cell.style.bg for cell in result.snapshot[0])
+                == (AnsiColor.RED,) * 8
+            )
+            assert (
+                tuple(cell.style.bg for cell in result.snapshot[1])
+                == (AnsiColor.BLUE,) * 8
+            )
+            assert result.completeness.exact_cells is cmd.trim_trailing
+
+            lines = wire.split(b"\n")
+            sections = ("CAPTURE", "UNTRIMMED") if cmd.trim_trailing else ("CAPTURE",)
+            missing = {
+                lines.index(f"{cmd.nonce}:{section}".encode()) + 2
+                for section in sections
+            }
+            partial = cmd.parse(
+                b"\n".join(
+                    line for index, line in enumerate(lines) if index not in missing
+                ),
+                profile=tmux_profile(version),
+            )
+            assert "capture_rows" in partial.completeness.unexposed_fields
+            assert not partial.completeness.exact_cells
+            assert not partial.completeness.exact_wraps
+        finally:
+            subprocess.run(
+                [*tmux, "kill-server"], capture_output=True, check=False, timeout=5
+            )
+
+
 def test_capture_overline_scoping_ntf_wraps_and_command_bundle() -> None:
     """``5:3`` is capture-only and ``-N -T -F`` / command bundles disambiguate wraps."""
     sgr_res = decode_tmux_capture(
@@ -554,7 +803,12 @@ def test_capture_overline_scoping_ntf_wraps_and_command_bundle() -> None:
         "NONCE_38:CAPTURE\r\n"
         "W abc\r\n"
         "X 中文\r\n"
+        "NONCE_38:UNTRIMMED\r\n"
+        "W abc \r\n"
+        "X 中文\r\n"
         "NONCE_38:SAVED\r\n"
+        "\r\n"
+        "NONCE_38:SAVED_UNTRIMMED\r\n"
         "\r\n"
         f"NONCE_38:POST:{pre_line}\r\n"
     )
@@ -569,10 +823,15 @@ def test_capture_overline_scoping_ntf_wraps_and_command_bundle() -> None:
         "NONCE_36:CAPTURE\n"
         "NONCE_36:POST:spoof\n"
         "row2\n"
+        "NONCE_36:UNTRIMMED\n"
+        "NONCE_36:POST:spoof\n"
+        "row2\n"
         "NONCE_36:JOINED\n"
         "NONCE_36:POST:spoof\n"
         "row2\n"
         "NONCE_36:SAVED\n"
+        "\n"
+        "NONCE_36:SAVED_UNTRIMMED\n"
         "\n"
         "NONCE_36:SAVED_JOINED\n"
         "\n"
@@ -909,7 +1168,11 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
         [f"{nonce1}:PRE:{pre1}".encode()],
         [f"{nonce1}:CAPTURE".encode()],
         [b"- abc", b"- "],
+        [f"{nonce1}:UNTRIMMED".encode()],
+        [b"- abc     ", b"- "],
         [f"{nonce1}:SAVED".encode()],
+        [b""],
+        [f"{nonce1}:SAVED_UNTRIMMED".encode()],
         [b""],
         [f"{nonce1}:POST:{pre1}".encode()],
         [],
@@ -975,7 +1238,11 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
         [f"{nonce2}:PRE:{pre2}".encode()],
         [f"{nonce2}:CAPTURE".encode()],
         [b"- RESYNC", b"- ROW2", b"- "],
+        [f"{nonce2}:UNTRIMMED".encode()],
+        [b"- RESYNC      ", b"- ROW2        ", b"- "],
         [f"{nonce2}:SAVED".encode()],
+        [b""],
+        [f"{nonce2}:SAVED_UNTRIMMED".encode()],
         [b""],
         [f"{nonce2}:POST:{pre2}".encode()],
         [b"!"],
@@ -1171,11 +1438,12 @@ def test_capture_query_uses_selected_version(
     command = build_tmux_capture_command(
         "%0", tmux_version=version, nonce="TEST_NATIVE", include_saved_primary=False
     )
-    lines = ["TEST_NATIVE:PRE:8\t1\t0\t0", "TEST_NATIVE:CAPTURE"]
-    if command.flagged:
-        lines.append("- ok")
-    else:
-        lines.extend(["ok", "TEST_NATIVE:JOINED", "ok"])
+    row = "- ok" if command.flagged else "ok"
+    lines = ["TEST_NATIVE:PRE:8\t1\t0\t0", "TEST_NATIVE:CAPTURE", row]
+    if command.trim_trailing:
+        lines.extend(["TEST_NATIVE:UNTRIMMED", row])
+    if command.has_joined:
+        lines.extend(["TEST_NATIVE:JOINED", "ok"])
     lines.append("TEST_NATIVE:POST:8\t1\t0\t0")
     assert tmux_profile(version).identity.xtversion == f"tmux {spelling}"
     for result, banner in (
@@ -1228,7 +1496,10 @@ def test_capture_reports_unverified_presentation_widths(
     )
     meta = f"WIDTH_120:PRE:8\t1\t{z_col + 1}\t0"
     body = "\x1b[32m" + text
-    raw = [meta, "WIDTH_120:CAPTURE", ("- " if cmd.flagged else "") + body]
+    row = ("- " if cmd.flagged else "") + body
+    raw = [meta, "WIDTH_120:CAPTURE", row]
+    if cmd.trim_trailing:
+        raw.extend(["WIDTH_120:UNTRIMMED", row])
     if cmd.has_joined:
         raw.extend(["WIDTH_120:JOINED", body])
     result = cmd.parse([*raw, meta.replace(":PRE:", ":POST:")])

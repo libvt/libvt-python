@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections.abc
 import contextlib
 import enum
+import itertools
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -464,11 +465,13 @@ class CaptureCompleteness:
     Attributes
     ----------
     exact_cells : bool
-        Whether the capture can certify cell positions and styles. A widening
-        emoji presentation selector from a server older than 3.5 leaves its
-        native columns unverified. A stored tab also makes this ``False``
-        because tmux exposes the current tab stops but omits the tab width
-        used when the pane wrote that row.
+        ``True`` when the capture establishes the decoded glyphs, styles, tab
+        expansions, and written extent for the requested rows.
+        ``capture_rows`` in *unexposed_fields* indicates incomplete coverage.
+        ``trailing_cells`` indicates an uncertain written extent or missing
+        trailing cell styles.
+        Stored tabs and widening emoji selectors from tmux before 3.5 also
+        leave the original column widths unverified.
     exact_wraps : bool
         ``True`` when soft-wrap flags came from ``-F`` or an exact ``-J``
         companion capture.
@@ -476,8 +479,8 @@ class CaptureCompleteness:
         ``True`` when pre- and post-capture ``pane_output_generation`` counters
         were supplied and matched.
     unexposed_fields : frozenset[str]
-        Internal terminal state fields that ``tmux`` does not expose through
-        format variables or ``capture-pane``.
+        Terminal state fields unavailable from the supplied metadata and
+        capture output.
     """
 
     exact_cells: bool
@@ -644,6 +647,16 @@ class _CaptureRowSink:
         self._tabstops = tabstops
         self.saw_tab: bool = False
 
+    def read_row(self, body: str, parser: Parser) -> _Row:
+        """Decode one physical row, carrying the preceding row's SGR state."""
+        scratch = self._scratch
+        row = scratch.screen._rows[0]
+        row.reset_blank(self._cols)
+        scratch._set_cursor(scratch.screen, 0, 0, pending_wrap=False)
+        parser.reset()
+        parser.feed_to(body.encode("utf-8", errors="surrogateescape"), self)
+        return row
+
     def on_print(self, text: str) -> None:
         """Write printable *text* onto the scratch row."""
         self._scratch._handle_print(text)
@@ -724,9 +737,9 @@ def _split_capture_lines(raw: CaptureInput) -> list[str]:
         if isinstance(raw, (bytes, bytearray))
         else raw
     )
-    text = text.removesuffix("\n").removesuffix("\r")
     if not text:
         return []
+    text = text.removesuffix("\n").removesuffix("\r")
     return [ln.removesuffix("\r") for ln in text.split("\n")]
 
 
@@ -765,7 +778,6 @@ def _infer_wraps_from_joined(
     plain_rows: list[str],
     joined_raw: CaptureInput,
     *,
-    stripped_trailing: int = 0,
     trim_trailing: bool = False,
     cols: int,
     tabstops: tuple[int, ...],
@@ -793,12 +805,6 @@ def _infer_wraps_from_joined(
     """
     n = len(plain_rows)
     raw_lines = _split_capture_lines(joined_raw)
-    if (
-        stripped_trailing > 0
-        and isinstance(joined_raw, collections.abc.Sequence)
-        and not isinstance(joined_raw, (str, bytes, bytearray))
-    ):
-        raw_lines.extend([""] * stripped_trailing)
     if n == 0:
         return ([], []) if not raw_lines else None
     if not raw_lines or len(raw_lines) > n:
@@ -881,6 +887,28 @@ def _trim_unwrapped_row(row: _Row) -> None:
     row.trim_trailing_blanks()
 
 
+def _restore_trailing_cells(row: _Row, untrimmed: _Row) -> bool:
+    """Copy a matching untrimmed row's blank suffix without extending its text."""
+    end = row.text_used
+    if end > untrimmed.text_used or any(
+        row.char_at(c) != untrimmed.char_at(c)
+        or row.attr_at(c) != untrimmed.attr_at(c)
+        or row.ext_at(c) != untrimmed.ext_at(c)
+        for c in range(end)
+    ):
+        return False
+    trailing = range(end, untrimmed.text_used)
+    if any(untrimmed.char_at(c) != " " for c in trailing):
+        return False
+    for (word, ext), columns in itertools.groupby(
+        trailing, key=lambda c: (untrimmed.attr_at(c), untrimmed.ext_at(c))
+    ):
+        if word or ext is not None:
+            run = list(columns)
+            row.clear_range(run[0], run[-1] + 1, word, ext)
+    return True
+
+
 def _apply_wide_spacer_heads(
     decoded_rows: list[_Row],
     *,
@@ -919,6 +947,15 @@ def _apply_wide_spacer_heads(
                 cur_r.wrapped = True
 
 
+@dataclass(frozen=True, slots=True)
+class _DecodedCaptureRows:
+    rows: list[_Row]
+    flags: list[TmuxLineFlags]
+    exact_wraps: bool
+    saw_tab: bool
+    exact_trailing: bool
+
+
 def _decode_capture_rows(
     raw_lines: list[str],
     *,
@@ -926,12 +963,12 @@ def _decode_capture_rows(
     tabstops: tuple[int, ...],
     flagged: bool,
     trim_trailing: bool = False,
+    untrimmed_capture: CaptureInput | None = None,
     joined_capture: CaptureInput | None,
-    stripped_trailing: int = 0,
     profile: Profile,
     policy: Policy,
     limits: Limits,
-) -> tuple[list[_Row], list[TmuxLineFlags], bool, bool]:
+) -> _DecodedCaptureRows:
     """Decode captured SGR/text lines into grid ``_Row`` objects and line flags.
 
     Examples
@@ -939,7 +976,7 @@ def _decode_capture_rows(
     >>> from libvt.config import DEFAULT_LIMITS
     >>> from libvt.contrib.tmux.capture import _decode_capture_rows
     >>> from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY, TMUX_PROFILE
-    >>> rows, flags, exact, saw_tab = _decode_capture_rows(
+    >>> decoded = _decode_capture_rows(
     ...     ["- ok"],
     ...     cols=6,
     ...     tabstops=(),
@@ -949,8 +986,8 @@ def _decode_capture_rows(
     ...     policy=TMUX_CAPTURE_POLICY,
     ...     limits=DEFAULT_LIMITS,
     ... )
-    >>> len(rows), exact, saw_tab
-    (1, True, False)
+    >>> len(decoded.rows), decoded.exact_wraps, decoded.exact_trailing
+    (1, True, True)
     """
     flags_list: list[TmuxLineFlags] = []
     bodies: list[str] = []
@@ -963,29 +1000,51 @@ def _decode_capture_rows(
         flags_list = [TmuxLineFlags.NONE] * len(raw_lines)
         bodies = list(raw_lines)
 
-    scratch = Terminal(
-        rows=1,
-        cols=cols,
-        scrollback=0,
-        profile=profile,
-        policy=policy,
-        limits=limits,
-    )
-    scratch.modes.set_mode(Mode.DECAWM, enabled=False)
-    # Pre-seed G0='B' and G1='0' on the capture scratch decoder so bare
-    # 0x0e / 0x0f (SO / SI) emitted by tmux grid_string_cells_code decode ACS.
-    scratch._g_sets = ["B", "0", "B", "B"]
-    scratch._gl = 0
+    def make_sink() -> _CaptureRowSink:
+        scratch = Terminal(
+            rows=1,
+            cols=cols,
+            scrollback=0,
+            profile=profile,
+            policy=policy,
+            limits=limits,
+        )
+        scratch.modes.set_mode(Mode.DECAWM, enabled=False)
+        # tmux emits bare SO/SI for ACS and assumes G1 is the drawing set.
+        scratch._g_sets = ["B", "0", "B", "B"]
+        scratch._gl = 0
+        return _CaptureRowSink(scratch, cols, tabstops)
 
     line_parser = Parser(limits=limits)
-    sink = _CaptureRowSink(scratch, cols, tabstops)
+    sink = make_sink()
+    companion = (
+        _split_capture_lines(untrimmed_capture)
+        if untrimmed_capture is not None
+        else None
+    )
+    exact_trailing = companion is None or len(companion) == len(bodies)
+    untrimmed_sink = make_sink() if companion is not None and exact_trailing else None
     decoded_rows: list[_Row] = []
-    for body in bodies:
-        scratch_row = scratch.screen._rows[0]
-        scratch_row.reset_blank(cols)
-        scratch._set_cursor(scratch.screen, 0, 0, pending_wrap=False)
-        line_parser.reset()
-        line_parser.feed_to(body.encode("utf-8", errors="surrogateescape"), sink)
+    for idx, body in enumerate(bodies):
+        scratch_row = sink.read_row(body, line_parser)
+        if companion is not None and untrimmed_sink is not None:
+            other_flags, other_body = (
+                parse_flagged_line(companion[idx])
+                if flagged
+                else (TmuxLineFlags.NONE, companion[idx])
+            )
+            other_row = untrimmed_sink.read_row(other_body, line_parser)
+            if other_flags != flags_list[idx] or not _restore_trailing_cells(
+                scratch_row, other_row
+            ):
+                exact_trailing = False
+        elif trim_trailing:
+            exact_trailing &= scratch_row.text_used == cols
+        elif (
+            scratch_row.text_used
+            and scratch_row.char_at(scratch_row.text_used - 1) == " "
+        ):
+            exact_trailing = False
         decoded_rows.append(scratch_row.clone())
 
     row_wraps: list[bool]
@@ -1002,7 +1061,6 @@ def _decode_capture_rows(
         inferred = _infer_wraps_from_joined(
             plain_texts,
             joined_capture,
-            stripped_trailing=stripped_trailing,
             trim_trailing=trim_trailing,
             cols=cols,
             tabstops=tabstops,
@@ -1029,7 +1087,10 @@ def _decode_capture_rows(
         trim_trailing=trim_trailing,
         inferred_spacers=inferred_spacers,
     )
-    return decoded_rows, flags_list, exact_wraps, sink.saw_tab
+    saw_tab = sink.saw_tab or (untrimmed_sink is not None and untrimmed_sink.saw_tab)
+    return _DecodedCaptureRows(
+        decoded_rows, flags_list, exact_wraps, saw_tab, exact_trailing
+    )
 
 
 def _install_rows_into_screen(
@@ -1039,6 +1100,7 @@ def _install_rows_into_screen(
     *,
     rows: int,
     cols: int,
+    history_rows: int | None = None,
 ) -> list[PromptZone]:
     """Split *decoded_rows* into *target* history + viewport and extract prompts.
 
@@ -1051,7 +1113,7 @@ def _install_rows_into_screen(
     []
     """
     total = len(decoded_rows)
-    hist_count = max(0, total - rows)
+    hist_count = max(0, total - rows) if history_rows is None else history_rows
     target._history.clear()
     maxlen = target._history.maxlen
     keep_hist = min(hist_count, maxlen) if (maxlen is not None and maxlen > 0) else 0
@@ -1091,67 +1153,6 @@ def _install_rows_into_screen(
     return zones
 
 
-def _populate_screen_from_lines(
-    target: Screen,
-    raw_lines: list[str],
-    *,
-    rows: int,
-    cols: int,
-    tabstops: tuple[int, ...],
-    flagged: bool,
-    trim_trailing: bool = False,
-    joined_capture: CaptureInput | None,
-    stripped_trailing: int = 0,
-    profile: Profile,
-    policy: Policy,
-    limits: Limits,
-) -> tuple[tuple[TmuxLineFlags, ...], bool, list[PromptZone], bool]:
-    """Decode *raw_lines* and install history, viewport, and prompt zones on *target*.
-
-    Examples
-    --------
-    >>> from libvt.config import DEFAULT_LIMITS
-    >>> from libvt.contrib.tmux.capture import _populate_screen_from_lines
-    >>> from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY, TMUX_PROFILE
-    >>> from libvt.screen import Screen
-    >>> scr = Screen(rows=2, cols=6, scrollback=4)
-    >>> flags, exact, zones, saw_tab = _populate_screen_from_lines(
-    ...     scr,
-    ...     ["- hi"],
-    ...     rows=2,
-    ...     cols=6,
-    ...     tabstops=(),
-    ...     flagged=True,
-    ...     joined_capture=None,
-    ...     profile=TMUX_PROFILE,
-    ...     policy=TMUX_CAPTURE_POLICY,
-    ...     limits=DEFAULT_LIMITS,
-    ... )
-    >>> exact, zones, saw_tab
-    (True, [], False)
-    """
-    decoded_rows, flags_list, exact_wraps, saw_tab = _decode_capture_rows(
-        raw_lines,
-        cols=cols,
-        tabstops=tabstops,
-        flagged=flagged,
-        trim_trailing=trim_trailing,
-        joined_capture=joined_capture,
-        stripped_trailing=stripped_trailing,
-        profile=profile,
-        policy=policy,
-        limits=limits,
-    )
-    zones = _install_rows_into_screen(
-        target,
-        decoded_rows,
-        flags_list,
-        rows=rows,
-        cols=cols,
-    )
-    return tuple(flags_list), exact_wraps, zones, saw_tab
-
-
 def _validate_history_lines(history_lines: int | None) -> int | None:
     if history_lines is None:
         return None
@@ -1174,10 +1175,12 @@ def decode_tmux_capture(
     history_lines: int | None = None,
     flagged: bool = False,
     trim_trailing: bool = False,
+    untrimmed_capture: CaptureInput | None = None,
     joined_capture: CaptureInput | None = None,
     saved_primary_capture: CaptureInput | None = None,
     saved_primary_flagged: bool | None = None,
     saved_primary_trim_trailing: bool | None = None,
+    saved_primary_untrimmed_capture: CaptureInput | None = None,
     saved_primary_joined_capture: CaptureInput | None = None,
     post_metadata: TmuxPaneMetadata | str | None = None,
     tmux_version: tuple[int, int] | str | None = None,
@@ -1222,7 +1225,11 @@ def decode_tmux_capture(
         ``True`` when *captured* includes ``capture-pane -F`` line prefixes.
     trim_trailing : bool
         ``True`` when *captured* used ``capture-pane -N -T`` (``tmux >= 3.4``)
-        to stop at ``gl->cellused`` without empty-cell padding.
+        to record the written extent. Styled cells beyond it need a companion.
+    untrimmed_capture : CaptureInput | None
+        Optional ``capture-pane -e -p -N`` output from the same pane state.
+        Use the same line range and ``-F`` setting as *captured* and omit
+        ``-T``. Supplies trailing cell styles when *trim_trailing* is ``True``.
     joined_capture : CaptureInput | None
         Optional ``capture-pane -S - -E - -e -p -J`` output used to infer soft
         wraps on ``tmux < 3.8`` when ``flagged=False``.
@@ -1236,6 +1243,8 @@ def decode_tmux_capture(
     saved_primary_trim_trailing : bool | None
         Whether *saved_primary_capture* used ``-T`` (defaults to
         *trim_trailing*).
+    saved_primary_untrimmed_capture : CaptureInput | None
+        Untrimmed companion from the same saved primary grid and line range.
     saved_primary_joined_capture : CaptureInput | None
         Optional ``capture-pane -a -q -S - -E - -e -p -J`` companion capture
         for *saved_primary_capture* when ``saved_primary_flagged`` is ``False``.
@@ -1258,6 +1267,11 @@ def decode_tmux_capture(
     TmuxCaptureResult
         Reconstructed terminal, immutable snapshot, completeness report, and
         parsed per-line flags.
+
+    Raises
+    ------
+    ValueError
+        When an untrimmed companion has no corresponding ``-T`` capture.
 
     References
     ----------
@@ -1282,6 +1296,19 @@ def decode_tmux_capture(
     """
     eff_hist_req = _validate_history_lines(history_lines)
     legacy_width = tmux_version is None or parse_tmux_version(tmux_version) < (3, 5)
+    prim_trim = (
+        trim_trailing
+        if saved_primary_trim_trailing is None
+        else saved_primary_trim_trailing
+    )
+    if untrimmed_capture is not None and not trim_trailing:
+        msg = "untrimmed_capture requires trim_trailing=True"
+        raise ValueError(msg)
+    if saved_primary_untrimmed_capture is not None and (
+        saved_primary_capture is None or not prim_trim
+    ):
+        msg = "saved_primary_untrimmed_capture requires a saved -T capture"
+        raise ValueError(msg)
     fallback_sb = 2_000 if scrollback is None else scrollback
     if isinstance(metadata, str):
         meta = TmuxPaneMetadata.from_format_line(metadata)
@@ -1324,66 +1351,69 @@ def decode_tmux_capture(
 
     raw_lines = _split_capture_lines(captured)
     unverified_width = legacy_width and _has_widening_selector(raw_lines)
-    stripped_trailing = 0
     expected_hist = (
         meta.history_size
         if eff_hist_req is None
         else min(meta.history_size, eff_hist_req)
     )
+    active_coverage = len(raw_lines) >= expected_hist + eff_rows
+    captured_history = max(0, len(raw_lines) - eff_rows)
+    # Standalone line lists can lose blank rows at stdout's end. Retain their
+    # known history prefix for display while reporting the uncovered rows.
     if (
-        metadata is not None
-        and not flagged
-        and expected_hist > 0
-        and len(raw_lines) >= expected_hist
-        and len(raw_lines) < expected_hist + eff_rows
+        not flagged
+        and untrimmed_capture is None
+        and not isinstance(captured, (str, bytes, bytearray))
+        and captured_history < expected_hist <= len(raw_lines)
     ):
-        stripped_trailing = expected_hist + eff_rows - len(raw_lines)
-        raw_lines.extend([""] * stripped_trailing)
-    saw_tabs = False
+        captured_history = expected_hist
+    decoded = _decode_capture_rows(
+        raw_lines,
+        cols=eff_cols,
+        tabstops=tabstops,
+        flagged=flagged,
+        trim_trailing=trim_trailing,
+        untrimmed_capture=untrimmed_capture,
+        joined_capture=joined_capture,
+        profile=profile,
+        policy=policy,
+        limits=limits,
+    )
+    exact_wraps = decoded.exact_wraps
+    exact_trailing = decoded.exact_trailing
+    saw_tabs = decoded.saw_tab
+    saved_coverage = True
     if meta.alternate_on:
-        all_rows, all_flags, exact_wraps, saw_tabs = _decode_capture_rows(
-            raw_lines,
-            cols=eff_cols,
-            tabstops=tabstops,
-            flagged=flagged,
-            trim_trailing=trim_trailing,
-            joined_capture=joined_capture,
-            stripped_trailing=stripped_trailing,
-            profile=profile,
-            policy=policy,
-            limits=limits,
-        )
-        alt_split = max(0, len(all_rows) - eff_rows)
-        prim_hist_rows = all_rows[:alt_split]
-        prim_hist_flags = all_flags[:alt_split]
-        alt_view_rows = all_rows[alt_split:]
-        alt_view_flags = all_flags[alt_split:]
+        alt_split = captured_history
+        prim_hist_rows = decoded.rows[:alt_split]
+        prim_hist_flags = decoded.flags[:alt_split]
+        alt_view_rows = decoded.rows[alt_split:]
+        alt_view_flags = decoded.flags[alt_split:]
 
         if saved_primary_capture is not None:
             prim_lines = _split_capture_lines(saved_primary_capture)
             if legacy_width and not unverified_width:
                 unverified_width = _has_widening_selector(prim_lines)
+            saved_coverage = len(prim_lines) == eff_rows
             prim_flagged = (
                 flagged if saved_primary_flagged is None else saved_primary_flagged
             )
-            prim_trim = (
-                trim_trailing
-                if saved_primary_trim_trailing is None
-                else saved_primary_trim_trailing
-            )
-            saved_rows, saved_flags, saved_exact, saved_tabs = _decode_capture_rows(
+            saved = _decode_capture_rows(
                 prim_lines,
                 cols=eff_cols,
                 tabstops=tabstops,
                 flagged=prim_flagged,
                 trim_trailing=prim_trim,
+                untrimmed_capture=saved_primary_untrimmed_capture,
                 joined_capture=saved_primary_joined_capture,
                 profile=profile,
                 policy=policy,
                 limits=limits,
             )
-            exact_wraps = exact_wraps and saved_exact
-            saw_tabs = saw_tabs or saved_tabs
+            saved_rows, saved_flags = saved.rows, saved.flags
+            exact_wraps = exact_wraps and saved.exact_wraps
+            exact_trailing = exact_trailing and saved.exact_trailing
+            saw_tabs = saw_tabs or saved.saw_tab
             if prim_hist_rows:
                 had_first_saved = bool(saved_rows)
                 if len(saved_rows) < eff_rows:
@@ -1467,20 +1497,15 @@ def decode_tmux_capture(
         )
         line_flags = tuple(alt_view_flags)
     else:
-        line_flags, exact_wraps, zones, saw_tabs = _populate_screen_from_lines(
+        zones = _install_rows_into_screen(
             term.screens.primary,
-            raw_lines,
+            decoded.rows,
+            decoded.flags,
             rows=eff_rows,
             cols=eff_cols,
-            tabstops=tabstops,
-            flagged=flagged,
-            trim_trailing=trim_trailing,
-            joined_capture=joined_capture,
-            stripped_trailing=stripped_trailing,
-            profile=profile,
-            policy=policy,
-            limits=limits,
+            history_rows=captured_history,
         )
+        line_flags = tuple(decoded.flags)
         for z in zones:
             term._prompt_zones.append(z)
 
@@ -1593,9 +1618,15 @@ def decode_tmux_capture(
         unexposed.add("historical_tabstops")
     if meta.bracketed_paste_flag is None:
         unexposed.add("bracketed_paste_flag")
+    complete_rows = active_coverage and saved_coverage
+    exact_wraps = exact_wraps and complete_rows
+    if not complete_rows:
+        unexposed.add("capture_rows")
+    if not exact_trailing:
+        unexposed.add("trailing_cells")
     if not exact_wraps:
         unexposed.add("soft_wraps")
-    if meta.alternate_on and saved_primary_capture is None:
+    if meta.alternate_on and (saved_primary_capture is None or not saved_coverage):
         unexposed.add("saved_primary_screen")
 
     exact_gen = (
@@ -1611,7 +1642,9 @@ def decode_tmux_capture(
         == (meta.cols, meta.rows, meta.alternate_on, meta.history_size)
     )
     completeness = CaptureCompleteness(
-        exact_cells=not (saw_tabs or unverified_width),
+        exact_cells=(
+            not (saw_tabs or unverified_width) and exact_trailing and complete_rows
+        ),
         exact_wraps=exact_wraps,
         exact_generation_bracket=exact_gen,
         unexposed_fields=frozenset(unexposed),
@@ -1642,7 +1675,8 @@ class TmuxCaptureCommand:
     flagged : bool
         ``True`` when ``capture-pane -F`` is included (``tmux >= 3.7``).
     trim_trailing : bool
-        ``True`` when ``capture-pane -T`` is included (``tmux >= 3.4``).
+        ``True`` when the bundle includes paired captures with and without
+        ``-T`` (``tmux >= 3.4``).
     has_joined : bool
         ``True`` when companion ``capture-pane -J`` sections are included
         (``tmux < 3.7``).
@@ -1713,6 +1747,9 @@ class TmuxCaptureCommand:
         ...         "NONCE_1234:CAPTURE",
         ...         "- ok",
         ...         "- ",
+        ...         "NONCE_1234:UNTRIMMED",
+        ...         "- ok      ",
+        ...         "- ",
         ...         "NONCE_1234:POST:8\t2\t0\t0",
         ...     ]
         ... )
@@ -1726,17 +1763,22 @@ class TmuxCaptureCommand:
             msg = "missing tmux capture bundle PRE header"
             raise ValueError(msg)
 
-        expected_markers: list[str] = [f"{self.nonce}:CAPTURE"]
+        sections = ["CAPTURE"]
+        if self.trim_trailing:
+            sections.append("UNTRIMMED")
         if self.has_joined:
-            expected_markers.append(f"{self.nonce}:JOINED")
+            sections.append("JOINED")
         if self.include_saved_primary:
-            expected_markers.append(f"{self.nonce}:SAVED")
+            sections.append("SAVED")
+            if self.trim_trailing:
+                sections.append("SAVED_UNTRIMMED")
             if self.has_joined:
-                expected_markers.append(f"{self.nonce}:SAVED_JOINED")
+                sections.append("SAVED_JOINED")
 
-        marker_indices: dict[str, int] = {}
+        starts = []
         search_from = 1
-        for marker in expected_markers:
+        for section in sections:
+            marker = f"{self.nonce}:{section}"
             found = -1
             for idx in range(search_from, len(lines)):
                 if lines[idx] == marker:
@@ -1745,7 +1787,7 @@ class TmuxCaptureCommand:
             if found < 0:
                 msg = f"missing tmux capture bundle marker: {marker}"
                 raise ValueError(msg)
-            marker_indices[marker] = found
+            starts.append(found)
             search_from = found + 1
 
         post_idx = -1
@@ -1757,8 +1799,7 @@ class TmuxCaptureCommand:
             msg = "missing tmux capture bundle POST footer"
             raise ValueError(msg)
 
-        cap_marker = f"{self.nonce}:CAPTURE"
-        cap_start = marker_indices[cap_marker]
+        cap_start = starts[0]
         pre_raw = "\n".join([lines[0][len(pre_prefix) :], *lines[1:cap_start]])
         post_raw = "\n".join(
             [lines[post_idx][len(post_prefix) :], *lines[post_idx + 1 :]]
@@ -1766,47 +1807,39 @@ class TmuxCaptureCommand:
         pre_meta = TmuxPaneMetadata.from_format_line(pre_raw)
         post_meta = TmuxPaneMetadata.from_format_line(post_raw)
 
-        ordered_stops = [
-            *(marker_indices[m] for m in expected_markers[1:]),
-            post_idx,
-        ]
-        cap_lines = lines[cap_start + 1 : ordered_stops[0]]
-        stop_cursor = 0
-        joined_lines: list[str] | None = None
-        if self.has_joined:
-            j_idx = marker_indices[f"{self.nonce}:JOINED"]
-            stop_cursor += 1
-            joined_lines = lines[j_idx + 1 : ordered_stops[stop_cursor]]
-
-        saved_lines: list[str] | None = None
-        saved_joined_lines: list[str] | None = None
-        if self.include_saved_primary:
-            s_idx = marker_indices[f"{self.nonce}:SAVED"]
-            stop_cursor += 1
-            raw_saved = lines[s_idx + 1 : ordered_stops[stop_cursor]]
-            if self.has_joined:
-                sj_idx = marker_indices[f"{self.nonce}:SAVED_JOINED"]
-                stop_cursor += 1
-                raw_saved_j = lines[sj_idx + 1 : ordered_stops[stop_cursor]]
-            else:
-                raw_saved_j = None
-            if pre_meta.alternate_on and not (self.flagged and raw_saved == [""]):
-                saved_lines = raw_saved
-                saved_joined_lines = raw_saved_j
+        captures = {
+            section: lines[start + 1 : end]
+            for section, start, end in zip(
+                sections, starts, [*starts[1:], post_idx], strict=True
+            )
+        }
+        saved_lines = captures.get("SAVED") if pre_meta.alternate_on else None
+        saved_untrimmed = (
+            captures.get("SAVED_UNTRIMMED") if saved_lines is not None else None
+        )
+        if self.flagged:
+            if saved_lines == [""]:
+                saved_lines = []
+            if saved_untrimmed == [""]:
+                saved_untrimmed = []
 
         return decode_tmux_capture(
-            cap_lines,
+            captures["CAPTURE"],
             metadata=pre_meta,
             post_metadata=post_meta,
             scrollback=scrollback,
             history_lines=self.history_lines,
             flagged=self.flagged,
             trim_trailing=self.trim_trailing,
-            joined_capture=joined_lines,
+            untrimmed_capture=captures.get("UNTRIMMED"),
+            joined_capture=captures.get("JOINED"),
             saved_primary_capture=saved_lines,
             saved_primary_flagged=self.flagged,
             saved_primary_trim_trailing=self.trim_trailing,
-            saved_primary_joined_capture=saved_joined_lines,
+            saved_primary_untrimmed_capture=saved_untrimmed,
+            saved_primary_joined_capture=(
+                captures.get("SAVED_JOINED") if saved_lines is not None else None
+            ),
             tmux_version=self.tmux_version,
             profile=tmux_profile(self.tmux_version) if profile is None else profile,
             policy=policy,
@@ -1836,12 +1869,12 @@ def build_tmux_capture_command(
 ) -> TmuxCaptureCommand:
     r"""Build a single-invocation ``tmux`` command chaining metadata and capture.
 
-    Chains ``display-message`` and ``capture-pane -S - -E - -e -p -N -T -F`` on
-    ``tmux >= 3.7`` (falling back to ``-e -p -N -T`` + ``-e -p -J`` on
-    ``3.4``-``3.6`` and ``-e -p -N`` + ``-e -p -J`` on ``3.3a``) inside one
-    atomic ``tmux`` command-queue batch so pane output cannot drift between
-    commands and trailing blank viewport rows are preserved ahead of the
-    closing ``POST`` footer.
+    Chains metadata and ``capture-pane -e -p -N`` in one tmux command queue.
+    From tmux 3.4, a companion ``-T`` capture establishes the written extent
+    while the untrimmed capture retains trailing cell styles. From tmux 3.7
+    the captures use ``-F`` for wrap flags. Older versions add a ``-J``
+    capture to infer wraps. A closing ``POST`` footer preserves trailing
+    blank viewport rows in line-based stdout.
 
     Parameters
     ----------
@@ -1910,12 +1943,10 @@ def build_tmux_capture_command(
     )
     start_arg = "-" if eff_hist is None else ("0" if eff_hist == 0 else f"-{eff_hist}")
 
-    cap_flags: list[str] = ["-S", start_arg, "-E", "-", "-e", "-p", "-N"]
-    if trim_trailing:
-        cap_flags.append("-T")
+    untrimmed_flags = ["-S", start_arg, "-E", "-", "-e", "-p", "-N"]
     if flagged:
-        cap_flags.append("-F")
-
+        untrimmed_flags.append("-F")
+    cap_flags = [*untrimmed_flags, "-T"] if trim_trailing else untrimmed_flags
     joined_flags = ["-S", start_arg, "-E", "-", "-e", "-p", "-J"]
 
     argv: list[str] = [
@@ -1923,62 +1954,36 @@ def build_tmux_capture_command(
         "-p",
         *t_args,
         f"{eff_nonce}:PRE:{TMUX_METADATA_FORMAT}",
-        ";",
-        "display-message",
-        "-p",
-        *t_args,
-        f"{eff_nonce}:CAPTURE",
-        ";",
-        "capture-pane",
-        *cap_flags,
-        *t_args,
     ]
+
+    def append_capture(section: str, flags: list[str], *, saved: bool = False) -> None:
+        saved_args = ("-a", "-q") if saved else ()
+        argv.extend(
+            [
+                ";",
+                "display-message",
+                "-p",
+                *t_args,
+                f"{eff_nonce}:{section}",
+                ";",
+                "capture-pane",
+                *saved_args,
+                *flags,
+                *t_args,
+            ]
+        )
+
+    append_capture("CAPTURE", cap_flags)
+    if trim_trailing:
+        append_capture("UNTRIMMED", untrimmed_flags)
     if has_joined:
-        argv.extend(
-            [
-                ";",
-                "display-message",
-                "-p",
-                *t_args,
-                f"{eff_nonce}:JOINED",
-                ";",
-                "capture-pane",
-                *joined_flags,
-                *t_args,
-            ]
-        )
+        append_capture("JOINED", joined_flags)
     if include_saved_primary:
-        argv.extend(
-            [
-                ";",
-                "display-message",
-                "-p",
-                *t_args,
-                f"{eff_nonce}:SAVED",
-                ";",
-                "capture-pane",
-                "-a",
-                "-q",
-                *cap_flags,
-                *t_args,
-            ]
-        )
+        append_capture("SAVED", cap_flags, saved=True)
+        if trim_trailing:
+            append_capture("SAVED_UNTRIMMED", untrimmed_flags, saved=True)
         if has_joined:
-            argv.extend(
-                [
-                    ";",
-                    "display-message",
-                    "-p",
-                    *t_args,
-                    f"{eff_nonce}:SAVED_JOINED",
-                    ";",
-                    "capture-pane",
-                    "-a",
-                    "-q",
-                    *joined_flags,
-                    *t_args,
-                ]
-            )
+            append_capture("SAVED_JOINED", joined_flags, saved=True)
     argv.extend(
         [
             ";",
