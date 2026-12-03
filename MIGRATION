@@ -86,6 +86,26 @@ Use an explicit `max_bytes=64` to retain the former minimum. An eight-byte
 limit now retains eight bytes. Pass zero to count bytes without storing
 them. Negative limits raise `ValueError` before a PTY child starts.
 
+### Missing tmux paste and tab metadata
+
+Read `result.metadata.bracketed_paste_flag` before sending a paste to
+a late-attached pane. To distinguish unknown from disabled, branch on
+`None` first. The input encoder still emits plain text for both cases.
+
+```python
+# Before
+paste_disabled = not result.metadata.bracketed_paste_flag
+
+# After
+flag = result.metadata.bracketed_paste_flag
+paste_disabled = flag is False
+paste_unknown = flag is None
+```
+
+A known empty ruler is now `()`. A missing ruler remains `None`.
+Inspect `result.completeness.unexposed_fields` for
+`historical_tabstops` before relying on reconstructed cell coordinates.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

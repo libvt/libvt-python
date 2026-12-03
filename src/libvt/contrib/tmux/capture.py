@@ -217,8 +217,9 @@ class TmuxPaneMetadata:
         ``DECAWM`` autowrap mode (``#{wrap_flag}``).
     keypad_cursor_flag : bool
         ``DECCKM`` application cursor keys (``#{keypad_cursor_flag}``).
-    bracketed_paste_flag : bool
-        ``?2004`` bracketed paste mode (``#{bracket_paste_flag}``).
+    bracketed_paste_flag : bool | None
+        Whether mode 2004 is enabled, from ``#{bracket_paste_flag}`` or
+        the private modes list. ``None`` means the server supplied neither.
     mouse_standard_flag : bool
         ``?1000`` VT200 mouse reporting (``#{mouse_standard_flag}``).
     mouse_button_flag : bool
@@ -232,8 +233,8 @@ class TmuxPaneMetadata:
     private_modes : frozenset[int]
         DEC private mode numbers parsed from ``#{pane_private_modes}``.
     pane_tabs : tuple[int, ...] | None
-        Sorted zero-based tabstop columns from ``#{pane_tabs}``, or ``None`` to
-        use standard 8-column tabstops.
+        Current zero-based tabstop columns. An empty tuple means all stops
+        were cleared. With no field (``None``), capture uses 8-column stops.
     history_size : int
         Current scrollback line count (``#{history_size}``).
     history_limit : int
@@ -273,7 +274,7 @@ class TmuxPaneMetadata:
     origin_flag: bool = False
     wrap_flag: bool = True
     keypad_cursor_flag: bool = False
-    bracketed_paste_flag: bool = False
+    bracketed_paste_flag: bool | None = None
     mouse_standard_flag: bool = False
     mouse_button_flag: bool = False
     mouse_any_flag: bool = False
@@ -291,6 +292,11 @@ class TmuxPaneMetadata:
     modify_other_keys: int = 0
     cwd: str = ""
     title: str = ""
+
+    def __post_init__(self) -> None:
+        """Use the private modes list when the direct paste flag is missing."""
+        if self.bracketed_paste_flag is None and self.private_modes:
+            object.__setattr__(self, "bracketed_paste_flag", 2004 in self.private_modes)
 
     @property
     def pending_wrap(self) -> bool:
@@ -344,7 +350,8 @@ class TmuxPaneMetadata:
         cursor_blink_raw = ""
         keypad_raw = ""
         key_mode_raw = ""
-        if cleaned.count("\t") >= 30:
+        separators = cleaned.count("\t")
+        if separators >= 30:
             cand = cleaned.split("\t", 30)
             if cand[25].strip() in ("", "default", "block", "underline", "bar"):
                 parts = cand
@@ -398,7 +405,7 @@ class TmuxPaneMetadata:
 
         tabs_raw = parts[20].strip()
         tabs: tuple[int, ...] | None = None
-        if tabs_raw:
+        if separators >= 20:
             parsed_tabs: list[int] = []
             for tok in tabs_raw.split(","):
                 t_val = _parse_ascii_uint(tok.strip(), max_val=65_535)
@@ -425,7 +432,7 @@ class TmuxPaneMetadata:
             origin_flag=_opt_bool(parts[11]),
             wrap_flag=_opt_bool(parts[12], default=True),
             keypad_cursor_flag=_opt_bool(parts[13]),
-            bracketed_paste_flag=_opt_bool(parts[14]) or (2004 in priv_modes),
+            bracketed_paste_flag=_opt_bool(parts[14]) if parts[14].strip() else None,
             mouse_standard_flag=_opt_bool(parts[15]) or (1000 in priv_modes),
             mouse_button_flag=_opt_bool(parts[16]) or (1002 in priv_modes),
             mouse_any_flag=_opt_bool(parts[17]) or (1003 in priv_modes),
@@ -459,7 +466,9 @@ class CaptureCompleteness:
     exact_cells : bool
         Whether the capture can certify cell positions and styles. A widening
         emoji presentation selector from a server older than 3.5 leaves its
-        native columns unverified.
+        native columns unverified. A stored tab also makes this ``False``
+        because tmux exposes the current tab stops but omits the tab width
+        used when the pane wrote that row.
     exact_wraps : bool
         ``True`` when soft-wrap flags came from ``-F`` or an exact ``-J``
         companion capture.
@@ -1514,7 +1523,7 @@ def decode_tmux_capture(
     term.modes.set_mode(Mode.DECTCEM, enabled=meta.cursor_visible)
     term.modes.set_mode(Mode.DECCKM, enabled=meta.keypad_cursor_flag)
     term.modes.set_mode(Mode.APPLICATION_KEYPAD, enabled=meta.keypad_flag)
-    term.modes.set_mode(Mode.BRACKETED_PASTE, enabled=meta.bracketed_paste_flag)
+    term.modes.set_mode(Mode.BRACKETED_PASTE, enabled=meta.bracketed_paste_flag is True)
     term.modes.set_mode(Mode.FOCUS_EVENT, enabled=meta.focus_events_flag)
     mouse_flags = {
         code
@@ -1534,6 +1543,7 @@ def decode_tmux_capture(
             47,
             1047,
             1049,
+            2004,
             2026,
         ):
             raw_m = DEC_PRIVATE_MASK | priv_code
@@ -1572,14 +1582,17 @@ def decode_tmux_capture(
     else:
         term._committed_generation += 1
 
-    uncalibrated_tabs = saw_tabs and meta.pane_tabs is None
     unexposed = set(_BASE_UNEXPOSED_FIELDS)
     if meta.cursor_shape is not None:
         unexposed.discard("cursor_shape")
-    if uncalibrated_tabs:
+    if meta.pane_tabs is None:
         unexposed.add("pane_tabs")
     if unverified_width:
         unexposed.add("grapheme_widths")
+    if saw_tabs:
+        unexposed.add("historical_tabstops")
+    if meta.bracketed_paste_flag is None:
+        unexposed.add("bracketed_paste_flag")
     if not exact_wraps:
         unexposed.add("soft_wraps")
     if meta.alternate_on and saved_primary_capture is None:
@@ -1598,7 +1611,7 @@ def decode_tmux_capture(
         == (meta.cols, meta.rows, meta.alternate_on, meta.history_size)
     )
     completeness = CaptureCompleteness(
-        exact_cells=not (uncalibrated_tabs or unverified_width),
+        exact_cells=not (saw_tabs or unverified_width),
         exact_wraps=exact_wraps,
         exact_generation_bracket=exact_gen,
         unexposed_fields=frozenset(unexposed),
