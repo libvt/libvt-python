@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import pathlib
+import selectors
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +17,7 @@ from libvt.config import Profile, UnicodeBehavior
 from libvt.contrib.tmux import (
     TMUX_METADATA_FORMAT,
     TmuxCaptureResult,
+    TmuxCommandBlock,
     TmuxLineFlags,
     TmuxPaneMetadata,
     TmuxPaneSync,
@@ -29,6 +33,36 @@ from libvt.modes import Mode
 from libvt.style import AnsiColor, IndexedColor
 from libvt.testing import serialize_vt_snapshot
 from tests import new_tmux_socket_name
+
+
+def _claim_tmux_batch(sync: TmuxPaneSync, command: str, number: int) -> None:
+    marker = command.splitlines()[0].rsplit(" ", 1)[1].encode("ascii")
+    assert (
+        sync.handle_event(
+            TmuxCommandBlock(
+                timestamp=1, command_number=number, flags=1, lines=(marker,)
+            )
+        )
+        is None
+    )
+
+
+def _ack_tmux_pause(sync: TmuxPaneSync, command: str, number: int) -> str | None:
+    _claim_tmux_batch(sync, command, number)
+    assert (
+        sync.handle_event(
+            TmuxCommandBlock(timestamp=1, command_number=number + 1, flags=1, lines=())
+        )
+        is None
+    )
+    return sync.handle_event(
+        TmuxCommandBlock(
+            timestamp=1,
+            command_number=number + 2,
+            flags=1,
+            lines=(sync.pane_id.encode("ascii"),),
+        )
+    )
 
 
 def test_control_mode_unescape_and_metadata_format_parsing() -> None:
@@ -924,14 +958,12 @@ def test_tmux_control_parser_split_utf8_extended_output_and_live_sync() -> None:
     """``TmuxControlParser`` preserves split UTF-8 and ``TmuxPaneSync`` attaches."""
     from libvt.contrib.tmux import (
         TmuxAttachPhase,
-        TmuxCommandBlock,
         TmuxContinue,
         TmuxControlParser,
         TmuxExit,
         TmuxExtendedOutput,
         TmuxLayoutChange,
         TmuxOutput,
-        TmuxPaneSync,
         TmuxPause,
         TmuxSubscriptionChanged,
     )
@@ -997,12 +1029,22 @@ def test_tmux_control_parser_split_utf8_extended_output_and_live_sync() -> None:
     with pytest.raises(ValueError, match="ascii_digits"):
         TmuxPaneSync("%\u0660")
     err_sync = TmuxPaneSync("%99")
-    _ = err_sync.begin_attach()
+    command = err_sync.begin_attach()
+    unrelated = TmuxCommandBlock(
+        timestamp=1,
+        command_number=1,
+        flags=1,
+        lines=(b"unknown command",),
+        is_error=True,
+    )
+    assert err_sync.handle_event(unrelated) is None
+    assert err_sync.phase == TmuxAttachPhase.PAUSING
+    _claim_tmux_batch(err_sync, command, 2)
     with pytest.raises(ProtocolError, match="%99"):
         err_sync.handle_event(
             TmuxCommandBlock(
                 timestamp=1,
-                command_number=1,
+                command_number=3,
                 flags=1,
                 lines=(b"can't find pane: %99",),
                 is_error=True,
@@ -1020,7 +1062,6 @@ def test_tmux_control_live_pane_sync_with_pending_escape() -> None:
     from libvt.contrib.tmux import (
         TmuxAttachPhase,
         TmuxControlParser,
-        TmuxPaneSync,
     )
 
     sock = new_tmux_socket_name()
@@ -1098,14 +1139,126 @@ def test_tmux_control_live_pane_sync_with_pending_escape() -> None:
         )
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("stage", ["pause", "capture"])
+@pytest.mark.parametrize("missing_first", [True, False])
+def test_tmux_shared_client_command_error_leaves_other_pane_live(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    missing_first: bool,
+) -> None:
+    """Keep a removed pane's error on its own sync in either command order."""
+    from libvt.contrib.tmux import (
+        TmuxAttachPhase,
+        TmuxControlParser,
+        parse_tmux_version,
+    )
+    from libvt.exc import ProtocolError
+
+    binary = shutil.which("tmux")
+    if binary is None or os.name != "posix":
+        pytest.skip("requires tmux with POSIX pipes")
+    version = subprocess.check_output([binary, "-V"], text=True).strip()
+    if parse_tmux_version(version) < (3, 2):
+        pytest.skip("pause-based attach requires tmux 3.2")
+    server = [binary, "-u", "-S", str(tmp_path / "s"), "-f", "/dev/null"]
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+
+    def run(*args: str, check: bool = True) -> str:
+        return subprocess.run(
+            [*server, *args],
+            capture_output=True,
+            check=check,
+            text=True,
+            timeout=5,
+        ).stdout.strip()
+
+    pane_format = ("-d", "-P", "-F", "#{pane_id}")
+    healthy = run(
+        "new-session",
+        *pane_format,
+        "-x",
+        "20",
+        "-y",
+        "7",
+        "printf 'READY\\033[32m中\\033[0m'; sleep 30",
+    )
+    try:
+        run("set-option", "-w", "window-size", "manual")
+        run("resize-window", "-x", "20", "-y", "7")
+        missing = run("split-window", *pane_format, "sleep 30")
+        if stage == "pause":
+            run("kill-pane", "-t", missing)
+        run("set-hook", "-g", "after-display-message", "display-message -p hook")
+        good, bad = (
+            TmuxPaneSync(healthy, tmux_version=version),
+            TmuxPaneSync(missing, tmux_version=version),
+        )
+        panes = (bad, good) if missing_first else (good, bad)
+        parser = TmuxControlParser()
+        errors: dict[str, str] = {}
+        with subprocess.Popen(
+            [*server, "-C", "attach-session"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as client:
+            stdin, stdout = client.stdin, client.stdout
+            assert stdin is not None and stdout is not None
+
+            def send(command: str) -> None:
+                stdin.write(command.encode() + b"\n")
+                stdin.flush()
+
+            try:
+                for pane in panes:
+                    send(pane.begin_attach())
+                with selectors.DefaultSelector() as selector:
+                    selector.register(stdout, selectors.EVENT_READ)
+                    deadline = time.monotonic() + 5
+                    while (
+                        remaining := deadline - time.monotonic()
+                    ) > 0 and selector.select(remaining):
+                        data = os.read(stdout.fileno(), 65536)
+                        if not data:
+                            break
+                        for event in parser.feed(data):
+                            for pane in panes:
+                                try:
+                                    command = pane.handle_event(event)
+                                except ProtocolError as exc:
+                                    errors[pane.pane_id] = str(exc)
+                                    continue
+                                if command is not None:
+                                    if pane is bad and stage == "capture":
+                                        run("kill-pane", "-t", missing)
+                                    send(command)
+                        if all(
+                            pane.phase in (TmuxAttachPhase.FAILED, TmuxAttachPhase.LIVE)
+                            for pane in panes
+                        ):
+                            break
+            finally:
+                client.kill()
+
+        assert errors.keys() == {missing}
+        assert errors[missing].startswith(f"tmux {stage} failed for {missing}")
+        assert bad.phase is TmuxAttachPhase.FAILED and bad.terminal is None
+        assert good.phase is TmuxAttachPhase.LIVE and good.terminal is not None
+        assert good.terminal.lines == ("READY中", "", "", "", "", "", "")
+        assert good.terminal[0, 5].style.fg == AnsiColor.GREEN
+        assert (good.terminal.cursor.row, good.terminal.cursor.col) == (0, 7)
+    finally:
+        run("kill-server", check=False)
+
+
 def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> None:
     """Extended metadata, ``history_lines``, ``%layout-change``, and ``resync``."""
     from libvt.contrib.tmux import (
         TmuxAttachPhase,
-        TmuxCommandBlock,
         TmuxContinue,
         TmuxLayoutChange,
-        TmuxPaneSync,
         TmuxPause,
     )
     from libvt.screen import CursorShape
@@ -1153,11 +1306,9 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     # TmuxPaneSync: attach -> %layout-change V1/V2 -> %pause -> in-place resync.
     sync = TmuxPaneSync("%1", tmux_version="3.8a", history_lines=5)
     cmd1 = sync.begin_attach()
-    marker1 = cmd1.rsplit("'", 2)[1].encode("ascii")
-    cmd2 = sync.handle_event(
-        TmuxCommandBlock(timestamp=1, command_number=1, flags=1, lines=(marker1,))
-    )
+    cmd2 = _ack_tmux_pause(sync, cmd1, 1)
     assert cmd2 is not None and "-S -5" in cmd2
+    _claim_tmux_batch(sync, cmd2, 4)
     nonce1 = cmd2.split(":PRE:", 1)[0].rsplit("'", 1)[1]
     pre1 = (
         "8\t2\t3\t0\t1\t0\t4294967295\t4294967295\t0\t1\t"
@@ -1178,7 +1329,7 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
         [],
         [],
     ]
-    for i, lines_b in enumerate(blocks1, start=2):
+    for i, lines_b in enumerate(blocks1, start=5):
         assert (
             sync.handle_event(
                 TmuxCommandBlock(
@@ -1223,11 +1374,9 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     assert sync.phase == TmuxAttachPhase.PAUSED
     resync_cmd1 = sync.handle_event(TmuxContinue(pane_id="%1"))
     assert resync_cmd1 is not None and sync.phase == TmuxAttachPhase.PAUSING
-    marker2 = resync_cmd1.rsplit("'", 2)[1].encode("ascii")
-    resync_cmd2 = sync.handle_event(
-        TmuxCommandBlock(timestamp=2, command_number=20, flags=1, lines=(marker2,))
-    )
+    resync_cmd2 = _ack_tmux_pause(sync, resync_cmd1, 20)
     assert resync_cmd2 is not None and sync.phase == TmuxAttachPhase.CAPTURING
+    _claim_tmux_batch(sync, resync_cmd2, 23)
     nonce2 = resync_cmd2.split(":PRE:", 1)[0].rsplit("'", 1)[1]
     pre2 = (
         "12\t3\t6\t0\t1\t0\t4294967295\t4294967295\t0\t2\t"
@@ -1248,7 +1397,7 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
         [b"!"],
         [],
     ]
-    for i, lines_b in enumerate(blocks2, start=21):
+    for i, lines_b in enumerate(blocks2, start=24):
         sync.handle_event(
             TmuxCommandBlock(
                 timestamp=2,
@@ -1275,7 +1424,6 @@ def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
     from libvt.contrib.tmux import (
         TmuxAttachPhase,
         TmuxControlParser,
-        TmuxPaneSync,
     )
 
     sock = new_tmux_socket_name()
@@ -1469,10 +1617,8 @@ def test_older_tmux_attach_identifies_one_shot_capture() -> None:
     with pytest.raises(ProtocolError, match=r"3\.2.*build_tmux_capture_command"):
         sync.begin_attach()
     assert sync.phase.value == "unattached"
-    assert (
-        TmuxPaneSync("%0", tmux_version="3.2a")
-        .begin_attach()
-        .startswith("refresh-client -A ")
+    assert "refresh-client -A '%0:pause'" in (
+        TmuxPaneSync("%0", tmux_version="3.2a").begin_attach()
     )
 
 

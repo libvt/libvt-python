@@ -123,6 +123,16 @@ Callers that retain only raw `capture-pane -N -T` rows can pass them to
 `trim_trailing=True`. Supply the matching `-N` rows as
 `untrimmed_capture` to recover erased backgrounds.
 
+### `TmuxPaneSync` control-client writes (#75)
+
+Write the whole string from
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.begin_attach`,
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.resync`, or
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.handle_event` with a final
+newline. Keep the marker and command lines together when sharing stdin.
+If your tests synthesize command replies, echo the marker before the batch
+replies. A successful pause batch ends by printing the target's pane ID.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

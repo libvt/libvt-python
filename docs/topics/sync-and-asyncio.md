@@ -233,6 +233,15 @@ written. Use an attached-client screen to assert the column following
 such a tab. The capture lists `historical_tabstops` in
 `completeness.unexposed_fields`.
 
+Use one `TmuxPaneSync` per pane on a writable control client. Feed each
+event to every sync. For every returned string, append a newline and write
+the complete string to the client's stdin. The first line identifies the
+owner of the replies to the second line. Keep the two lines together when
+other tasks also write to the client. Catch
+{exc}`~libvt.exc.ProtocolError` around each sync's
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.handle_event` call so that the
+other panes receive the same event.
+
 ## Concurrency and thread ownership
 
 Every method call and attribute read on a {class}`~libvt.terminal.Terminal`
