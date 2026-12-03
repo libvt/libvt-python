@@ -299,3 +299,117 @@ def test_del_flushes_incomplete_utf8_and_colon_subparams_restricted() -> None:
         assert (over_vt.cursor.row, over_vt.cursor.col) == (2, 3)
         over_vt.feed(b"\x1b[" + (b"0;" * 31) + b"1:2mZ")
         assert over_vt[2, 3].style.bold is False
+
+
+@pytest.mark.parametrize(
+    ("method", "wire"),
+    [
+        ("on_osc", b"\x1b]2;title\x07"),
+        ("on_osc", b"\x1b]2;title\x1b\\"),
+        ("on_osc", b"\x9d2;title\x9c"),
+        ("on_dcs", b"\x1bPqdata\x1b\\"),
+        ("on_apc", b"\x1b_data\x1b\\"),
+        ("on_window_rename", b"\x1bkname\x1b\\"),
+        ("on_esc", b"\x1b7"),
+        ("on_esc", b"\x1b(B"),
+        ("on_csi", b"\x1b[31m"),
+        ("on_csi", b"\x1b[2 q"),
+    ],
+)
+@pytest.mark.parametrize("split", [False, True])
+def test_completed_dispatch_survives_raised_sink(
+    method: str, wire: bytes, split: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A completed control leaves ground before the external action can raise."""
+    from libvt.parser import _ListSink
+
+    parser = Parser(encoding="latin-1", tmux_window_rename=True)
+    sink = _ListSink()
+
+    def reject(*args: object) -> None:
+        msg = "sink refused completed action"
+        raise LookupError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_ListSink, method, reject, raising=False)
+        if split:
+            for byte in wire[:-1]:
+                parser.feed_to(bytes((byte,)), sink)
+            wire = wire[-1:]
+        with pytest.raises(LookupError, match="sink refused"):
+            parser.feed_to(wire, sink)
+    assert parser.state == ParserState.GROUND
+    assert parser.feed(b"NEXT") == [Print("NEXT")]
+
+
+def test_raised_title_callback_allows_the_next_feed() -> None:
+    """Preserve the accepted title and let a later styled CJK packet render."""
+    from libvt.events import Event
+
+    def reject(_: Event) -> None:
+        msg = "title observer stopped"
+        raise RuntimeError(msg)
+
+    term = libvt.Terminal(rows=2, cols=4, on_event=reject)
+    before = term.committed
+    with pytest.raises(RuntimeError, match="title observer"):
+        term.feed(b"\x1b]2;receipt\x07")
+    term.feed(b"\x1b[32m" + "界Z".encode())
+    assert (term.title, term.parser_state) == ("receipt", ParserState.GROUND)
+    assert term.lines == ("界Z", "")
+    assert (term.cursor.row, term.cursor.col, term[0].wrapped) == (0, 3, False)
+    assert [term[0, i].style.fg for i in range(3)] == [2, 2, 2]
+    assert before.lines == ("", "")
+
+
+def test_sink_failure_inside_csi_preserves_partial_sequence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An embedded C0 action leaves the still-open CSI intact."""
+    from libvt.parser import _ListSink
+
+    parser = Parser()
+
+    def reject(*args: object) -> None:
+        msg = "embedded bell"
+        raise LookupError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_ListSink, "on_execute", reject)
+        with pytest.raises(LookupError, match="embedded bell"):
+            parser.feed_to(b"\x1b[3\x07", _ListSink())
+    assert parser.state == ParserState.CSI_PARAM
+    assert parser.feed(b"1mX") == Parser().feed(b"\x1b[31mX")
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_implicit_osc_callback_failure_recovers_before_next_escape(split: bool) -> None:
+    """Commit the title before the next escape starts under abort dispatch."""
+    from libvt.config import Policy
+    from libvt.events import Event
+
+    def reject(_: Event) -> None:
+        msg = "title observer stopped"
+        raise LookupError(msg)
+
+    policy = Policy(abort_dispatch_osc=True)
+    term = libvt.Terminal(rows=2, cols=8, policy=policy, on_event=reject)
+    term.feed(b"ab")
+    original = term.committed
+    wire = b"\x1b]2;receipt\x1bc"
+    if split:
+        for byte in wire[:-1]:
+            term.feed(bytes((byte,)))
+    with pytest.raises(LookupError, match="title observer"):
+        term.feed(wire[-1:] if split else wire)
+    assert (term.parser_state, term.title) == (ParserState.GROUND, "receipt")
+    term.feed(b"NEXT")
+    assert (term.lines, term.cursor.col, original.lines) == (
+        ("abNEXT", ""),
+        6,
+        ("ab", ""),
+    )
+
+    accepting = libvt.Terminal(rows=2, cols=8, policy=policy)
+    accepting.feed(b"ab" + wire + b"Z")
+    assert (accepting.lines, accepting.cursor.col) == (("Z", ""), 1)
