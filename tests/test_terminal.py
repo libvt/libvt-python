@@ -1247,3 +1247,30 @@ def test_committed_appearance_sync_hold_set_theme_2031_and_decsnm() -> None:
     term.feed(b"\x1bc")
     assert term.modes.is_set(Mode.DECSCNM) is False
     assert term.appearance.scheme == ColorScheme.LIGHT
+
+
+@pytest.mark.parametrize("sgr", [b"48;2;22;179;205", b"38;2;22;179;205;7"])
+def test_concealed_html_keeps_the_cell_background(sgr: bytes) -> None:
+    """The painted cell contains the hidden, decorated linked glyph."""
+    from xml.etree import ElementTree
+
+    term = libvt.Terminal(rows=1, cols=4)
+    before = term.committed
+    term.feed(b"\x1b[" + sgr + b"mA\x1b[2;4;8m\x1b]8;;https://example.org/\x1b\\B")
+    term.feed(b"\x1b]8;;\x1b\\\x1b[22;24;28mC")
+    snap = term.committed
+    assert (snap.lines, snap.cursor.col, snap[0].wrapped, before.lines) == (
+        ("ABC",),
+        3,
+        False,
+        ("",),
+    )
+    assert [cell.style.hidden for cell in snap[0]][:3] == [False, True, False]
+    pre = ElementTree.fromstring(snap.format(OutputFormat.HTML))
+    cell = next(node for node in pre if "".join(node.itertext()) == "B")
+    assert cell.get("style") == "background-color:rgb(22,179,205)"
+    hidden = next(
+        node for node in cell.iter("span") if node.get("style") == "visibility:hidden"
+    )
+    assert "".join(hidden.itertext()) == "B"
+    assert any(a.get("href") == "https://example.org/" for a in hidden.iter("a"))

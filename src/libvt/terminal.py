@@ -1487,14 +1487,13 @@ class Formatter:
                 escaped = html.escape(run.text)
                 style = run.style
                 css: list[str] = []
+                background: str | None = None
                 if style.bold:
                     css.append("font-weight:bold")
                 if style.dim:
                     css.append("opacity:0.65")
                 if style.italic:
                     css.append("font-style:italic")
-                if style.hidden:
-                    css.append("visibility:hidden")
                 if style.reverse:
                     fg_r, fg_g, fg_b = app.resolve_rgb(
                         style.bg,
@@ -1505,7 +1504,7 @@ class Formatter:
                         default_rgb=scr_fg,
                     )
                     css.append(f"color:rgb({fg_r},{fg_g},{fg_b})")
-                    css.append(f"background-color:rgb({bg_r},{bg_g},{bg_b})")
+                    background = f"background-color:rgb({bg_r},{bg_g},{bg_b})"
                 else:
                     if style.fg is not None:
                         fg_r, fg_g, fg_b = app.resolve_rgb(
@@ -1518,7 +1517,9 @@ class Formatter:
                             style.bg,
                             default_rgb=scr_bg,
                         )
-                        css.append(f"background-color:rgb({bg_r},{bg_g},{bg_b})")
+                        background = f"background-color:rgb({bg_r},{bg_g},{bg_b})"
+                if background is not None and not style.hidden:
+                    css.append(background)
                 dec_lines: list[str] = []
                 if style.underline != UnderlineStyle.NONE:
                     dec_lines.append("underline")
@@ -1547,6 +1548,10 @@ class Formatter:
                 ):
                     href = html.escape(run.hyperlink.uri, quote=True)
                     span = f'<a href="{href}">{span}</a>'
+                if style.hidden:
+                    span = f'<span style="visibility:hidden">{span}</span>'
+                    if background is not None:
+                        span = f'<span style="{background}">{span}</span>'
                 chunks.append(span)
             lines.append("".join(chunks))
         lines.append("</pre>")
