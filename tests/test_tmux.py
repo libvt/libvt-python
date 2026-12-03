@@ -1130,3 +1130,41 @@ def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
             check=False,
             capture_output=True,
         )
+
+
+@pytest.mark.parametrize(
+    ("version", "spelling"),
+    [
+        ("  tmux 3.6b ", "3.6b"),
+        ("tmux 3.8-rc3", "3.8-rc3"),
+        ("next-3.9", "next-3.9"),
+        ("master", "master"),
+        ((3, 6), "3.6"),
+    ],
+)
+def test_capture_query_uses_selected_version(
+    version: tuple[int, int] | str, spelling: str
+) -> None:
+    """The selected native banner survives whole and split version queries."""
+    command = build_tmux_capture_command(
+        "%0", tmux_version=version, nonce="TEST_NATIVE", include_saved_primary=False
+    )
+    lines = ["TEST_NATIVE:PRE:8\t1\t0\t0", "TEST_NATIVE:CAPTURE"]
+    if command.flagged:
+        lines.append("- ok")
+    else:
+        lines.extend(["ok", "TEST_NATIVE:JOINED", "ok"])
+    lines.append("TEST_NATIVE:POST:8\t1\t0\t0")
+    assert tmux_profile(version).identity.xtversion == f"tmux {spelling}"
+    for result, banner in (
+        (command.parse(lines), spelling),
+        (command.parse(lines, profile=tmux_profile("3.5a")), "3.5a"),
+    ):
+        assert result.snapshot.lines == ("ok",)
+        term = result.terminal
+        for chunk in b"\x1b[>0q":
+            term.feed(bytes((chunk,)))
+        reply = b"\x1bP>|tmux " + banner.encode("ascii") + b"\x1b\\"
+        assert term.drain_replies() == reply
+        term.feed(b"\x1b[>0q")
+        assert term.drain_replies() == reply

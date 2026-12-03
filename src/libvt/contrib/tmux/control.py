@@ -1074,7 +1074,7 @@ class TmuxPaneSync:
         if self._phase == TmuxAttachPhase.CAPTURING:
             from libvt.config import DEFAULT_LIMITS
             from libvt.contrib.tmux.capture import TmuxCaptureCommand
-            from libvt.contrib.tmux.profile import TMUX_OBSERVER_POLICY, tmux_profile
+            from libvt.contrib.tmux.profile import TMUX_OBSERVER_POLICY
             from libvt.exc import ProtocolError
 
             cap_cmd = t.cast("TmuxCaptureCommand", self._capture_cmd_obj)
@@ -1104,17 +1104,12 @@ class TmuxPaneSync:
                 for blk in cap_blocks
                 for ln in blk.lines
             ]
-            eff_profile = (
-                tmux_profile(self.tmux_version)
-                if self._profile is None
-                else self._profile
-            )
             eff_policy = TMUX_OBSERVER_POLICY if self._policy is None else self._policy
             eff_limits = DEFAULT_LIMITS if self._limits is None else self._limits
             res = cap_cmd.parse(
                 combined_lines,
                 scrollback=self.scrollback,
-                profile=eff_profile,
+                profile=self._profile,
                 policy=eff_policy,
                 limits=eff_limits,
             )

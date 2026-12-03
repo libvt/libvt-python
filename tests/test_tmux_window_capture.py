@@ -26,6 +26,7 @@ from libvt.contrib.tmux import (
     decode_tmux_capture,
     parse_tmux_version,
     parse_tmux_window_layout,
+    tmux_profile,
 )
 from libvt.screen import Screen
 from libvt.style import (
@@ -167,6 +168,12 @@ def test_sans_io_layout_parsing_and_sync_committed_handle() -> None:
     )
     assert (snap_34.cursor.col, snap_34.cursor.visible) == (12, True)
     assert (snap_38.cursor.col, snap_38.cursor.visible) == (12, False)
+
+    assert snap_34._profile == tmux_profile("3.4")
+    assert snap_38._profile.identity.xtversion == "tmux 3.8a"
+    override = tmux_profile("3.5a")
+    explicit = composite_tmux_window(v1, {}, tmux_version="3.6b", profile=override)
+    assert explicit._profile is override
 
     # V1 layouts omit active-pane flags; WIN_POST active pane ID must flag a
     # focus switch between layout discovery and capture as layout_stable=False.

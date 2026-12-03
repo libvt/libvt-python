@@ -1974,7 +1974,7 @@ def composite_tmux_window(
     panes: collections.abc.Mapping[str, TmuxPaneSource],
     *,
     tmux_version: tuple[int, int] | str = "3.8a",
-    profile: Profile = TMUX_PROFILE,
+    profile: Profile | None = None,
 ) -> Snapshot:
     r"""Composite a multi-pane ``tmux`` window into one immutable :class:`Snapshot`.
 
@@ -2000,7 +2000,7 @@ def composite_tmux_window(
         visibility (``tmux >= 3.7`` hides a ``pending_wrap`` cursor at the
         window right margin via ``screen_redraw_get_visible_ranges``, whereas
         ``tmux <= 3.6`` keeps it visible at ``cols - 1``).
-    profile : Profile, default TMUX_PROFILE
+    profile : Profile | None, default None
         Terminal compatibility profile for width calculations and the returned
         :class:`~libvt.terminal.Snapshot`.
 
@@ -2048,6 +2048,8 @@ def composite_tmux_window(
     w_cols = min(_TMUX_MAX_DIM, max(1, layout.width))
     w_rows = min(_TMUX_MAX_DIM, max(1, layout.height))
     ver = parse_tmux_version(tmux_version)
+    if profile is None:
+        profile = tmux_profile(tmux_version)
     canvas = Screen(rows=w_rows, cols=w_cols, scrollback=0, profile=profile)
     theme_ctx = layout._theme_ctx
 

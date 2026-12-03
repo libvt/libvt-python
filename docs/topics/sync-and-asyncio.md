@@ -137,6 +137,10 @@ two-phase `refresh-client -A '%N:pause'` barrier and atomic `capture-pane` +
 (True, <TmuxAttachPhase.PAUSING: 'pausing'>)
 ```
 
+Read the selected server's version with `tmux display-message -p '#{version}'`
+and pass it as `tmux_version=` to the capture command. The pane's
+`XTVERSION` reply preserves the server's release suffix.
+
 ## Concurrency and thread ownership
 
 Every method call and attribute read on a {class}`~libvt.terminal.Terminal`
