@@ -133,6 +133,12 @@ properties now cover {attr}`~libvt.screen.RegionView.columns`,
 After a cursor movement or style change, `GHOSTTY_PROFILE` repeats the
 last spacing character at the new cursor position. A hard reset clears it.
 
+#### Preserve a deferred wrap across tabulation (#184)
+
+A forward tab at the right margin keeps the last character in place and
+wraps the next printable character. The Ghostty and xterm profiles also
+retain a pending wrap across backward tabulation.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
