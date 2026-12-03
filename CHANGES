@@ -106,6 +106,12 @@ Pass a sliced, reversed, or multidimensional `memoryview` to the parser,
 terminal, recorder, explainer, PTY writes, or `tmux` control-mode helpers.
 Each reads the logical bytes. Step offsets count those bytes.
 
+#### Keep retained live rows indexable across resizes (#183)
+
+{class}`~libvt.screen.RowView` uses the current width for a live row's
+length, indexing, and rendering. Retained slices clip their selected columns
+to the current width. Frozen rows keep their captured dimensions.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
