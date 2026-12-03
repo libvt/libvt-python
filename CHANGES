@@ -56,6 +56,12 @@ end with a literal plus key.
 command identifies an invalid `--rows` or `--cols` before reading input.
 Both errors exit with status 2.
 
+#### Select terminal snapshots in filtered updates (#189)
+
+`pytest -m syrupy_snapshot --snapshot-update` includes tests using only
+`vt_snapshot`. The fixture is also available when the project explicitly
+loads the Syrupy and libvt plugin modules in `conftest.py`.
+
 ### Development
 
 #### Design review and issue skills (#155)
