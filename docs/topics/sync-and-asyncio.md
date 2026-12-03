@@ -31,7 +31,8 @@ as it changes:
 
 {meth}`~libvt.terminal.Terminal.feed_until` steps through concatenated output
 and stops at `?2026l` ({attr}`StopOn.SYNC_END <libvt.terminal.StopOn.SYNC_END>`),
-`OSC 133` prompt boundaries, or `OSC 7501` status transitions:
+`OSC 133` prompt boundaries, or accepted program status changes
+({attr}`StopOn.PROGRAM_STATUS <libvt.terminal.StopOn.PROGRAM_STATUS>`):
 
 ```python
 >>> from libvt.terminal import StopOn

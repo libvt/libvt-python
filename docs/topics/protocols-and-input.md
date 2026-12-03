@@ -4,6 +4,21 @@
 
 ## Program status (`OSC 7501`)
 
+To inspect a status update before processing the rest of a read, request
+{attr}`~libvt.terminal.StopOn.PROGRAM_STATUS`. The offset points just past
+the control's terminator. A hard reset also stops when it clears an active
+status record. An empty reset continues to the next requested boundary.
+
+```python
+>>> from libvt import Terminal
+>>> from libvt.terminal import StopOn
+>>> term = Terminal()
+>>> data = b"\x1b]7501;state=working:id=build\x07next"
+>>> step = term.feed_until(data, stop=StopOn.PROGRAM_STATUS)
+>>> term.program_status.id, data[step.offset:]
+('build', b'next')
+```
+
 Applications use `OSC 7501` to report task status and progress. Read the
 selected task through
 {attr}`term.program_status <libvt.terminal.Terminal.program_status>`:

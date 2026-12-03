@@ -488,6 +488,8 @@ class StopOn(enum.IntFlag):
     SYNC_END = 8
     #: Recorded an ``OSC 133`` semantic shell prompt mark.
     PROMPT_MARK = 16
+    #: A program status record changed during input processing.
+    PROGRAM_STATUS = 32
 
 
 @dataclass(frozen=True, slots=True)
@@ -3020,6 +3022,8 @@ class Terminal:
         return self._screens.active[key]
 
     def _emit_event(self, event: Event) -> None:
+        if isinstance(event, ProgramStatusChanged):
+            self._step_event |= StopOn.PROGRAM_STATUS
         if self._record_events:
             max_ev = self._limits.max_events
             max_bytes = self._limits.max_event_bytes
@@ -3482,6 +3486,8 @@ class Terminal:
             self._icon_title_stack.clear()
             self._cwd = ""
             self._cwd_uri = ""
+            if self.program_status is not None:
+                self._step_event |= StopOn.PROGRAM_STATUS
             self._status_store.reset()
             self._pending_osc99.clear()
             self._aux_revision += 1
