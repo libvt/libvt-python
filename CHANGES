@@ -159,6 +159,12 @@ A wait on {class}`~libvt.aio.AsyncTerminalStream` or
 one read contains several synchronized updates. A transient prompt can
 match before the next update replaces it.
 
+#### Close the writer after input failure or cancellation (#160)
+
+Closing an async stream now closes its writer even when the input pump
+fails. Concurrent close calls share cleanup, and a cancelled caller receives
+its cancellation after cleanup finishes.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
