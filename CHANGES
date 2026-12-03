@@ -70,6 +70,12 @@ The {ref}`fzf recipe <topics-testing-fzf>` drives a real picker in a private
 PTY. Check the highlighted item, selected output, and exit status after
 sending Enter or Escape.
 
+#### Play and replay The Last Beacon (#140)
+
+The {ref}`game walkthrough <topics-interactive-game>` drives a playable
+terminal game, checks its winning screen after resizing, and replays a
+saved run from the command line.
+
 ## libvt 0.0.1a6 (2026-12-05)
 
 `libvt` 0.0.1a6 adds soft-wrapped logical-line reading and `wait_for()`
