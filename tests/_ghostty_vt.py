@@ -507,6 +507,16 @@ class GhosttyVtSession:
             "ghostty_formatter_terminal_new",
         )
         try:
+            # Match Snapshot.lines, which preserves spaces printed by the application.
+            trim = ctypes.c_bool(False)
+            self._check(
+                self._lib.ghostty_formatter_set(
+                    fmt,
+                    lw.enum_val("GhosttyFormatterOption", "TRIM", 3),
+                    ctypes.byref(trim),
+                ),
+                "ghostty_formatter_set(TRIM)",
+            )
             opt_sel = lw.enum_val("GhosttyFormatterOption", "SELECTION", 4)
             self._check(
                 self._lib.ghostty_formatter_set(fmt, opt_sel, ctypes.byref(sel)),
@@ -539,8 +549,7 @@ class GhosttyVtSession:
 
         split_lines = raw_text.split("\n") if raw_text else []
         padded = tuple(
-            (split_lines[r].rstrip(" ") if r < len(split_lines) else "")
-            for r in range(rows.value)
+            split_lines[r] if r < len(split_lines) else "" for r in range(rows.value)
         )
         return OracleSnapshot(
             lines=padded,

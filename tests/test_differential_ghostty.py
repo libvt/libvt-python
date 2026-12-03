@@ -6,6 +6,7 @@ import pytest
 
 import libvt
 from tests._ghostty_vt import (
+    GhosttyVtSession,
     TraceStep,
     assert_prefix_determinism,
     load_optional_ghostty_vt,
@@ -113,8 +114,6 @@ def test_differential_parity_against_libghostty_vt() -> None:
     if library is None:
         pytest.skip("LIBGHOSTTY_VT_PATH is not set to a compiled libghostty-vt binary")
 
-    from tests._ghostty_vt import GhosttyVtSession
-
     for rows, cols, steps in CANONICAL_TRACES.values():
         vt = libvt.Terminal(rows=rows, cols=cols, scrollback=200)
         with GhosttyVtSession(library, rows=rows, cols=cols, scrollback=200) as gh:
@@ -139,3 +138,22 @@ def test_differential_parity_against_libghostty_vt() -> None:
                     )
                     assert gh_snap.pending_wrap == vt.cursor.pending_wrap
                     assert gh_snap.replies == vt.drain_replies()
+
+
+@pytest.mark.ghostty
+def test_ghostty_keeps_written_spaces_separate_from_unused_cells() -> None:
+    """A printed space survives text extraction and EL's erased cells stay empty."""
+    library = load_optional_ghostty_vt()
+    if library is None:
+        pytest.skip("LIBGHOSTTY_VT_PATH is not set")
+    for chunks in ((b"A  \r\nB\x1b[K",), tuple(bytes((b,)) for b in b"A  \r\nB\x1b[K")):
+        with GhosttyVtSession(library, rows=3, cols=8) as session:
+            for chunk in chunks:
+                session.feed(chunk)
+            frame = session.snapshot()
+            assert frame.lines == ("A  ", "B", "")
+            assert (frame.cursor_row, frame.cursor_col, frame.pending_wrap) == (
+                1,
+                1,
+                False,
+            )
