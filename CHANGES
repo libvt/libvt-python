@@ -220,6 +220,15 @@ A live or paused {class}`~libvt.contrib.tmux.control.TmuxPaneSync` enters
 outside the client's session, the sync enters `OUT_OF_SCOPE` and keeps
 its last screen.
 
+#### Keep erased viewport text separate from scrollback (#149)
+
+Widening the terminal after an in-place display erase leaves fresh text
+and blank rows in view. Scrollback retains the earlier text as a separate
+line. The Ghostty profile retains incoming wraps across the applicable
+display or line erases and alignment tests. Custom profiles can select
+that behavior with `erase_severs_history_wrap=False` on
+{class}`~libvt.config.ScreenBehavior`.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
@@ -319,6 +328,24 @@ primary screen. Generate the command and parse its stdout with the same
 reply marker and command batch on two lines. Send the complete string with
 a final newline. On a shared control client, a command failure puts only
 the requesting pane sync in `FAILED`.
+
+#### Scrub each captured viewport row (#149)
+
+{func}`~libvt.testing.serialize_vt_snapshot` and
+{func}`~libvt.testing.vt_screen` match scrubbers within individual captured
+rows. To scrub a temporary path, choose a `TMPDIR` and viewport that keep
+the path on one row. Include padding in fixed-width field patterns to
+keep dividers at their captured columns.
+
+```python
+# Before
+scrubbers = [(r"pid=\d+", "pid=<PID>")]
+
+# After
+scrubbers = [(r"pid=\d+ +", "pid=<PID> ")]
+```
+
+See {ref}`topics-testing` for runnable examples.
 
 ## libvt 0.0.1a5 (2026-11-30)
 
