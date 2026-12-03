@@ -62,12 +62,23 @@ Both errors exit with status 2.
 `vt_snapshot`. The fixture is also available when the project explicitly
 loads the Syrupy and libvt plugin modules in `conftest.py`.
 
+#### Encode Kitty F3 and special-key releases (#176)
+
+Kitty disambiguation and event reporting use the F3 tilde form to
+distinguish it from a cursor report. Enter, Tab, and Backspace release
+events require the report-all-keys flag.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
 
 The {doc}`/topics/testing` guide shows how to resolve a cell's color
 against the palette in its committed snapshot.
+
+#### Request Kitty key events with their associated text (#176)
+
+The {doc}`/topics/protocols-and-input` guide shows how to request a key
+press with its generated text and report its release.
 
 ### Development
 
