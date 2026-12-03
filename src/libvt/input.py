@@ -846,8 +846,7 @@ def _encode_key(
         if (
             event.action == KeyAction.RELEASE
             and not report_all
-            and k_low not in ("escape", "esc")
-            and event.modifiers == KeyMod.NONE
+            and k_low in ("enter", "tab", "backspace")
         ):
             return b""
         if (

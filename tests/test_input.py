@@ -65,6 +65,24 @@ def test_kitty_f3_avoids_cursor_report(flags: int) -> None:
     assert term.encode(KeyEvent("f3", KeyMod.CTRL, KeyAction.RELEASE)) == release
 
 
+@pytest.mark.parametrize(
+    ("key", "code"), [("enter", 13), ("tab", 9), ("backspace", 127)]
+)
+def test_kitty_special_key_release_requires_report_all(key: str, code: int) -> None:
+    """Enter, Tab and Backspace releases require report-all with any modifier."""
+    term = libvt.Terminal()
+    term.feed(b"\x1b[>3u")
+    assert term.encode(KeyEvent(key, action=KeyAction.RELEASE)) == b""
+    release = KeyEvent(key, KeyMod.CTRL, KeyAction.RELEASE)
+    assert term.encode(release) == b""
+    assert term.encode(KeyEvent(key, KeyMod.CTRL)) == f"\x1b[{code};5u".encode("ascii")
+    assert term.encode(KeyEvent("escape", action=KeyAction.RELEASE)) == b"\x1b[27;1:3u"
+    term.feed(b"\x1b[>31u")
+    assert term.encode(release) == f"\x1b[{code};5:3u".encode("ascii")
+    term.feed(b"\x1b[<u")
+    assert term.encode(release) == b""
+
+
 def test_kitty_keyboard_stack_mouse_sgr_and_focus_encoding() -> None:
     """``KittyKeyboardStack`` isolates ``CSI u`` from ``SCORC`` and encodes input."""
     term = libvt.Terminal(rows=4, cols=20)

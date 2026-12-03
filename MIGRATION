@@ -25,6 +25,13 @@ application draws from the top left.
 Expect the `CSI 13 ~` form for F3 when disambiguation or event reporting
 is active. Modifiers and event types occupy the second parameter.
 
+### Kitty F3 and special-key releases (#82, #118)
+
+Expect the `CSI 13 ~` form for F3 when disambiguation or event reporting
+is active. Modifiers and event types occupy the second parameter. Combine
+`REPORT_EVENT_TYPES` with `REPORT_ALL_KEYS` to receive Enter, Tab, and
+Backspace releases.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)
