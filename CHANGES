@@ -13,6 +13,13 @@ _Notes on the upcoming release will go here._
 Pass `open_pty([executable])` for a command with no arguments. A bare
 command string now raises `TypeError` before PTY allocation.
 
+#### Report hidden continuation state in tmux captures (#172)
+
+{attr}`~libvt.contrib.tmux.capture.CaptureCompleteness.unexposed_fields`
+includes the preceding graphic for REP, the active grapheme, and the
+partial UTF-8 prefix. These fields describe continuity beyond the
+captured frame.
+
 ### Development
 
 #### Design review and issue skills (#155)
