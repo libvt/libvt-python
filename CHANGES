@@ -165,6 +165,13 @@ Closing an async stream now closes its writer even when the input pump
 fails. Concurrent close calls share cleanup, and a cancelled caller receives
 its cancellation after cleanup finishes.
 
+#### Route unsolicited replies after a stream handoff (#168)
+
+After the previous stream closes, a prepared
+{class}`~libvt.aio.AsyncTerminalStream` with a writer claims terminal
+replies when it starts, pumps once, or sends data. It queues pending
+replies before new input.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
