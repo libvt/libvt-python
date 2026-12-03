@@ -20,6 +20,13 @@ Pass `encoding="latin-1"` and `record_events=True` to
 retrieve its events. {meth}`~libvt.terminal.Terminal.from_size` and the
 `vt_factory` and `vt_pty` fixtures accept the same settings.
 
+#### Refresh tmux panes after process replacement notices (#167)
+
+Use {meth}`~libvt.contrib.tmux.control.TmuxPaneSync.watch_process` to
+refresh a pane when tmux reports a changed PID or dead state. The
+observer updates its existing terminal and advances its epoch. A passive
+observer can receive replacement bytes before the notification.
+
 ### Fixes
 
 #### Diagnose a bare PTY command (#165)
