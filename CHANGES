@@ -147,6 +147,11 @@ an inactive SGR encoding clears the selection, as in `GHOSTTY_PROFILE`.
 Classic releases retain modifier bits. X10 reports left, middle and
 right button presses without modifiers.
 
+#### Share foreground input reads (#159)
+
+Concurrent foreground waits and direct reads now share one input read.
+Await the stream's close before handing the reader to another consumer.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
