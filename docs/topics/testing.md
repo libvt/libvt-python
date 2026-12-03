@@ -379,6 +379,8 @@ from `pytest --fixtures` when `syrupy` is uninstalled or disabled via
 >>> test_worker_row(_CheckAmbr())  # doctest: +HIDE
 ```
 
+With the Syrupy plugin active, `pytest -m syrupy_snapshot --snapshot-update`
+updates terminal goldens in tests that request only `vt_snapshot`.
 Projects that disable plugin autoload can select all three modules in
 `conftest.py`:
 

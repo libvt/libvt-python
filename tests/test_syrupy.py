@@ -443,10 +443,10 @@ def test_explicit_skip(vt_snapshot):
 
 
 @pytest.mark.parametrize("modules", [False, True], ids=["entry-points", "modules"])
-def test_explicit_plugin_loading_exposes_vt_snapshot(
+def test_snapshot_marker_updates_terminal_only_fixture(
     modules: bool, tmp_path: pathlib.Path
 ) -> None:
-    """Explicit module and entry-point loading both expose vt_snapshot."""
+    """A filtered downstream update selects both Syrupy and terminal fixtures."""
     pytest.importorskip("syrupy")
     env = _child_env()
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
@@ -486,3 +486,60 @@ def test_explicit_plugin_loading_exposes_vt_snapshot(
 
     original = run("--snapshot-update")
     assert original.returncode == 0, original.stdout + original.stderr
+    case.write_text(first.replace("RIGHT", "UPDATED"), encoding="utf-8")
+    direct = run("-k", "test_receipt")
+    assert direct.returncode == 1 and "UPDATED" in direct.stdout
+    filtered = run("-m", "syrupy_snapshot", "--snapshot-update")
+    assert filtered.returncode == 0 and "2 passed" in filtered.stdout, filtered.stdout
+    final = run()
+    assert final.returncode == 0 and "2 passed" in final.stdout, final.stdout
+
+
+def test_snapshot_marker_follows_the_effective_fixture(tmp_path: pathlib.Path) -> None:
+    """A local override can replace or delegate to the plugin's fixture."""
+    (tmp_path / "test_project.py").write_text(
+        "import pytest\n"
+        "@pytest.fixture\n"
+        "def vt_snapshot():\n"
+        "    return 'local'\n"
+        "def test_local(vt_snapshot):\n"
+        "    assert vt_snapshot == 'local'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_indirect.py").write_text(
+        "import pytest\n"
+        "from libvt import Terminal\n"
+        "from libvt.contrib.syrupy import vt_snapshot as golden\n"
+        "@pytest.fixture\n"
+        "def vt_snapshot(vt_snapshot):\n"
+        "    return vt_snapshot\n"
+        "def test_wrapped(vt_snapshot):\n"
+        "    assert Terminal(rows=1, cols=2) == vt_snapshot\n"
+        "def test_alias(golden):\n"
+        "    assert Terminal(rows=1, cols=2) == golden\n",
+        encoding="utf-8",
+    )
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "syrupy",
+            "-p",
+            "libvt_syrupy",
+            "-m",
+            "syrupy_snapshot",
+            "--snapshot-update",
+        ],
+        cwd=tmp_path,
+        env=_child_env() | {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "2 passed, 1 deselected" in run.stdout
+    assert "test_wrapped" in next(tmp_path.rglob("*.ambr")).read_text(encoding="utf-8")

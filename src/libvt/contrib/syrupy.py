@@ -294,50 +294,51 @@ def get_vt_snapshot_extension() -> type[VtSnapshotExtension]:
     return _build_extension_class()
 
 
+def _vt_snapshot(request: pytest.FixtureRequest) -> SnapshotAssertion:
+    r"""Return a ``syrupy`` assertion bound to :class:`VtSnapshotExtension`.
+
+    Registered automatically by ``libvt_syrupy`` when ``syrupy`` is active
+    in ``pytest`` (and omitted from ``pytest --fixtures`` when ``syrupy``
+    is uninstalled or disabled via ``-p no:syrupy``).
+
+    Returns
+    -------
+    SnapshotAssertion
+        ``syrupy`` assertion serializing terminals, snapshots, screens,
+        region slices, ``tmux`` captures, and nested dicts/tuples as boxed
+        ``.ambr`` text with ``styles:`` spans.
+
+    Examples
+    --------
+    >>> from libvt import Terminal
+    >>> from libvt.testing import vt_screen
+    >>> term = Terminal(rows=1, cols=16)
+    >>> term.feed(b"\x1b[1;32mOK\x1b[0m  pid=48210")
+    >>> view = vt_screen(term, scrubbers=[(r"pid=\d+", "pid=<PID>")])
+    >>> print(vt_snapshot.extension.serialize(view))
+    size=16x1 cursor=(0,13,vis=True) alt=False modes=[]
+    ┌────────────────┐
+    │OK  pid=<PID>   │
+    └────────────────┘
+    styles:
+      r0[0..2]: bold fg=green
+    """
+    import pytest
+
+    if importlib.util.find_spec("syrupy") is None:
+        pytest.skip("vt_snapshot requires the optional 'syrupy' pytest plugin")
+    try:
+        base_snapshot = request.getfixturevalue("snapshot")
+    except pytest.FixtureLookupError:
+        pytest.skip("vt_snapshot requires an active 'syrupy' pytest plugin")
+    return base_snapshot.use_extension(get_vt_snapshot_extension())
+
+
 @functools.lru_cache(maxsize=1)
 def _build_vt_snapshot_fixture() -> object:
     import pytest
 
-    @pytest.fixture
-    def vt_snapshot(request: pytest.FixtureRequest) -> SnapshotAssertion:
-        r"""Return a ``syrupy`` assertion bound to :class:`VtSnapshotExtension`.
-
-        Registered automatically by ``libvt_syrupy`` when ``syrupy`` is active
-        in ``pytest`` (and omitted from ``pytest --fixtures`` when ``syrupy``
-        is uninstalled or disabled via ``-p no:syrupy``).
-
-        Returns
-        -------
-        SnapshotAssertion
-            ``syrupy`` assertion serializing terminals, snapshots, screens,
-            region slices, ``tmux`` captures, and nested dicts/tuples as boxed
-            ``.ambr`` text with ``styles:`` spans.
-
-        Examples
-        --------
-        >>> from libvt import Terminal
-        >>> from libvt.testing import vt_screen
-        >>> term = Terminal(rows=1, cols=16)
-        >>> term.feed(b"\x1b[1;32mOK\x1b[0m  pid=48210")
-        >>> view = vt_screen(term, scrubbers=[(r"pid=\d+", "pid=<PID>")])
-        >>> print(vt_snapshot.extension.serialize(view))
-        size=16x1 cursor=(0,13,vis=True) alt=False modes=[]
-        ┌────────────────┐
-        │OK  pid=<PID>   │
-        └────────────────┘
-        styles:
-          r0[0..2]: bold fg=green
-        """
-        if importlib.util.find_spec("syrupy") is None:
-            pytest.skip("vt_snapshot requires the optional 'syrupy' pytest plugin")
-        try:
-            base_snapshot = request.getfixturevalue("snapshot")
-        except pytest.FixtureLookupError:
-            pytest.skip("vt_snapshot requires an active 'syrupy' pytest plugin")
-        return base_snapshot.use_extension(get_vt_snapshot_extension())
-
-    vt_snapshot.__module__ = __name__
-    return vt_snapshot
+    return pytest.fixture(_vt_snapshot)
 
 
 class _SyrupyPytestPlugin:
@@ -352,8 +353,23 @@ class _SyrupyPytestPlugin:
         if config.pluginmanager.hasplugin("libvt_syrupy_fixtures"):
             return
 
+        import pytest
+
+        def pytest_itemcollected(item: pytest.Item) -> None:
+            if not isinstance(item, pytest.Function):
+                return
+            # A fixture can be imported under an alias or override its outer fixture.
+            for name, definitions in item._fixtureinfo.name2fixturedefs.items():
+                for definition in reversed(definitions):
+                    if definition.func is _vt_snapshot:
+                        item.add_marker("syrupy_snapshot")
+                        return
+                    if name not in definition.argnames:
+                        break
+
         holder = types.ModuleType(f"{__name__}._fixtures")
         holder.__dict__["vt_snapshot"] = _build_vt_snapshot_fixture()
+        holder.__dict__["pytest_itemcollected"] = pytest_itemcollected
         config.pluginmanager.register(holder, name="libvt_syrupy_fixtures")
 
 
