@@ -36,6 +36,12 @@ Add dedicated API reference pages for {mod}`libvt.views`,
 `syrupy`) into per-module directories, and add Sphinx `rediraffe` redirects for
 moved API URLs.
 
+#### Drive a Python child from the README (#131)
+
+The README example starts a child in a POSIX terminal, sends input, and
+waits for the child's response on screen. Use it to check that a program
+consumed input after the terminal echoed it.
+
 ## libvt 0.0.1a6 (2026-12-05)
 
 `libvt` 0.0.1a6 adds soft-wrapped logical-line reading and `wait_for()`
