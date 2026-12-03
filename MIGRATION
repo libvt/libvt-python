@@ -45,6 +45,14 @@ presentation selector from an unknown or pre-3.5 release now leaves
 `exact_cells` false. Read an attached client's screen when the column of
 the next character matters.
 
+### VT snapshot output retains the terminal pen
+
+{meth}`~libvt.terminal.Snapshot.format` with
+{attr}`~libvt.terminal.OutputFormat.VT` ends with the captured pen and
+cursor state. When appending unrelated text, set its cursor position
+and rendition before writing. Close a captured OSC 8 hyperlink with
+`OSC 8 ; ; ST` and reset SGR and DECSCA with `CSI 0 m` and `CSI 0 " q`.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

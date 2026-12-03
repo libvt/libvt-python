@@ -2308,6 +2308,7 @@ class Screen:
             ),
             cols=self._cols,
             cursor=eff_cursor,
+            scroll_region=self.scroll_region,
             title=title,
             cwd=cwd,
             cwd_uri=cwd_uri,

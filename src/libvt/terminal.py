@@ -514,7 +514,7 @@ class OutputFormat(enum.StrEnum):
 
     #: Right-trimmed plain text without escape sequences.
     PLAIN = "plain"
-    #: Reconstructable ANSI/DEC VT escape stream preserving SGR and modes.
+    #: ANSI/DEC VT stream with the active viewport, pen, and modes.
     VT = "vt"
     #: Self-contained ``<pre>`` HTML fragment with ``<span>`` SGR styling.
     HTML = "html"
@@ -609,6 +609,16 @@ class _SavedCursor:
     protected: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _VtPen:
+    style: Style = DEFAULT_STYLE
+    hyperlink: Hyperlink | None = None
+    protected: bool = False
+
+
+_DEFAULT_VT_PEN = _VtPen()
+
+
 def _make_snapshot(
     *,
     rows: tuple[_Row, ...],
@@ -617,6 +627,7 @@ def _make_snapshot(
     ),
     cols: int,
     cursor: Cursor,
+    scroll_region: ScrollRegion,
     title: str,
     cwd: str,
     cwd_uri: str = "",
@@ -632,6 +643,7 @@ def _make_snapshot(
     scrolled_total: int | None = None,
     evicted_total: int | None = None,
     profile: Profile = DEFAULT_PROFILE,
+    pen: _VtPen = _DEFAULT_VT_PEN,
 ) -> Snapshot:
     snap = object.__new__(Snapshot)
     object.__setattr__(snap, "_frozen", False)
@@ -640,6 +652,8 @@ def _make_snapshot(
     snap._history = hist_obj
     snap._cols = cols
     snap._profile = profile
+    snap._scroll_region = scroll_region
+    snap._vt_pen = pen
     eff_scrolled = (
         (0 if active_is_alt else len(hist_obj))
         if scrolled_total is None
@@ -741,7 +755,9 @@ class Snapshot:
         "_history",
         "_profile",
         "_rows",
+        "_scroll_region",
         "_scrolled_total",
+        "_vt_pen",
         "active_is_alt",
         "appearance",
         "cursor",
@@ -763,7 +779,9 @@ class Snapshot:
     _history: _FrozenHistory
     _profile: Profile
     _rows: tuple[_Row, ...]
+    _scroll_region: ScrollRegion
     _scrolled_total: int
+    _vt_pen: _VtPen
     active_is_alt: bool
     appearance: Appearance
     cursor: Cursor
@@ -1085,6 +1103,12 @@ class Snapshot:
     ) -> str:
         r"""Render this snapshot using :class:`Formatter`.
 
+        Replay ``VT`` into a fresh :class:`Terminal` of the same size and
+        profile.
+        The stream restores cell protection, scroll margins, and the active
+        SGR, OSC 8, and DECSCA pen. Pending wrap is restored when the stream
+        can redraw the captured edge glyph in place.
+
         Parameters
         ----------
         output_format : OutputFormat, default OutputFormat.PLAIN
@@ -1259,8 +1283,90 @@ def _is_safe_uri(uri: str) -> bool:
     return low.startswith(_SAFE_URI_PREFIXES)
 
 
+def _vt_cell_pen(row: _Row, col: int) -> _VtPen:
+    ext = row.ext_at(col)
+    return _VtPen(
+        style=unpack_style(row.attr_at(col), ext),
+        hyperlink=ext.hyperlink if ext is not None else None,
+        protected=ext is not None and ext.protected,
+    )
+
+
+def _vt_glyph_state(
+    text: str,
+    width: int,
+    state: int,
+    *,
+    mode_2027: bool,
+    profile: Profile,
+) -> int | None:
+    """Return the cluster state if printing *text* adds one glyph of *width*."""
+    if not text:
+        return None
+    unicode = profile.unicode
+    actual_width = char_width(text[0], ambiguous_width=unicode.ambiguous_width)
+    for idx, ch in enumerate(text):
+        extends, state, override = step_cluster(
+            state,
+            ord(ch),
+            mode_2027=mode_2027,
+            vs15_narrows=unicode.vs15_narrows_wide_emoji,
+            vs16_always_wide=unicode.vs16_always_wide,
+            ambiguous_width=unicode.ambiguous_width,
+        )
+        if extends != (idx > 0):
+            return None
+        if override >= 0:
+            actual_width = override
+    return state if actual_width == width else None
+
+
+def _vt_wrap_position(
+    snapshot: Snapshot, *, left: int, right: int
+) -> tuple[int, int, int] | None:
+    """Find the write position and captured glyph column for pending wrap."""
+    cur = snapshot.cursor
+    if not cur.pending_wrap or Mode.DECAWM not in snapshot.modes:
+        return None
+    edge = right if cur.col <= right else snapshot.cols - 1
+    if cur.col != edge or edge < 0 or not 0 <= cur.row < snapshot.rows:
+        return None
+    row = snapshot._rows[cur.row]
+    if edge >= row.text_used:
+        return None
+    role = raw_width_bits(row.attr_at(edge))
+    if role == WidthRole.SPACER_HEAD:
+        return None
+    col = edge - 1 if role == WidthRole.SPACER_TAIL else edge
+    if col < 0:
+        return None
+    last_col = snapshot.cols - 1
+    if (
+        col <= 1
+        and cur.row > 0
+        and raw_width_bits(snapshot._rows[cur.row - 1].attr_at(last_col))
+        == WidthRole.SPACER_HEAD
+    ):
+        # Printing from the spacer head keeps the wide glyph paired across rows.
+        margins = snapshot._scroll_region
+        if (
+            col == 0
+            and role == WidthRole.SPACER_TAIL
+            and (left, right) == (0, last_col)
+            and cur.row - 1 != margins.bottom
+            and (Mode.DECOM not in snapshot.modes or margins.top < cur.row)
+        ):
+            return cur.row - 1, last_col, col
+        return None
+    return cur.row, col, col
+
+
 class Formatter:
-    r"""Serialize a :class:`Snapshot` or :class:`Terminal` to text, VT, or HTML.
+    r"""Serialize a :class:`Snapshot` to text, VT, or HTML.
+
+    Replay VT output into a fresh :class:`Terminal` of the same size and
+    profile.
+    See :meth:`Snapshot.format` for the VT export contract.
 
     Examples
     --------
@@ -1306,7 +1412,8 @@ class Formatter:
             for alt_mode in sorted(export_modes & ALT_SCREEN_MODES, key=int):
                 code = int(alt_mode) & ~DEC_PRIVATE_MASK
                 out.append(f"\x1b[?{code}h")
-        if Mode.GRAPHEME_CLUSTERING not in export_modes:
+        mode_2027 = Mode.GRAPHEME_CLUSTERING in export_modes
+        if not mode_2027:
             out.append("\x1b[?2027l")
         app = snapshot.appearance
         for ov_idx, ov_rgb in app.palette_overrides:
@@ -1317,24 +1424,84 @@ class Formatter:
             out.append(f"\x1b]11;{_format_osc_rgb(app.bg_rgb)}\x1b\\")
         if app.cursor_rgb != self.profile.queries.cursor_rgb:
             out.append(f"\x1b]12;{_format_osc_rgb(app.cursor_rgb)}\x1b\\")
-        cur_style = DEFAULT_STYLE
-        cur_link: Hyperlink | None = None
+        cur_pen = _DEFAULT_VT_PEN
+        cluster_state = CLUSTER_NONE
         cols = snapshot.cols
         n_rows = len(snapshot._rows)
+
+        def set_pen(pen: _VtPen) -> None:
+            nonlocal cur_pen
+            if pen.hyperlink != cur_pen.hyperlink:
+                link = pen.hyperlink
+                if link is None:
+                    out.append("\x1b]8;;\x1b\\")
+                else:
+                    param = f"id={link.id}" if link.id else ""
+                    out.append(f"\x1b]8;{param};{link.uri}\x1b\\")
+            if pen.style != cur_pen.style:
+                out.append(_style_to_sgr(pen.style))
+            if pen.protected != cur_pen.protected:
+                out.append('\x1b[1"q' if pen.protected else '\x1b[0"q')
+            cur_pen = pen
+
+        def set_grapheme_mode(enabled: bool) -> None:
+            nonlocal mode_2027
+            if enabled != mode_2027:
+                out.append("\x1b[?2027h" if enabled else "\x1b[?2027l")
+                mode_2027 = enabled
+
+        def move_cursor(r: int, c: int) -> None:
+            nonlocal cluster_state
+            out.append(f"\x1b[{r + 1};{c + 1}H")
+            cluster_state = CLUSTER_NONE
+
+        def glyph_mode(text: str, width: int, anchor: int) -> tuple[bool, int] | None:
+            for mode in (mode_2027, not mode_2027):
+                state = _vt_glyph_state(
+                    text, width, anchor, mode_2027=mode, profile=snapshot._profile
+                )
+                if state is not None:
+                    return mode, state
+            return None
+
+        def write_glyph(r: int, c: int) -> None:
+            nonlocal cluster_state
+            row = snapshot._rows[r]
+            text = row.char_at(c)
+            width = 2 if raw_width_bits(row.attr_at(c)) == WidthRole.WIDE else 1
+            variant = glyph_mode(text, width, cluster_state)
+            if variant is None and cluster_state != CLUSTER_NONE:
+                variant = glyph_mode(text, width, CLUSTER_NONE)
+                if variant is not None:
+                    if r > 0 and c == 0 and snapshot._rows[r - 1].wrapped:
+                        prev = snapshot._rows[r - 1]
+                        if (
+                            raw_width_bits(prev.attr_at(cols - 1))
+                            == WidthRole.SPACER_HEAD
+                        ):
+                            move_cursor(r - 1, cols - 1)
+                        else:
+                            # Consume pending wrap before addressing the row.
+                            out.append(" ")
+                            move_cursor(r, c)
+                    else:
+                        move_cursor(r, c)
+            if variant is not None:
+                mode, cluster_state = variant
+                set_grapheme_mode(mode)
+            out.append(text)
+
         for r_idx, row in enumerate(snapshot._rows):
             eff_wrapped = row.wrapped and r_idx + 1 < n_rows
             if r_idx > 0:
                 prev_wrapped = snapshot._rows[r_idx - 1].wrapped
                 if not prev_wrapped:
                     out.append("\r\n")
+                    cluster_state = CLUSTER_NONE
                 elif not eff_wrapped and row.text_used == 0 and cols > 0:
-                    if cur_link is not None:
-                        out.append("\x1b]8;;\x1b\\")
-                        cur_link = None
-                    if cur_style != DEFAULT_STYLE:
-                        out.append("\x1b[0m")
-                        cur_style = DEFAULT_STYLE
+                    set_pen(_DEFAULT_VT_PEN)
                     out.append(f" \x1b[{r_idx + 1};1H\x1b[K")
+                    cluster_state = CLUSTER_NONE
             if eff_wrapped:
                 has_spacer_head = (
                     cols > 0
@@ -1347,67 +1514,44 @@ class Formatter:
             else:
                 limit = min(cols, row.text_used)
             for c in range(limit):
-                word = row.attr_at(c)
-                rb = raw_width_bits(word)
+                rb = raw_width_bits(row.attr_at(c))
                 if rb in (int(WidthRole.SPACER_TAIL), int(WidthRole.SPACER_HEAD)):
                     continue
-                ext = row.ext_at(c)
-                style = unpack_style(word, ext)
-                link = ext.hyperlink if ext is not None else None
-                if link != cur_link:
-                    if link is None:
-                        out.append("\x1b]8;;\x1b\\")
-                    else:
-                        param = f"id={link.id}" if link.id else ""
-                        out.append(f"\x1b]8;{param};{link.uri}\x1b\\")
-                    cur_link = link
-                if style != cur_style:
-                    out.append(_style_to_sgr(style))
-                    cur_style = style
-                out.append(row.char_at(c))
+                set_pen(_vt_cell_pen(row, c))
+                write_glyph(r_idx, c)
             if not eff_wrapped and row.used > limit:
                 cur_col_pos = limit
                 span_c = limit
                 row_used = min(cols, row.used)
                 while span_c < row_used:
-                    word = row.attr_at(span_c)
-                    ext = row.ext_at(span_c)
-                    style = unpack_style(word, ext)
-                    link = ext.hyperlink if ext is not None else None
+                    pen = _vt_cell_pen(row, span_c)
                     end_c = span_c + 1
-                    while end_c < row_used:
-                        nw = row.attr_at(end_c)
-                        ne = row.ext_at(end_c)
-                        if (
-                            unpack_style(nw, ne) != style
-                            or (ne.hyperlink if ne is not None else None) != link
-                        ):
-                            break
+                    while end_c < row_used and _vt_cell_pen(row, end_c) == pen:
                         end_c += 1
-                    if style != DEFAULT_STYLE or link is not None:
+                    if pen != _DEFAULT_VT_PEN:
                         if cur_col_pos != span_c:
-                            out.append(f"\x1b[{r_idx + 1};{span_c + 1}H")
+                            move_cursor(r_idx, span_c)
                             cur_col_pos = span_c
-                        if link != cur_link:
-                            if link is None:
-                                out.append("\x1b]8;;\x1b\\")
-                            else:
-                                param = f"id={link.id}" if link.id else ""
-                                out.append(f"\x1b]8;{param};{link.uri}\x1b\\")
-                            cur_link = link
-                        if style != cur_style:
-                            out.append(_style_to_sgr(style))
-                            cur_style = style
-                        if end_c == cols:
+                        set_pen(pen)
+                        if pen.protected or pen.hyperlink is not None:
+                            out.append(" " * (end_c - span_c))
+                            cur_col_pos = end_c
+                        elif end_c == cols:
                             out.append("\x1b[K")
                         else:
                             out.append(f"\x1b[{end_c - span_c}X")
                     span_c = end_c
-        if cur_link is not None:
-            out.append("\x1b]8;;\x1b\\")
-        if cur_style != DEFAULT_STYLE:
-            out.append("\x1b[0m")
-        for mode in sorted(export_modes - ALT_SCREEN_MODES, key=int):
+        margins = snapshot._scroll_region
+        if (margins.top, margins.bottom) != (0, n_rows - 1):
+            out.append(f"\x1b[{margins.top + 1};{margins.bottom + 1}r")
+        left, right = 0, cols - 1
+        if Mode.DECLRMM in export_modes:
+            out.append("\x1b[?69h")
+            left, right = margins.left, margins.right
+            if (left, right) != (0, cols - 1):
+                out.append(f"\x1b[{left + 1};{right + 1}s")
+        positioned_modes = ALT_SCREEN_MODES | {Mode.DECLRMM, Mode.IRM}
+        for mode in sorted(export_modes - positioned_modes, key=int):
             raw = int(mode)
             if raw & DEC_PRIVATE_MASK:
                 code = raw & ~DEC_PRIVATE_MASK
@@ -1441,7 +1585,19 @@ class Formatter:
             }
             ps = decscusr_map.get((cur.shape, cur.blinking), 1)
             out.append(f"\x1b[{ps} q")
-        out.append(f"\x1b[{cur.row + 1};{cur.col + 1}H")
+        origin = Mode.DECOM in export_modes
+        row_offset, col_offset = (margins.top, left) if origin else (0, 0)
+        wrap = _vt_wrap_position(snapshot, left=left, right=right)
+        r, c, glyph_col = wrap if wrap is not None else (cur.row, cur.col, None)
+        move_cursor(r - row_offset, c - col_offset)
+        if glyph_col is not None:
+            row = snapshot._rows[cur.row]
+            set_pen(_vt_cell_pen(row, glyph_col))
+            write_glyph(cur.row, glyph_col)
+        set_grapheme_mode(Mode.GRAPHEME_CLUSTERING in export_modes)
+        if Mode.IRM in export_modes:
+            out.append("\x1b[4h")
+        set_pen(snapshot._vt_pen)
         return "".join(out)
 
     def _render_html(self, snapshot: Snapshot) -> str:
@@ -2717,6 +2873,7 @@ class Terminal:
             history=self._screens.primary._history.freeze(),
             cols=scr.cols,
             cursor=scr.cursor,
+            scroll_region=scr.scroll_region,
             title=self._title,
             cwd=self._cwd,
             cwd_uri=self._cwd_uri,
@@ -2734,6 +2891,7 @@ class Terminal:
             scrolled_total=scr._scrolled_total,
             evicted_total=scr._evicted_total,
             profile=self._profile,
+            pen=_VtPen(self._style, self._hyperlink, self._protected),
         )
 
     def _live_sync_token(
@@ -5549,6 +5707,7 @@ class Terminal:
         # DECSCA: CSI Ps " q (character protection attribute)
         if prefix == 0 and intermediates == b'"' and final == ord("q"):
             ps = params.raw_or_default(0, 0)
+            self._before_mutate()
             self._protected = ps == 1
             self._sync_pen_cache()
             return
@@ -5662,6 +5821,7 @@ class Terminal:
         c_col = scr._cur_col
 
         if ch_final == "m":
+            self._before_mutate()
             self._style = parse_sgr(params, self._style, memo=self._sgr_memo)
             self._sync_pen_cache()
         elif ch_final in ("h", "l"):
@@ -6639,6 +6799,7 @@ class Terminal:
                 return
             params_part = text[:sep]
             uri = text[sep + 1 :]
+            self._before_mutate()
             if not uri:
                 self._hyperlink = None
             else:

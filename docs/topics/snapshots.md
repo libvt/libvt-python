@@ -206,5 +206,31 @@ True
 ('build', ['$ make', 'ok'], 1)
 ```
 
+### Continue after replaying VT output
+
+Replay `OutputFormat.VT` into a fresh {class}`~libvt.terminal.Terminal`
+with the snapshot's dimensions and the source terminal's profile. The replay
+restores the active viewport, its cursor, scroll margins, cell protection,
+and the active SGR, OSC 8, and DECSCA pen. A pending wrap resumes when the
+export can reprint the margin glyph. An erased margin cell stays erased.
+The formatter can switch grapheme modes while painting stored glyphs and
+restores the active mode for subsequent input.
+
+```python
+>>> from libvt import Terminal
+>>> from libvt.terminal import OutputFormat
+>>> live = Terminal(rows=2, cols=3)
+>>> live.feed(b"\x1b[31mABC")
+>>> replay = Terminal(rows=2, cols=3)
+>>> replay.feed_str(live.committed.format(OutputFormat.VT))
+>>> replay.feed(b"D")
+>>> replay.committed.lines, replay[1, 0].style.fg == live[0, 2].style.fg
+(('ABC', 'D'), True)
+```
+
+Retain the original input for replays that depend on unfinished control
+sequences, saved cursor slots, tab stops, scrollback, inactive buffers, or
+glyphs assembled using different modes within a single cell.
+
 For asserting, scrubbing, and diffing `Terminal` and `Snapshot` grids in test
 suites, see {doc}`testing`.
