@@ -20,6 +20,7 @@ if t.TYPE_CHECKING:
     from libvt.terminal import Terminal
 
 _OCTAL_ESCAPE_RE = re.compile(rb"\\([0-3][0-7]{2})")
+_PROCESS_IDENTITY_RE = re.compile(r"[0-9]+,[01]\Z")
 _PARTIAL_OCTAL_TAIL_RE = re.compile(rb"\\(?:[0-3][0-7]?)?\Z")
 _GUARD_LINE_RE = re.compile(rb"^%(begin|end|error) (-?[0-9]+) ([0-9]+) ([0-9]+)\Z")
 _DCS_CC_PREFIX = b"\x1bP1000p"
@@ -862,11 +863,14 @@ class TmuxPaneSync:
     __slots__ = (
         "_batch_marker",
         "_capture_cmd",
+        "_capture_process_changed",
         "_collected_blocks",
         "_expected_blocks",
         "_limits",
         "_phase",
         "_policy",
+        "_process_identity",
+        "_process_subscription",
         "_profile",
         "capture_result",
         "history_lines",
@@ -919,6 +923,9 @@ class TmuxPaneSync:
         self._expected_blocks = 0
         self._collected_blocks: list[TmuxCommandBlock] = []
         self._capture_cmd: TmuxCaptureCommand | None = None
+        self._capture_process_changed = False
+        self._process_identity: str | None = None
+        self._process_subscription: str | None = None
         self.capture_result: TmuxCaptureResult | None = None
         self.terminal: Terminal | None = None
 
@@ -964,6 +971,7 @@ class TmuxPaneSync:
             )
             raise ProtocolError(msg)
         self._capture_cmd = None
+        self._capture_process_changed = False
         return self._start_batch(
             TmuxAttachPhase.PAUSING,
             f"refresh-client -A '{self.pane_id}:pause'",
@@ -985,6 +993,67 @@ class TmuxPaneSync:
             Reply marker and pause batch, as in :meth:`begin_attach`.
         """
         return self.begin_attach()
+
+    def watch_process(self) -> str:
+        """Return a command to subscribe to the pane's process on this client.
+
+        Write the command to the same control client as :meth:`begin_attach`
+        and pass its events to :meth:`handle_event`. While live, the first
+        notice or a change to the reported PID or dead state triggers a
+        fresh capture. Some ``tmux`` versions omit notices for dead panes.
+        Output may arrive before its process change is reported.
+
+        Returns
+        -------
+        str
+            A ``refresh-client -B`` command line for ``tmux`` stdin.
+
+        Raises
+        ------
+        ValueError
+            If the configured ``tmux`` version is earlier than 3.2.
+        """
+        from libvt.contrib.tmux.profile import parse_tmux_version
+
+        if parse_tmux_version(self.tmux_version) < (3, 2):
+            msg = "pane process monitoring requires tmux 3.2 or later"
+            raise ValueError(msg)
+        if self._process_subscription is None:
+            self._process_subscription = f"libvt-process-{os.urandom(16).hex()}"
+        spec = (
+            f"{self._process_subscription}:{self.pane_id}:#{{pane_pid}},#{{pane_dead}}"
+        )
+        return f"refresh-client -B {_tmux_quote(spec)}"
+
+    def unwatch_process(self) -> str | None:
+        """Stop handling process notices and return the removal command.
+
+        Returns
+        -------
+        str | None
+            A ``refresh-client -B`` command to send on the same client, or
+            ``None`` if no subscription is configured.
+        """
+        name = self._process_subscription
+        self._process_subscription = None
+        self._process_identity = None
+        return None if name is None else f"refresh-client -B {_tmux_quote(name)}"
+
+    def _handle_process_notice(self, event: TmuxSubscriptionChanged) -> str | None:
+        if (
+            event.name != self._process_subscription
+            or event.pane_id != self.pane_id
+            or event.value == self._process_identity
+            or not _PROCESS_IDENTITY_RE.fullmatch(event.value)
+        ):
+            return None
+
+        self._process_identity = event.value
+        if self._phase == TmuxAttachPhase.LIVE:
+            return self.resync()
+        if self._phase == TmuxAttachPhase.CAPTURING:
+            self._capture_process_changed = True
+        return None
 
     def _start_batch(self, phase: TmuxAttachPhase, *commands: str) -> str:
         marker = f"__LIBVT_BATCH_{os.urandom(16).hex()}__"
@@ -1120,6 +1189,9 @@ class TmuxPaneSync:
                 self.terminal.feed(event.data)
             return None
 
+        if isinstance(event, TmuxSubscriptionChanged):
+            return self._handle_process_notice(event)
+
         if isinstance(event, TmuxPause):
             if event.pane_id == self.pane_id and self._phase == TmuxAttachPhase.LIVE:
                 self._phase = TmuxAttachPhase.PAUSED
@@ -1175,6 +1247,8 @@ class TmuxPaneSync:
                 detail = "target pane is unavailable"
                 raise self._batch_error(detail)
             return self._build_capture_batch()
+        if self._capture_process_changed:
+            return self.resync()
         self._finish_capture()
         return None
 
