@@ -189,6 +189,15 @@ signals the group while the direct child runs.
 {attr}`~libvt.aio.PtySession.closed_before_eof` records whether close
 began before the terminal reached EOF.
 
+#### Preserve erased background colors in tmux captures (#171)
+
+Capture bundles on tmux 3.4 and later pair written rows with untrimmed
+cells to recover trailing styles and retain explicitly written spaces.
+Bounded history and saved primary screens use the same pairing.
+{attr}`~libvt.contrib.tmux.capture.CaptureCompleteness.exact_cells` is false
+when the available capture leaves the trailing cells uncertain.
+Missing requested rows are reported as `capture_rows`.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
@@ -272,6 +281,13 @@ for an unknown mode.
 An empty tab ruler now restores a pane with every tab stop cleared.
 When a captured row contains a stored tab, `exact_cells` is false.
 The server exposes today's stops and omits the width of the stored tab.
+
+#### Regenerate stored tmux capture bundles (#171)
+
+Bundles on tmux 3.4 and later require `UNTRIMMED` after `CAPTURE` and
+`SAVED_UNTRIMMED` after `SAVED` when the command requests the saved
+primary screen. Generate the command and parse its stdout with the same
+{class}`~libvt.contrib.tmux.capture.TmuxCaptureCommand`.
 
 ## libvt 0.0.1a5 (2026-11-30)
 
