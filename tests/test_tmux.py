@@ -51,16 +51,38 @@ def _ack_tmux_pause(sync: TmuxPaneSync, command: str, number: int) -> str | None
     _claim_tmux_batch(sync, command, number)
     assert (
         sync.handle_event(
-            TmuxCommandBlock(timestamp=1, command_number=number + 1, flags=1, lines=())
+            TmuxCommandBlock(
+                timestamp=1,
+                command_number=number + 1,
+                flags=1,
+                lines=(f"{sync.pane_id} @1 2 8".encode("ascii"),),
+            )
+        )
+        is None
+    )
+    pane_reply = (sync.pane_id.encode("ascii"),)
+    pause = sync.handle_event(
+        TmuxCommandBlock(
+            timestamp=1,
+            command_number=number + 2,
+            flags=1,
+            lines=pane_reply,
+        )
+    )
+    assert pause is not None
+    _claim_tmux_batch(sync, pause, number + 3)
+    assert (
+        sync.handle_event(
+            TmuxCommandBlock(timestamp=1, command_number=number + 4, flags=1, lines=())
         )
         is None
     )
     return sync.handle_event(
         TmuxCommandBlock(
             timestamp=1,
-            command_number=number + 2,
+            command_number=number + 5,
             flags=1,
-            lines=(sync.pane_id.encode("ascii"),),
+            lines=pane_reply,
         )
     )
 
@@ -1236,7 +1258,11 @@ def test_tmux_shared_client_command_error_leaves_other_pane_live(
                                     errors[pane.pane_id] = str(exc)
                                     continue
                                 if command is not None:
-                                    if pane is bad and stage == "capture":
+                                    if (
+                                        pane is bad
+                                        and stage == "capture"
+                                        and pane.phase == TmuxAttachPhase.CAPTURING
+                                    ):
                                         run("kill-pane", "-t", missing)
                                     send(command)
                         if all(
@@ -1313,7 +1339,7 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     cmd1 = sync.begin_attach()
     cmd2 = _ack_tmux_pause(sync, cmd1, 1)
     assert cmd2 is not None and "-S -5" in cmd2
-    _claim_tmux_batch(sync, cmd2, 4)
+    _claim_tmux_batch(sync, cmd2, 7)
     nonce1 = cmd2.split(":PRE:", 1)[0].rsplit("'", 1)[1]
     pre1 = (
         "8\t2\t3\t0\t1\t0\t4294967295\t4294967295\t0\t1\t"
@@ -1333,8 +1359,9 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
         [f"{nonce1}:POST:{pre1}".encode()],
         [],
         [],
+        [b"%1 @1 2 8"],
     ]
-    for i, lines_b in enumerate(blocks1, start=5):
+    for i, lines_b in enumerate(blocks1, start=8):
         assert (
             sync.handle_event(
                 TmuxCommandBlock(
@@ -1384,7 +1411,7 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     assert resync_cmd1 is not None and sync.phase == TmuxAttachPhase.PAUSING
     resync_cmd2 = _ack_tmux_pause(sync, resync_cmd1, 20)
     assert resync_cmd2 is not None and sync.phase == TmuxAttachPhase.CAPTURING
-    _claim_tmux_batch(sync, resync_cmd2, 23)
+    _claim_tmux_batch(sync, resync_cmd2, 26)
     nonce2 = resync_cmd2.split(":PRE:", 1)[0].rsplit("'", 1)[1]
     pre2 = (
         "12\t3\t6\t0\t1\t0\t4294967295\t4294967295\t0\t2\t"
@@ -1404,8 +1431,9 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
         [f"{nonce2}:POST:{pre2}".encode()],
         [b"!"],
         [],
+        [b"%1 @1 3 12"],
     ]
-    for i, lines_b in enumerate(blocks2, start=24):
+    for i, lines_b in enumerate(blocks2, start=27):
         sync.handle_event(
             TmuxCommandBlock(
                 timestamp=2,
@@ -1424,6 +1452,44 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     assert delta.full_resync is True
     assert delta.resync_reason == ResyncReason.EPOCH_CHANGED
 
+    saved = live_term.committed
+    scope = sync.handle_event(
+        TmuxLayoutChange(window_id="@1", layout="b992,12x3,0,0,0", visible_layout="")
+    )
+    assert scope is not None and "list-panes -s" in scope
+    assert sync.phase is TmuxAttachPhase.CHECKING_SCOPE
+    _claim_tmux_batch(sync, scope, 40)
+    assert (
+        sync.handle_event(
+            TmuxCommandBlock(
+                timestamp=2, command_number=41, flags=1, lines=(b"%0 @1 3 12",)
+            )
+        )
+        is None
+    )
+    assert sync.phase is TmuxAttachPhase.OUT_OF_SCOPE
+    assert sync.terminal is live_term and sync.terminal.committed == saved
+
+    # Resync recovers the same handle, then a V2 layout change requests a new capture.
+    recover_cmd1 = sync.resync()
+    recover_cmd2 = _ack_tmux_pause(sync, recover_cmd1, 50)
+    assert recover_cmd2 is not None and sync.phase == TmuxAttachPhase.CAPTURING
+    _claim_tmux_batch(sync, recover_cmd2, 56)
+    nonce3 = recover_cmd2.split(":PRE:", 1)[0].rsplit("'", 1)[1]
+    for i, lines_b in enumerate(blocks2, start=57):
+        sync.handle_event(
+            TmuxCommandBlock(
+                timestamp=3,
+                command_number=i,
+                flags=1,
+                lines=tuple(
+                    ln.replace(nonce2.encode("ascii"), nonce3.encode("ascii"))
+                    for ln in lines_b
+                ),
+            )
+        )
+    assert sync.phase == TmuxAttachPhase.LIVE and sync.terminal is live_term
+
     # Compare a new V2 layout to the currently installed native frame.
     v2_layout = (
         '{"V":2,"L":{"t":"h","w":30,"h":6,"x":0,"y":0,"c":['
@@ -1435,11 +1501,36 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     )
     held = live_term.committed
     refresh = sync.handle_event(layout)
-    assert refresh is not None and "refresh-client -A '%1:pause'" in refresh
+    assert refresh is not None and "list-panes -s" in refresh
     assert sync.phase == TmuxAttachPhase.PAUSING
     assert sync.terminal is live_term
     assert live_term.committed is held
     assert sync.handle_event(layout) is None
+
+
+def test_tmux_attach_to_pane_outside_client_session() -> None:
+    """A globally valid pane is reachable through its session's control client."""
+    from libvt.contrib.tmux import TmuxAttachPhase
+
+    sync = TmuxPaneSync("%8")
+    command = sync.begin_attach()
+    assert "list-panes -s" in command
+    _claim_tmux_batch(sync, command, 1)
+    assert (
+        sync.handle_event(
+            TmuxCommandBlock(
+                timestamp=1, command_number=2, flags=1, lines=(b"%0 @0 3 12",)
+            )
+        )
+        is None
+    )
+    assert (
+        sync.handle_event(
+            TmuxCommandBlock(timestamp=1, command_number=3, flags=1, lines=(b"%8",))
+        )
+        is None
+    )
+    assert sync.phase is TmuxAttachPhase.OUT_OF_SCOPE and sync.terminal is None
 
 
 @pytest.mark.integration
@@ -1679,9 +1770,7 @@ def test_older_tmux_attach_identifies_one_shot_capture() -> None:
     with pytest.raises(ProtocolError, match=r"3\.2.*build_tmux_capture_command"):
         sync.begin_attach()
     assert sync.phase.value == "unattached"
-    assert "refresh-client -A '%0:pause'" in (
-        TmuxPaneSync("%0", tmux_version="3.2a").begin_attach()
-    )
+    assert "list-panes -s" in (TmuxPaneSync("%0", tmux_version="3.2a").begin_attach())
 
 
 @pytest.mark.parametrize(
@@ -1884,7 +1973,12 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
     def block(*lines: bytes) -> TmuxCommandBlock:
         return TmuxCommandBlock(timestamp=1, command_number=1, flags=1, lines=lines)
 
-    def begin_capture(pause: str) -> list[TmuxCommandBlock]:
+    def begin_capture(locate: str) -> list[TmuxCommandBlock]:
+        marker = locate.splitlines()[0].split()[-1].encode("ascii")
+        assert sync.handle_event(block(marker)) is None
+        assert sync.handle_event(block(b"%0 @0 2 8")) is None
+        pause = sync.handle_event(block(b"%0"))
+        assert pause is not None and ":pause" in pause
         marker = pause.splitlines()[0].split()[-1].encode("ascii")
         assert sync.handle_event(block(marker)) is None
         assert sync.handle_event(block(b"%pause %0")) is None
@@ -1911,6 +2005,7 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
             block(f"{nonce}:POST:{meta}".encode()),
             block(),
             block(),
+            block(b"%0 @0 2 8"),
         ]
 
     assert sync.handle_event(update("12,0")) is None
@@ -1926,7 +2021,7 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
     assert sync.terminal is None
 
     retry = sync.handle_event(capture_blocks[-1])
-    assert retry is not None and ":pause" in retry
+    assert retry is not None and "list-panes -s" in retry
     assert sync.phase is TmuxAttachPhase.PAUSING
     assert sync.terminal is None
 
@@ -1949,7 +2044,7 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
     assert sync.phase is TmuxAttachPhase.LIVE
 
     refresh = sync.handle_event(update("15,0"))
-    assert refresh is not None and ":pause" in refresh
+    assert refresh is not None and "list-panes -s" in refresh
     assert sync.phase is TmuxAttachPhase.PAUSING
     assert term.committed is old
     for reply in begin_capture(refresh):

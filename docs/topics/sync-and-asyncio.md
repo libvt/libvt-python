@@ -201,7 +201,7 @@ two-phase `refresh-client -A '%N:pause'` barrier and atomic `capture-pane` +
 >>> parser.feed(b"%output %0 hello\\015\\012\n")
 [TmuxOutput(pane_id='%0', data=b'hello\r\n')]
 >>> sync = TmuxPaneSync("%0")
->>> "refresh-client -A '%0:pause'" in sync.begin_attach(), sync.phase
+>>> "list-panes -s" in sync.begin_attach(), sync.phase
 (True, <TmuxAttachPhase.PAUSING: 'pausing'>)
 ```
 
@@ -241,6 +241,14 @@ other tasks also write to the client. Catch
 {exc}`~libvt.exc.ProtocolError` around each sync's
 {meth}`~libvt.contrib.tmux.control.TmuxPaneSync.handle_event` call so that the
 other panes receive the same event.
+
+An attach checks the control client's session before pausing or capturing the
+pane. A sync can enter `CHECKING_SCOPE` while it confirms whether the pane
+still belongs to the session. If the pane moves outside that session, the
+sync enters `OUT_OF_SCOPE` and retains the last observed screen. To follow
+the pane, use a control client attached to a session containing it and send
+the result of
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.resync` on that client.
 
 ### Follow pane process replacement
 
