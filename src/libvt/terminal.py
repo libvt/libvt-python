@@ -2353,6 +2353,8 @@ class Terminal:
         profile: Profile = DEFAULT_PROFILE,
         policy: Policy = DEFAULT_POLICY,
         limits: Limits = DEFAULT_LIMITS,
+        encoding: ParserEncoding = "utf-8",
+        record_events: bool = False,
     ) -> Terminal:
         """Construct a :class:`Terminal` from :class:`os.terminal_size`."""
         return cls(
@@ -2362,6 +2364,8 @@ class Terminal:
             profile=profile,
             policy=policy,
             limits=limits,
+            encoding=encoding,
+            record_events=record_events,
         )
 
     @property

@@ -34,7 +34,7 @@ from libvt.input import (
     MouseTracker,
     PasteEvent,
 )
-from libvt.parser import _byte_view, _parse_ascii_uint
+from libvt.parser import ParserEncoding, _byte_view, _parse_ascii_uint
 from libvt.terminal import FlightRecorder, Snapshot, StopOn, Terminal
 
 type TtyMode = t.Literal["cooked", "cbreak", "raw"]
@@ -2161,6 +2161,8 @@ async def open_pty(
     profile: Profile = DEFAULT_PROFILE,
     policy: Policy = DEFAULT_POLICY,
     limits: Limits = DEFAULT_LIMITS,
+    encoding: ParserEncoding = "utf-8",
+    record_events: bool = False,
     sync_timeout: float = 1.0,
     write_high_water: int | None = None,
     max_write_buffer: int = 16_777_216,
@@ -2192,6 +2194,11 @@ async def open_pty(
         Host security and query policy.
     limits : Limits
         Parser and state resource ceilings.
+    encoding : ParserEncoding
+        Initial byte encoding for child output (``"utf-8"`` or ``"latin-1"``).
+    record_events : bool
+        Retain events from the first read for
+        ``session.terminal.drain_events()``.
     sync_timeout : float
         Watchdog timeout in seconds before expiring stalled ``?2026`` frames.
     write_high_water : int | None
@@ -2213,8 +2220,8 @@ async def open_pty(
     TypeError
         If *argv* is a bare string. Use ``[executable]`` for one command.
     ValueError
-        If *argv*, dimensions, *tty_mode*, *sync_timeout*, or buffer sizes are
-        invalid.
+        If *argv*, dimensions, *tty_mode*, *encoding*, *sync_timeout*, or
+        buffer sizes are invalid.
     OSError
         If PTY allocation or ``execvp`` fails.
     """
@@ -2251,6 +2258,28 @@ async def open_pty(
         py_bin = sys.executable
     else:
         py_bin = os.fspath(python_executable)
+
+    eff_policy = policy
+    if policy.osc7_hosts is None:
+        fqdn = socket.gethostname().lower()
+        short = fqdn.partition(".")[0]
+        eff_policy = dataclasses.replace(
+            policy,
+            osc7_hosts=DEFAULT_OSC7_HOSTS | frozenset({fqdn, short}),
+        )
+
+    recorder = FlightRecorder(max_bytes=limits.max_recorder_bytes)
+    terminal = Terminal(
+        rows=rows,
+        cols=cols,
+        scrollback=scrollback,
+        profile=profile,
+        policy=eff_policy,
+        limits=limits,
+        encoding=encoding,
+        record_events=record_events,
+        recorder=recorder,
+    )
 
     import fcntl
     import pty
@@ -2307,25 +2336,6 @@ async def open_pty(
             await proc.wait()
             _raise_exec_error(err_payload, argv[0], errno.ENOEXEC)
 
-        eff_policy = policy
-        if policy.osc7_hosts is None:
-            fqdn = socket.gethostname().lower()
-            short = fqdn.partition(".")[0]
-            eff_policy = dataclasses.replace(
-                policy,
-                osc7_hosts=DEFAULT_OSC7_HOSTS | frozenset({fqdn, short}),
-            )
-
-        recorder = FlightRecorder(max_bytes=limits.max_recorder_bytes)
-        terminal = Terminal(
-            rows=rows,
-            cols=cols,
-            scrollback=scrollback,
-            profile=profile,
-            policy=eff_policy,
-            limits=limits,
-            recorder=recorder,
-        )
         session = PtySession(
             master_fd=master_fd,
             process=proc,

@@ -32,6 +32,7 @@ from libvt.exc import TerminalTimeoutError
 from libvt.input import MouseAction, MouseButton, MouseEvent
 from libvt.modes import Mode
 from libvt.parser import ParserState
+from libvt.pytest_plugin import PtyFactory, TerminalFactory
 
 
 class _MemoryWriter:
@@ -1575,3 +1576,72 @@ async def test_close_joins_a_pump_cancelled_by_its_caller() -> None:
         await closing
     assert released.is_set()
     assert (writer.close_calls, writer.wait_calls) == (1, 1)
+
+
+def test_size_and_factory_keep_the_initial_parser_settings(
+    vt_factory: TerminalFactory,
+) -> None:
+    """Apply decoding and event recording before the first feed."""
+    from libvt.events import Bell
+
+    terminals = (
+        libvt.Terminal.from_size(
+            os.terminal_size((6, 2)), encoding="latin-1", record_events=True
+        ),
+        vt_factory(rows=2, cols=6, encoding="latin-1", record_events=True),
+    )
+    for terminal in terminals:
+        before = terminal.committed
+        terminal.feed(b"\x1b[32mcaf\xe9\x07")
+        snap = terminal.committed
+        assert (snap.lines, snap.cursor.col, snap[0].wrapped) == (
+            ("café", ""),
+            4,
+            False,
+        )
+        assert [snap[0, col].style.fg for col in range(4)] == [2, 2, 2, 2]
+        assert terminal.drain_events() == (Bell(),)
+        assert before.lines == ("", "")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminal required")
+async def test_pty_startup_keeps_the_first_byte_and_bell(vt_pty: PtyFactory) -> None:
+    """Read the first Latin-1 output from a child that exits immediately."""
+    from libvt.events import Bell
+
+    child = [sys.executable, "-c", r"import os; os.write(1, b'\x1b[32mcaf\xe9\x07')"]
+    for start in (open_pty, vt_pty):
+        async with start(
+            child,
+            rows=2,
+            cols=6,
+            tty_mode="raw",
+            encoding="latin-1",
+            record_events=True,
+        ) as session:
+            snap = await session.wait_for(lambda _: session.eof)
+            assert (snap.lines, snap.cursor.col, snap[0].wrapped) == (
+                ("café", ""),
+                4,
+                False,
+            )
+            assert snap[0, 3].style.fg == 2
+            assert session.terminal.drain_events() == (Bell(),)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminal required")
+async def test_pty_validates_startup_options_before_openpty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Validate serialized encoding settings before opening the PTY."""
+    import json
+    import pty
+
+    def unexpected_openpty() -> t.NoReturn:
+        pytest.fail("allocated a PTY before validating the startup encoding")
+
+    monkeypatch.setattr(pty, "openpty", unexpected_openpty)
+    options = json.loads('{"encoding": "latin-2"}')
+    with pytest.raises(ValueError, match="unsupported parser encoding: 'latin-2'"):
+        async with open_pty([sys.executable, "-c", "pass"], **options):
+            pytest.fail("opened a PTY with an unsupported encoding")

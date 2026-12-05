@@ -13,6 +13,13 @@ _Notes on the upcoming release will go here._
 Pass `stop=StopOn.PROGRAM_STATUS` to `Terminal.feed_until()` to observe a
 status transition before processing the rest of a read.
 
+#### Choose a PTY's initial encoding and retain its first events (#164)
+
+Pass `encoding="latin-1"` and `record_events=True` to
+{func}`~libvt.aio.open_pty` to read a legacy program's first bytes and
+retrieve its events. {meth}`~libvt.terminal.Terminal.from_size` and the
+`vt_factory` and `vt_pty` fixtures accept the same settings.
+
 ### Fixes
 
 #### Diagnose a bare PTY command (#165)
