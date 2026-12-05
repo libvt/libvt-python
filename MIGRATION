@@ -142,6 +142,13 @@ until the coordinator returns to `LIVE`. Read the new geometry from the
 same terminal after that checkpoint. Check its
 {ref}`bookmark epoch <tmux-row-bookmarks>` before reusing an absolute row.
 
+### `TmuxPaneSync` session scope (#76)
+
+Handle `OUT_OF_SCOPE` alongside `LIVE` and `FAILED` when awaiting an
+attachment. `terminal` holds the last screen when the pane moves away and
+is `None` when the pane was never attached. Send `resync()` through a control
+client attached to a session that contains the pane.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

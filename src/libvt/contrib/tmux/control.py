@@ -30,6 +30,11 @@ _V1_PANE_CELL_RE = re.compile(
     re.ASCII,
 )
 _MAX_LAYOUT_DIM = 10_000
+_SESSION_PANES = (
+    "list-panes -s -F '#{pane_id} #{window_id} #{pane_height} #{pane_width}'"
+)
+
+type _BatchStage = t.Literal["locate", "pause", "capture", "scope"]
 
 
 def _search_v2_layout_node(node: object, pane_id: str) -> tuple[int, int] | None:
@@ -789,14 +794,16 @@ class TmuxAttachPhase(enum.StrEnum):
     CAPTURING = "capturing"
     LIVE = "live"
     PAUSED = "paused"
+    CHECKING_SCOPE = "checking-scope"
+    OUT_OF_SCOPE = "out-of-scope"
     FAILED = "failed"
 
 
 class TmuxPaneSync:
     r"""Sans-I/O two-phase ``tmux -C`` / ``-CC`` pane-attachment coordinator.
 
-    Implements a pause barrier (``refresh-client -A '%N:pause'`` followed by
-    pane ID verification) and a single atomic
+    Checks membership in the control client's session, then implements a
+    pause barrier and a single atomic
     ``capture-pane`` + ``capture-pane -P -p -C`` + ``refresh-client -A
     '%N:continue'`` command batch so ``tmux`` executes capture and resume in one
     ``cmdq_next`` turn without dropping live PTY bytes.
@@ -804,6 +811,12 @@ class TmuxPaneSync:
     On a shared control client, feed each event to every pane sync. Send each
     returned string in one write followed by a newline. The two lines identify
     the reply owner and submit its command batch.
+
+    A topology change can put a live pane into
+    :attr:`TmuxAttachPhase.CHECKING_SCOPE` while the session query runs.
+    If the pane leaves the client's session, :attr:`phase` becomes
+    :attr:`TmuxAttachPhase.OUT_OF_SCOPE` and ``terminal`` retains its last view.
+    Call :meth:`resync` from a control client whose session contains the pane.
 
     Parameters
     ----------
@@ -854,7 +867,7 @@ class TmuxPaneSync:
     --------
     >>> from libvt.contrib.tmux.control import TmuxAttachPhase, TmuxPaneSync
     >>> sync = TmuxPaneSync("%0")
-    >>> "refresh-client -A '%0:pause'" in sync.begin_attach()
+    >>> "list-panes -s" in sync.begin_attach()
     True
     >>> sync.phase == TmuxAttachPhase.PAUSING
     True
@@ -862,6 +875,7 @@ class TmuxPaneSync:
 
     __slots__ = (
         "_batch_marker",
+        "_batch_stage",
         "_capture_cmd",
         "_capture_process_changed",
         "_collected_blocks",
@@ -872,6 +886,7 @@ class TmuxPaneSync:
         "_process_identity",
         "_process_subscription",
         "_profile",
+        "_window_id",
         "capture_result",
         "history_lines",
         "pane_id",
@@ -920,6 +935,8 @@ class TmuxPaneSync:
         self._limits = limits
         self._phase = TmuxAttachPhase.UNATTACHED
         self._batch_marker: bytes | None = None
+        self._batch_stage: _BatchStage | None = None
+        self._window_id: str | None = None
         self._expected_blocks = 0
         self._collected_blocks: list[TmuxCommandBlock] = []
         self._capture_cmd: TmuxCaptureCommand | None = None
@@ -931,7 +948,7 @@ class TmuxPaneSync:
 
     @property
     def phase(self) -> TmuxAttachPhase:
-        """Return current :class:`TmuxAttachPhase`.
+        """Return current :class:`TmuxAttachPhase` including scope checks.
 
         Examples
         --------
@@ -939,15 +956,17 @@ class TmuxPaneSync:
         >>> TmuxPaneSync("%0").phase.value
         'unattached'
         """
+        if self._batch_stage == "scope":
+            return TmuxAttachPhase.CHECKING_SCOPE
         return self._phase
 
     def begin_attach(self) -> str:
-        r"""Start the pause barrier and return the control-client input.
+        r"""Check session membership before pausing and capturing the pane.
 
         Returns
         -------
         str
-            Reply marker and pause batch. Append ``\n`` and write both lines
+            Reply marker and membership query. Append ``\n`` and write both lines
             together to the control client's stdin.
 
         Raises
@@ -958,7 +977,7 @@ class TmuxPaneSync:
         Examples
         --------
         >>> from libvt.contrib.tmux.control import TmuxPaneSync
-        >>> "refresh-client -A '%2:pause'" in TmuxPaneSync("%2").begin_attach()
+        >>> "list-panes -s" in TmuxPaneSync("%2").begin_attach()
         True
         """
         from libvt.contrib.tmux.profile import parse_tmux_version
@@ -972,11 +991,8 @@ class TmuxPaneSync:
             raise ProtocolError(msg)
         self._capture_cmd = None
         self._capture_process_changed = False
-        return self._start_batch(
-            TmuxAttachPhase.PAUSING,
-            f"refresh-client -A '{self.pane_id}:pause'",
-            f"display-message -p -t '{self.pane_id}' '#{{pane_id}}'",
-        )
+        self._phase = TmuxAttachPhase.PAUSING
+        return self._start_batch("locate", _SESSION_PANES, self._pane_id_query())
 
     def resync(self) -> str:
         r"""Trigger an explicit two-phase resynchronization in place.
@@ -990,7 +1006,7 @@ class TmuxPaneSync:
         Returns
         -------
         str
-            Reply marker and pause batch, as in :meth:`begin_attach`.
+            Reply marker and membership query, as in :meth:`begin_attach`.
         """
         return self.begin_attach()
 
@@ -1055,23 +1071,76 @@ class TmuxPaneSync:
             self._capture_process_changed = True
         return None
 
-    def _start_batch(self, phase: TmuxAttachPhase, *commands: str) -> str:
+    def _pane_id_query(self) -> str:
+        return f"display-message -p -t '{self.pane_id}' '#{{pane_id}}'"
+
+    def _start_batch(self, stage: _BatchStage, *commands: str) -> str:
         marker = f"__LIBVT_BATCH_{os.urandom(16).hex()}__"
         self._batch_marker = marker.encode("ascii")
-        self._phase = phase
+        self._batch_stage = stage
         self._expected_blocks = len(commands)
         self._collected_blocks.clear()
         # tmux parses the entire command line before executing its first command.
         # A separate guard owns even a parse error for the next line.
         return f"display-message -p {marker}\n" + " ; ".join(commands)
 
-    def _batch_error(self, detail: str) -> ProtocolError:
-        stage = "pause" if self._phase is TmuxAttachPhase.PAUSING else "capture"
-        self._phase = TmuxAttachPhase.FAILED
+    def _clear_batch(self) -> None:
+        self._batch_marker = None
+        self._batch_stage = None
         self._expected_blocks = 0
         self._collected_blocks.clear()
         self._capture_cmd = None
+
+    def _batch_error(self, detail: str) -> ProtocolError:
+        stage = "pause" if self._batch_stage == "locate" else self._batch_stage
+        self._phase = TmuxAttachPhase.FAILED
+        self._clear_batch()
         return ProtocolError(f"tmux {stage} failed for {self.pane_id}: {detail}")
+
+    def _session_pane(self, block: TmuxCommandBlock) -> tuple[int, int] | None:
+        pane_id = self.pane_id.encode("ascii")
+        for line in block.lines:
+            fields = line.split()
+            if not fields or fields[0] != pane_id:
+                continue
+            if len(fields) == 4:
+                _, window, rows, cols = fields
+                if (
+                    window.startswith(b"@")
+                    and window[1:].isdigit()
+                    and len(rows) <= 5
+                    and len(cols) <= 5
+                    and rows.isdigit()
+                    and cols.isdigit()
+                    and 1 <= (height := int(rows)) <= _MAX_LAYOUT_DIM
+                    and 1 <= (width := int(cols)) <= _MAX_LAYOUT_DIM
+                ):
+                    self._window_id = window.decode("ascii")
+                    return height, width
+            detail = "invalid pane geometry in session reply"
+            raise self._batch_error(detail)
+        self._window_id = None
+        self._phase = TmuxAttachPhase.OUT_OF_SCOPE
+        self._clear_batch()
+        return None
+
+    def _check_scope(self) -> str | None:
+        if self._batch_stage is None and self._phase in (
+            TmuxAttachPhase.LIVE,
+            TmuxAttachPhase.PAUSED,
+        ):
+            return self._start_batch("scope", _SESSION_PANES)
+        return None
+
+    def _resize_live(self, rows: int, cols: int) -> str | None:
+        terminal = self.terminal
+        if (
+            self._phase == TmuxAttachPhase.LIVE
+            and terminal is not None
+            and (rows, cols) != (terminal.rows, terminal.cols)
+        ):
+            return self.resync()
+        return None
 
     def _build_capture_batch(self) -> str:
         from libvt.contrib.tmux.capture import build_tmux_capture_command
@@ -1091,9 +1160,11 @@ class TmuxPaneSync:
         subcmds = [s for s in subcmds if s]
         subcmds.append(["capture-pane", "-P", "-p", "-C", "-t", self.pane_id])
         subcmds.append(["refresh-client", "-A", f"{self.pane_id}:continue"])
+        self._phase = TmuxAttachPhase.CAPTURING
         return self._start_batch(
-            TmuxAttachPhase.CAPTURING,
+            "capture",
             *(" ".join(_tmux_quote(arg) for arg in sub) for sub in subcmds),
+            _SESSION_PANES,
         )
 
     def _finish_capture(self) -> None:
@@ -1102,8 +1173,8 @@ class TmuxPaneSync:
 
         cap_cmd = self._capture_cmd
         assert cap_cmd is not None
-        cap_blocks = self._collected_blocks[:-2]
-        pend_block = self._collected_blocks[-2]
+        cap_blocks = self._collected_blocks[:-3]
+        pend_block = self._collected_blocks[-3]
         combined_lines = [
             line.decode("utf-8", errors="surrogateescape")
             for block in cap_blocks
@@ -1135,9 +1206,7 @@ class TmuxPaneSync:
         else:
             self.terminal = result.terminal
         self.capture_result = result
-        self._capture_cmd = None
-        self._collected_blocks.clear()
-        self._expected_blocks = 0
+        self._clear_batch()
         self._phase = TmuxAttachPhase.LIVE
 
     def handle_event(self, event: TmuxControlEvent) -> str | None:
@@ -1168,20 +1237,8 @@ class TmuxPaneSync:
         --------
         >>> from libvt.contrib.tmux.control import TmuxCommandBlock, TmuxPaneSync
         >>> sync = TmuxPaneSync("%0")
-        >>> cmd1 = sync.begin_attach()
-        >>> marker = cmd1.splitlines()[0].rsplit(" ", 1)[1].encode("ascii")
-        >>> sync.handle_event(TmuxCommandBlock(
-        ...     timestamp=1, command_number=1, flags=1, lines=(marker,)
-        ... ))
-        >>> sync.handle_event(TmuxCommandBlock(
-        ...     timestamp=1, command_number=2, flags=1, lines=()
-        ... ))
-        >>> cmd2 = sync.handle_event(
-        ...     TmuxCommandBlock(
-        ...         timestamp=1, command_number=3, flags=1, lines=(b"%0",)
-        ...     )
-        ... )
-        >>> "capture-pane" in (cmd2 or "") and ":continue" in (cmd2 or "")
+        >>> commands = sync.begin_attach()
+        >>> "list-panes -s" in commands and "#{pane_id}" in commands
         True
         """
         if isinstance(event, (TmuxOutput, TmuxExtendedOutput)):
@@ -1207,15 +1264,27 @@ class TmuxPaneSync:
             return None
 
         if isinstance(event, TmuxLayoutChange):
-            if self._phase == TmuxAttachPhase.LIVE and self.terminal is not None:
+            if self._phase in (TmuxAttachPhase.LIVE, TmuxAttachPhase.PAUSED):
                 size = _parse_layout_pane_size(event.visible_layout, self.pane_id)
                 if size is None:
                     size = _parse_layout_pane_size(event.layout, self.pane_id)
-                if size is not None and size != (
-                    self.terminal.rows,
-                    self.terminal.cols,
-                ):
-                    return self.resync()
+                if size is not None:
+                    self._window_id = event.window_id
+                    return self._resize_live(*size)
+                if self._window_id == event.window_id:
+                    return self._check_scope()
+            return None
+
+        if isinstance(event, TmuxNotification):
+            if event.name == "session-changed":
+                return self._check_scope()
+            if (
+                event.name in ("window-close", "unlinked-window-close")
+                and self._window_id is not None
+                and event.args.split(maxsplit=1)[:1]
+                == [self._window_id.encode("ascii")]
+            ):
+                return self._check_scope()
             return None
 
         if (
@@ -1244,14 +1313,30 @@ class TmuxPaneSync:
         if len(self._collected_blocks) < self._expected_blocks:
             return None
 
-        if self._phase == TmuxAttachPhase.PAUSING:
+        if self._batch_stage in ("locate", "pause"):
             if event.lines != (self.pane_id.encode("ascii"),):
                 detail = "target pane is unavailable"
                 raise self._batch_error(detail)
+            if self._batch_stage == "locate":
+                if self._session_pane(self._collected_blocks[0]) is None:
+                    return None
+                return self._start_batch(
+                    "pause",
+                    f"refresh-client -A '{self.pane_id}:pause'",
+                    self._pane_id_query(),
+                )
             return self._build_capture_batch()
-        if self._capture_process_changed:
-            return self.resync()
-        self._finish_capture()
+        if self._batch_stage == "capture":
+            if self._session_pane(self._collected_blocks[-1]) is None:
+                return None
+            if self._capture_process_changed:
+                return self.resync()
+            self._finish_capture()
+        else:
+            size = self._session_pane(event)
+            if size is not None:
+                self._clear_batch()
+                return self._resize_live(*size)
         return None
 
 

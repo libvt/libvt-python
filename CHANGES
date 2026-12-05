@@ -213,6 +213,13 @@ dimensions. The same terminal receives the new frame and advances its
 epoch. See {ref}`tmux-row-bookmarks` to check whether an absolute-row
 bookmark is still valid.
 
+#### Report panes outside the tmux client's session (#166)
+
+A live or paused {class}`~libvt.contrib.tmux.control.TmuxPaneSync` enters
+`CHECKING_SCOPE` when it rechecks session membership. If the pane is
+outside the client's session, the sync enters `OUT_OF_SCOPE` and keeps
+its last screen.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
