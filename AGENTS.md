@@ -37,11 +37,16 @@ what was asked for.
 - Documentation, user-facing text, `CHANGES`, release notes, commit
   messages, docstrings, and source comments:
   [.github/WRITING.md](.github/WRITING.md)
-- Environment, the gates, tests, documentation builds, releases, and
-  pull requests: [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md)
+- Design, planning and pull request review decisions in [REVIEW.md](REVIEW.md).
+- Environment, commands, tests, documentation builds, releases and pull
+  request procedure in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
 Each of those is the single home for its subject. Where a rule seems to
 be stated twice, the file listed above is the one that governs.
+
+Use [libvt-study-issue](.agents/skills/libvt-study-issue/SKILL.md) for read-only
+issue triage and [libvt-fix-issue](.agents/skills/libvt-fix-issue/SKILL.md) when
+implementing a repair. Claude discovers the same files through `.claude/skills`.
 
 ## Change discipline
 
@@ -54,14 +59,16 @@ be stated twice, the file listed above is the one that governs.
 - Keep new APIs private until a caller outside the module needs them.
 - Add a test for every user-visible behaviour change, and a `CHANGES`
   entry for every change to the public API, configuration, or output.
-- A passing gate is evidence only once it has been shown capable of
-  failing. Pair a new test with a deliberate break that proves it bites.
-- Maintain strict clean-room MIT provenance: derive state transitions
-  and test vectors from public standards (ECMA-48, ITU T.416, Unicode
-  UAX #11 / #29, Paul Flo Williams' VT500 state diagram) and permissive
-  (`MIT`, `ISC`, `Apache-2.0`, `BSD`) references — never copy or
-  translate from `LGPL` or `GPL` terminal implementations (`pyte`,
-  `vte`/GTK, `asciinema`).
+- Prove new regressions with the [test bite](REVIEW.md#4-test-bite) gate.
+- Before planning code changes, audit the [public API](docs/project/public-api.md),
+  sibling entry points and real callers. Name the flaw and its owner in
+  the plan. Use the [review gates](REVIEW.md).
+- Before reading or searching external code or fixtures, verify the
+  repository license and applicable file, nested and vendored terms.
+  Quarantine GPL, LGPL, AGPL and MPL sources including kitty, pyte,
+  libvte, asciinema, fish-shell and helix. Follow [ADR
+  0001](docs/project/adr/0001-clean-room-provenance-and-license-firewall.md)
+  and the [clean-room gate](REVIEW.md#clean-room-provenance).
 
 Python >= 3.12 is the compatibility floor, and runtime dependencies stay
 empty (`dependencies = []`). Importing `libvt` performs no I/O and does

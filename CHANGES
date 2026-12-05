@@ -6,6 +6,14 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Development
+
+#### Design review and issue skills (#155)
+
+Use `REVIEW.md` to check API ownership, terminal behavior, and regression
+tests. The `libvt-study-issue` and `libvt-fix-issue` skills follow that
+policy for issue investigation and fixes from a checkout.
+
 ## libvt 0.0.1a5 (2026-11-30)
 
 `libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and
