@@ -27,6 +27,15 @@ refresh a pane when tmux reports a changed PID or dead state. The
 observer updates its existing terminal and advances its epoch. A passive
 observer can receive replacement bytes before the notification.
 
+#### Scrub filesystem paths with path objects (#150)
+
+{func}`~libvt.testing.vt_screen`, {func}`~libvt.testing.serialize_vt_snapshot`,
+and {meth}`~libvt.contrib.syrupy.VtSnapshotExtension.configure` accept
+{class}`os.PathLike` values such as pytest's `tmp_path`. A
+{class}`pathlib.PureWindowsPath` matches both path separators and either case
+of a drive letter. Use an explicit regex for paths inside URIs. When using
+`region=`, pass the source frame to account for cropped URI text.
+
 ### Fixes
 
 #### Diagnose a bare PTY command (#165)

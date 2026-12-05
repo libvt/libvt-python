@@ -21,12 +21,12 @@ if t.TYPE_CHECKING:
     from syrupy.assertion import SnapshotAssertion
     from syrupy.extensions.amber import AmberSnapshotExtension
 
-    from libvt.testing import ScrubberSpec
+    from libvt.testing import ScrubberSpec, _CompiledScrubbers
 
     class VtSnapshotExtension(AmberSnapshotExtension):
         """``syrupy`` ``.ambr`` extension for boxed VT and ``SGR`` snapshots."""
 
-        _scrubbers: t.ClassVar[tuple[ScrubberSpec, ...]]
+        _scrubbers: t.ClassVar[_CompiledScrubbers]
         _include_cursor_shape: t.ClassVar[bool]
         _include_styles: t.ClassVar[bool]
 
@@ -66,18 +66,19 @@ if t.TYPE_CHECKING:
 # memoize configured subclasses so repeated configure() calls share class identity.
 @functools.lru_cache(maxsize=64)
 def _build_extension_class(
-    scrubbers: tuple[ScrubberSpec, ...] = (),
+    scrubbers: _CompiledScrubbers = (),
     *,
     include_cursor_shape: bool = False,
     include_styles: bool = True,
 ) -> type[t.Any]:
     from libvt.testing import (
         VtScreenView,
+        _compile_scrubbers,
         _convert_nested,
         _extract_target,
         _serialize_extracted,
+        _serialize_view,
         format_vt_diff_lines,
-        serialize_vt_snapshot,
     )
 
     amber_mod = importlib.import_module("syrupy.extensions.amber")
@@ -126,7 +127,8 @@ def _build_extension_class(
             Parameters
             ----------
             scrubbers : Sequence[ScrubberSpec] | None, optional
-                Replacement ``(pattern, replacement)`` pairs; ``None`` inherits *cls*.
+                Regex or literal path pairs as defined by
+                :type:`~libvt.testing.ScrubberSpec`. ``None`` inherits *cls*.
             include_cursor_shape : bool | None, optional
                 Whether to include cursor shape metadata; ``None`` inherits *cls*.
             include_styles : bool | None, optional
@@ -136,6 +138,13 @@ def _build_extension_class(
             -------
             type[VtSnapshotExtension]
                 Cached ``AmberSnapshotExtension`` subclass.
+
+            Raises
+            ------
+            TypeError
+                If a scrubber pattern has an invalid type.
+            ValueError
+                If an :class:`os.PathLike` scrubber resolves to an empty path.
 
             Examples
             --------
@@ -150,7 +159,7 @@ def _build_extension_class(
             True
             """
             return _build_extension_class(
-                cls._scrubbers if scrubbers is None else tuple(scrubbers),
+                cls._scrubbers if scrubbers is None else _compile_scrubbers(scrubbers),
                 include_cursor_shape=(
                     cls._include_cursor_shape
                     if include_cursor_shape is None
@@ -186,7 +195,7 @@ def _build_extension_class(
             resolved = matcher(data=data, path=()) if callable(matcher) else data
             rendered: str | None = None
             if isinstance(resolved, VtScreenView):
-                rendered = serialize_vt_snapshot(
+                rendered = _serialize_view(
                     resolved,
                     scrubbers=self._scrubbers,
                     include_cursor_shape=self._include_cursor_shape,

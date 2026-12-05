@@ -167,6 +167,47 @@ styles:
   r0[0..4]: fg=green
 ```
 
+### Scrubbing paths and URIs
+
+Pass `pytest`'s `tmp_path` or another `os.PathLike[str]` in `scrubbers` to match
+its literal spelling outside URIs. A {class}`pathlib.PureWindowsPath` matches slash and
+backslash separators and either case of a leading drive letter.
+
+The serializer uses captured soft wraps to recognize a URI that spans rows.
+Pass the original frame with `region=` when the crop omits its prefix. A
+standalone {class}`~libvt.screen.RegionView` can use backing columns in its
+retained rows. If it starts after a wrapped URI's prefix, a visible
+continuation can match a literal path.
+
+To scrub URI text, add a regex for the displayed spelling on each row. Use
+`re.escape(tmp_path.as_uri())` for an unwrapped URI from a
+{class}`pathlib.Path`.
+
+```python
+>>> import pathlib
+>>> import re
+>>> import libvt
+>>> from libvt.testing import serialize_vt_snapshot
+>>> path = pathlib.PureWindowsPath(r"C:\Temp\run[0]")
+>>> uri = "file:///C:/Temp/run%5B0%5D"
+>>> term = libvt.Terminal(rows=2, cols=40)
+>>> term.feed_str(r"dir=c:/Temp\run[0]\app.log" + "\r\n" + f"uri={uri}/app.log")
+>>> scrubbers = [(path, "<TMP>")]
+>>> print(serialize_vt_snapshot(term, scrubbers=scrubbers))
+size=40x2 cursor=(1,38,vis=True) alt=False modes=[]
+┌────────────────────────────────────────┐
+│dir=<TMP>\app.log                       │
+│uri=file:///C:/Temp/run%5B0%5D/app.log  │
+└────────────────────────────────────────┘
+>>> scrubbers.append((re.escape(uri), "<URI>"))
+>>> print(serialize_vt_snapshot(term, scrubbers=scrubbers))
+size=40x2 cursor=(1,17,vis=True) alt=False modes=[]
+┌────────────────────────────────────────┐
+│dir=<TMP>\app.log                       │
+│uri=<URI>/app.log                       │
+└────────────────────────────────────────┘
+```
+
 ### Temporary paths in command output
 
 Set the temporary root in the child process environment and give the

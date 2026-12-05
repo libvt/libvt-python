@@ -901,3 +901,511 @@ def test_recorder_rejects_negative_capacity() -> None:
     """Report an invalid retention bound at construction."""
     with pytest.raises(ValueError, match="max_bytes"):
         FlightRecorder(max_bytes=-1)
+
+
+def test_pathlike_literal_scrubbers_and_validation(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``os.PathLike`` scrubbers escape literal paths without URI magic."""
+    win_tmp = pathlib.PureWindowsPath(r"C:\Users\runner\Temp\test[0]")
+    win_uri = "file:///C:/Users/runner/Temp/test%5B0%5D"
+
+    t_win = Terminal(rows=4, cols=60)
+    t_win.feed_str(
+        "raw=C:\\Users\\runner\\Temp\\test[0]\\a.log\r\n"
+        "low=c:/Users/runner/Temp/test[0]/a.log\r\n"
+        "mix=C:\\Users/runner/Temp\\test[0]\\a.log\r\n"
+        f"uri={win_uri}/a.log"
+    )
+    out_literal_only = serialize_vt_snapshot(t_win, scrubbers=[(win_tmp, "<TMP>")])
+    assert r"│raw=<TMP>\a.log" in out_literal_only
+    assert "│low=<TMP>/a.log" in out_literal_only
+    assert r"│mix=<TMP>\a.log" in out_literal_only
+    # Percent-encoded [0] in file:// URI stays untouched without explicit as_uri() rule.
+    assert "test%5B0%5D" in out_literal_only
+
+    out_with_uri = serialize_vt_snapshot(
+        t_win,
+        scrubbers=[
+            (re.escape(win_uri), "file://<TMP>"),
+            (win_tmp, "<TMP>"),
+        ],
+    )
+    assert "│uri=file://<TMP>/a.log" in out_with_uri
+
+    unc_tmp = pathlib.PureWindowsPath(r"\\srv\share\dir[0]")
+    t_unc = Terminal(rows=1, cols=40)
+    t_unc.feed_str(r"unc=\\srv\share\dir[0]\ok")
+    assert r"│unc=<UNC>\ok" in serialize_vt_snapshot(
+        t_unc, scrubbers=[(unc_tmp, "<UNC>")]
+    )
+
+    meta_dir = tmp_path / "test_sync[jobs=2]" / "c++"
+    meta_uri = meta_dir.as_uri()
+    literal = f"dir={meta_dir}/out(1).log pid=42"
+    uri = f"uri={meta_uri}/out"
+    t_posix = Terminal(rows=2, cols=max(len(line.encode()) for line in (literal, uri)))
+    t_posix.feed_str(f"{literal}\r\n{uri}")
+    out_posix = serialize_vt_snapshot(
+        vt_screen(
+            t_posix,
+            scrubbers=[
+                (re.escape(meta_uri), "file://<WORK>"),
+                (meta_dir, "<WORK>"),
+                (r"\(\d+\)", "(<N>)"),
+                (re.compile(r"pid=\d+"), "pid=<PID>"),
+            ],
+        )
+    )
+    assert "│dir=<WORK>/out(<N>).log pid=<PID>" in out_posix
+    assert "│uri=file://<WORK>/out" in out_posix
+
+    class _EmptyPath:
+        def __fspath__(self) -> str:
+            return ""
+
+    class _BytesPath:
+        def __fspath__(self) -> bytes:
+            return b"/tmp/raw"
+
+    with pytest.raises(ValueError, match="must not be empty"):
+        serialize_vt_snapshot(t_posix, scrubbers=[(_EmptyPath(), "<TMP>")])
+    with pytest.raises(TypeError, match="PathLike"):
+        serialize_vt_snapshot(t_posix, scrubbers=[(_BytesPath(), "<TMP>")])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="bytes pattern"):
+        serialize_vt_snapshot(t_posix, scrubbers=[(re.compile(b"raw"), "<B>")])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="scrubber"):
+        serialize_vt_snapshot(t_posix, scrubbers=[(123, "<X>")])  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize(
+    ("path", "visible", "expected"),
+    [
+        (
+            pathlib.PureWindowsPath(r"C:\Temp\run[0]"),
+            r"C:\Temp\run[0]\log",
+            r"<TMP>\log",
+        ),
+        (
+            pathlib.PureWindowsPath(r"C:\Temp\run[0]"),
+            r"c:\Temp/run[0]/log",
+            "<TMP>/log",
+        ),
+        (pathlib.PureWindowsPath("C:run[0]"), "c:run[0]/log", "<TMP>/log"),
+        (
+            pathlib.PureWindowsPath(r"\\srv\share\run[0]"),
+            "//srv/share/run[0]/log",
+            "<TMP>/log",
+        ),
+        (
+            pathlib.PureWindowsPath(r"C:\Temp\run[0]"),
+            "C:/temp/run[0]/log",
+            "C:/temp/run[0]/log",
+        ),
+        (
+            pathlib.PurePosixPath(r"/tmp/run[0]\c++"),
+            r"/tmp/run[0]\c++/log",
+            "<TMP>/log",
+        ),
+        (
+            pathlib.PurePosixPath(r"/tmp/run[0]\c++"),
+            "/tmp/run[0]/c++/log",
+            "/tmp/run[0]/c++/log",
+        ),
+        (
+            pathlib.PurePosixPath("/tmp/run"),
+            "file:///tmp/run/log",
+            "file:///tmp/run/log",
+        ),
+        (pathlib.PurePosixPath("/tmp/run"), "file:/tmp/run", "file:/tmp/run"),
+        (
+            pathlib.PurePosixPath("/tmp/run"),
+            "https://x?q=/tmp/run",
+            "https://x?q=/tmp/run",
+        ),
+        (pathlib.PurePosixPath("/tmp/run"), "x:/tmp/run", "x:/tmp/run"),
+        (pathlib.PurePosixPath("/tmp/run"), "X:one/tmp/run", "X:one/tmp/run"),
+        (pathlib.PureWindowsPath("X:/tmp"), "z:one/x:/tmp", "z:one/x:/tmp"),
+        (pathlib.PurePosixPath("file"), "file:", "file:"),
+        (pathlib.PurePosixPath("/tmp/a:b"), "/tmp/a:b", "<TMP>"),
+        (pathlib.PurePosixPath("file=/tmp"), "file=/tmp", "<TMP>"),
+        (pathlib.PurePosixPath("dir=file:/tmp"), "dir=file:/tmp", "dir=file:/tmp"),
+    ],
+)
+def test_pathlike_scrubbers_match_literal_paths(
+    path: pathlib.PurePath, visible: str, expected: str
+) -> None:
+    """Match literal path spellings with Windows separator and drive variants."""
+    term = Terminal(rows=1, cols=32)
+    term.feed_str(f"dir={visible}")
+    rendered = serialize_vt_snapshot(term, scrubbers=[(path, "<TMP>")])
+    row = f"dir={expected}"
+    assert rendered.splitlines() == [
+        f"size=32x1 cursor=(0,{len(row)},vis=True) alt=False modes=[]",
+        "┌" + "─" * 32 + "┐",
+        f"│{row:<32}│",
+        "└" + "─" * 32 + "┘",
+    ]
+
+
+def test_pathlike_scrubbers_leave_uri_encoding_to_caller(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Scrub a real ``tmp_path`` and let a caller-supplied regex match its URI."""
+    path = tmp_path / "run[0]" / "c++"
+    uri = path.as_uri()
+    lines = [f"dir={path}/out(1).log pid=42", f"uri={uri}/out"]
+    term = Terminal(rows=2, cols=2 * max(map(len, lines)))
+    term.feed_str("\r\n".join(lines))
+    view = vt_screen(
+        term,
+        scrubbers=[
+            (path, "<TMP>"),
+            (r"\(\d+\)", "(<N>)"),
+            (re.compile(r"pid=\d+"), "pid=<PID>"),
+        ],
+    )
+    rendered = serialize_vt_snapshot(view)
+    assert "│dir=<TMP>/out(<N>).log pid=<PID>" in rendered
+    assert f"│uri={uri}/out" in rendered
+    explicit = serialize_vt_snapshot(view, scrubbers=[(re.escape(uri), "<URI>")])
+    assert "│uri=<URI>/out" in explicit
+    assert term.text == "\n".join(lines)
+
+
+def test_path_scrubbers_skip_uri_spans() -> None:
+    """Leave the URI intact between two matches, including its displayed Unicode."""
+    path = pathlib.PurePosixPath("/tmp/run")
+    uri = "https://host/日/tmp/run"
+    term = Terminal(rows=1, cols=48)
+    term.feed_str(f"{path} {uri} {path}")
+    frame = term.snapshot()
+    view = vt_screen(frame, scrubbers=[(path, "X")])
+    plain = serialize_vt_snapshot(view)
+    assert plain.splitlines() == [
+        "size=48x1 cursor=(0,27,vis=True) alt=False modes=[]",
+        "┌" + "─" * 48 + "┐",
+        "│X https://host/日/tmp/run X" + " " * 21 + "│",
+        "└" + "─" * 48 + "┘",
+    ]
+    explicit = serialize_vt_snapshot(view, scrubbers=[(re.escape(uri), "URI")])
+    assert explicit.splitlines() == [
+        "size=48x1 cursor=(0,7,vis=True) alt=False modes=[]",
+        "┌" + "─" * 48 + "┐",
+        "│X URI X" + " " * 41 + "│",
+        "└" + "─" * 48 + "┘",
+    ]
+
+
+_URI_SCRUBBERS = ((pathlib.PurePosixPath("/tmp/run"), "<P>"),)
+_URI_TOP = "┌──────────┐"
+_URI_BOTTOM = "└──────────┘"
+
+
+@pytest.mark.parametrize("alternate", [False, True], ids=["primary", "alternate"])
+@pytest.mark.parametrize("split", [False, True], ids=["whole", "bytewise"])
+def test_wrapped_uri_uses_the_retained_frame(alternate: bool, split: bool) -> None:
+    """Keep styled URI cells in both buffers and in crops of the original frame."""
+    term = Terminal(rows=2, cols=10)
+    wire = (b"\x1b[?1049h" if alternate else b"") + b"\x1b[32mfile:///ab/tmp/run\x1b[0m"
+    for chunk in tuple(bytes([byte]) for byte in wire) if split else (wire,):
+        term.feed(chunk)
+    frame = term.snapshot()
+    assert frame.lines == ("file:///ab", "/tmp/run")
+    assert tuple(row.wrapped for row in frame) == (True, False)
+    assert (frame.cursor.row, frame.cursor.col) == (1, 8)
+
+    box = [_URI_TOP, "│file:///ab│W", "│/tmp/run  │", _URI_BOTTOM]
+    expected = [
+        f"size=10x2 cursor=(1,8,vis=True) alt={alternate} modes=[]",
+        *box,
+        "styles:",
+        "  r0[0..10]: fg=green",
+        "  r1[0..8]: fg=green",
+    ]
+    for source in (term, term.screen, frame):
+        assert (
+            serialize_vt_snapshot(source, scrubbers=_URI_SCRUBBERS).splitlines()
+            == expected
+        )
+
+    crop = (1, 2, 0, 10)
+    expected_crop = [
+        "size=10x1 region=True",
+        _URI_TOP,
+        "│/tmp/run  │",
+        _URI_BOTTOM,
+        "styles:",
+        "  r0[0..8]: fg=green",
+    ]
+    for source in (term, term.screen, frame, frame[0:2]):
+        assert (
+            serialize_vt_snapshot(
+                vt_screen(source, region=crop, scrubbers=_URI_SCRUBBERS)
+            ).splitlines()
+            == expected_crop
+        )
+
+    assert serialize_vt_snapshot(frame[0:2], scrubbers=_URI_SCRUBBERS).splitlines()[
+        2:4
+    ] == [
+        "│file:///ab│",
+        "│/tmp/run  │",
+    ]
+    assert (
+        serialize_vt_snapshot(frame[1:2], scrubbers=_URI_SCRUBBERS).splitlines()[2]
+        == "│<P>       │"
+    )
+
+    explicit = vt_screen(
+        frame,
+        region=crop,
+        scrubbers=[*_URI_SCRUBBERS, (re.compile(r"^/tmp/run$"), "<URI>")],
+    )
+    assert serialize_vt_snapshot(explicit).splitlines()[2:] == [
+        "│<URI>     │",
+        _URI_BOTTOM,
+        "styles:",
+        "  r0[0..5]: fg=green",
+    ]
+    term.feed(b"\x1b[2;1HX")
+    assert frame.lines == ("file:///ab", "/tmp/run")
+    assert frame.cursor.col == 8
+    assert (
+        serialize_vt_snapshot(frame, scrubbers=_URI_SCRUBBERS).splitlines() == expected
+    )
+
+
+def test_horizontal_crop_uses_captured_uri_prefix() -> None:
+    """A horizontal region can still see the URI prefix in its backing row."""
+    term = Terminal(rows=1, cols=16)
+    term.feed(b"\x1b[32mfile:///tmp/run")
+    frame = term.snapshot()
+    for target in (frame[0:1, 7:15], vt_screen(frame, region=(0, 1, 7, 15))):
+        assert serialize_vt_snapshot(target, scrubbers=_URI_SCRUBBERS).splitlines() == [
+            "size=8x1 region=True",
+            "┌────────┐",
+            "│/tmp/run│",
+            "└────────┘",
+            "styles:",
+            "  r0[0..8]: fg=green",
+        ]
+
+
+def test_uri_stops_at_a_hard_row_boundary() -> None:
+    """A hard line break starts a separate path match."""
+    term = Terminal(rows=2, cols=10)
+    term.feed(b"file:///ab\r\n/tmp/run")
+    assert not term.snapshot()[0].wrapped
+    result = serialize_vt_snapshot(
+        vt_screen(term, region=(1, 2, 0, 10), scrubbers=_URI_SCRUBBERS)
+    )
+    assert result.splitlines() == [
+        "size=10x1 region=True",
+        _URI_TOP,
+        "│<P>       │",
+        _URI_BOTTOM,
+    ]
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["whole", "bytewise"])
+def test_wide_wrap_spacer_keeps_its_uri_context(split: bool) -> None:
+    """A wide wrap spacer contributes no character to the URI."""
+    term = Terminal(rows=2, cols=10)
+    wire = b"\x1b[32mfile:///x" + "界/tmp/run".encode() + b"\x1b[0m"
+    for chunk in tuple(bytes([byte]) for byte in wire) if split else (wire,):
+        term.feed(chunk)
+    frame = term.snapshot()
+    assert frame[0].wrapped
+    assert frame[0, 9].width == 0 and frame[1, 0].width == 2
+    assert frame.cursor.pending_wrap
+    assert serialize_vt_snapshot(frame, scrubbers=_URI_SCRUBBERS).splitlines() == [
+        "size=10x2 cursor=(1,9,vis=True) alt=False modes=[]",
+        _URI_TOP,
+        "│file:///x │W",
+        "│界/tmp/run│",
+        _URI_BOTTOM,
+        "styles:",
+        "  r0[0..10]: fg=green",
+        "  r1[0..10]: fg=green",
+    ]
+
+
+def test_one_column_uri_keeps_the_last_cell() -> None:
+    """A captured wrap can join one-column rows for URI recognition."""
+    term = Terminal(rows=9, cols=1)
+    term.feed(b"file:///x")
+    region = vt_screen(term, region=(-1, 9, 0, 1))
+    assert serialize_vt_snapshot(
+        region, scrubbers=[(pathlib.PurePosixPath("x"), "Y")]
+    ).splitlines() == ["size=1x1 region=True", "┌─┐", "│x│", "└─┘"]
+
+
+@pytest.mark.parametrize(
+    ("visible", "expected"),
+    [
+        (r"C:\Temp\run", "<P>"),
+        (r"c:\Temp\run", r"c:\Temp\run"),
+        ("C:/Temp/run", "C:/Temp/run"),
+    ],
+)
+def test_generic_path_provider_matches_its_exact_drive_spelling(
+    visible: str, expected: str
+) -> None:
+    """Generic path providers match the exact spelling they supply."""
+
+    class CurrentPath:
+        def __fspath__(self) -> str:
+            return r"C:\Temp\run"
+
+    term = Terminal(rows=1, cols=20)
+    term.feed_str(visible)
+    actual = serialize_vt_snapshot(term, scrubbers=[(CurrentPath(), "<P>")])
+    assert actual.splitlines()[2] == f"│{expected:20}│"
+
+
+def test_posix_drive_like_path_respects_a_one_letter_uri_scheme() -> None:
+    """A POSIX spelling with a slash uses the captured URI boundary."""
+    term = Terminal(rows=1, cols=16)
+    visible = "x:/tmp/run"
+    term.feed_str(visible)
+    rule = (pathlib.PurePosixPath(visible), "X")
+    result = serialize_vt_snapshot(term, scrubbers=[rule])
+    assert result.splitlines()[2] == f"│{visible:16}│"
+
+
+def test_empty_file_uri_is_not_a_literal_path() -> None:
+    """The URI guard recognizes an empty URI path."""
+    term = Terminal(rows=1, cols=8)
+    term.feed(b"file:")
+    result = serialize_vt_snapshot(
+        term, scrubbers=[(pathlib.PurePosixPath("file"), "X")]
+    )
+    assert result.splitlines()[2] == "│file:   │"
+
+
+def test_literal_after_a_uri_remains_a_match() -> None:
+    """A rejected overlap leaves later literal matches available."""
+    term = Terminal(rows=1, cols=24)
+    term.feed(b"https://h/x /x /x")
+    result = serialize_vt_snapshot(
+        term, scrubbers=[(pathlib.PurePosixPath("/x /x"), "X")]
+    )
+    assert result.splitlines()[2] == f"│{'https://h/x X':24}│"
+
+
+def test_crop_does_not_create_a_uri_boundary() -> None:
+    """An unchanged regex edit leaves a cropped token boundary intact."""
+    term = Terminal(rows=1, cols=24)
+    term.feed(b"/parent/file:/tmp/run")
+    crop = term.snapshot()[0:1, 8:21]
+    result = serialize_vt_snapshot(
+        crop, scrubbers=[(re.compile("$"), ""), *_URI_SCRUBBERS]
+    )
+    assert result.splitlines()[2] == f"│{'file:<P>':13}│"
+
+
+def test_cropped_token_boundary_survives_an_unrelated_edit() -> None:
+    """An unrelated regex replacement preserves the captured scheme boundary."""
+    term = Terminal(rows=1, cols=26)
+    term.feed(b"/parent/file:/tmp/run ABC")
+    source = term.snapshot()[0:1, 8:25]
+    rendered = serialize_vt_snapshot(
+        source, scrubbers=[(r"ABC", "DEF"), (pathlib.PurePosixPath("/tmp/run"), "<P>")]
+    )
+    assert rendered.splitlines()[2] == "│file:<P> DEF     │"
+
+
+def test_new_uri_text_after_a_regex_stays_literal() -> None:
+    """A path rule respects URI text introduced by an earlier regex."""
+    term = Terminal(rows=1, cols=18)
+    term.feed(b"form=/tmp/run")
+    rendered = serialize_vt_snapshot(
+        term,
+        scrubbers=[(r"^form=", "file:"), (pathlib.PurePosixPath("/tmp/run"), "<P>")],
+    )
+    assert rendered.splitlines()[2] == "│file:/tmp/run     │"
+
+
+def test_hidden_uri_prefix_survives_a_width_change() -> None:
+    """Track original cells when a replacement shifts the candidate columns."""
+    term = Terminal(rows=1, cols=40)
+    term.feed(b"file:///host/old/tmp/run /tmp/run")
+    source = term.snapshot()[0:1, 13:35]
+    rendered = serialize_vt_snapshot(
+        source,
+        scrubbers=[(r"^old", "longer"), (pathlib.PurePosixPath("/tmp/run"), "<P>")],
+    )
+    assert rendered.splitlines()[2] == f"│{'longer/tmp/run <P>':22}│"
+
+
+def test_hidden_uri_suffix_keeps_the_scheme_after_a_width_change() -> None:
+    """The backing row still identifies a scheme whose colon is outside the crop."""
+    term = Terminal(rows=1, cols=22)
+    term.feed(b"tag file:/tmp/run")
+    source = term.snapshot()[0:1, 0:8]
+    rendered = serialize_vt_snapshot(
+        source, scrubbers=[(r"^tag", ""), (pathlib.PurePosixPath("file"), "<P>")]
+    )
+    assert rendered.splitlines()[2] == "│ file   │"
+
+
+def test_path_view_equality_uses_the_matcher() -> None:
+    """Matching drive spellings share a view, while path components retain case."""
+    term = Terminal(rows=1, cols=16)
+    term.feed_str("C:/Temp/job")
+    path = pathlib.PureWindowsPath("C:/Temp")
+    view = vt_screen(term, scrubbers=[(path, "X")])
+    drive = vt_screen(term, scrubbers=[(pathlib.PureWindowsPath("c:/Temp"), "X")])
+    component = vt_screen(term, scrubbers=[(pathlib.PureWindowsPath("C:/temp"), "X")])
+    assert view.scrubbers[0][0] is path
+    assert view == drive
+    assert len({view, drive, component}) == 2
+    assert "│X/job           │" in serialize_vt_snapshot(view)
+    assert "│C:/Temp/job     │" in serialize_vt_snapshot(component)
+
+
+def test_a_diff_resolves_each_path_provider_once() -> None:
+    """Both frames in a diff share the same spelling from a path provider."""
+
+    class CurrentPath:
+        def __init__(self) -> None:
+            self.names = iter(("/first", "/second"))
+
+        def __fspath__(self) -> str:
+            return next(self.names)
+
+    term = Terminal(rows=1, cols=16)
+    term.feed_str("/first")
+    snap = term.snapshot()
+    assert (
+        serialize_vt_snapshot(
+            vt_screen(snap, diff=snap), scrubbers=[(CurrentPath(), "X")]
+        )
+        == "(unchanged)"
+    )
+    view = vt_screen(term, diff=snap, scrubbers=[(CurrentPath(), "X")])
+    assert serialize_vt_snapshot(view) == "(unchanged)"
+    assert serialize_vt_snapshot(view) == "(unchanged)"
+
+
+def test_scrubber_pattern_validation() -> None:
+    """Reject empty or non-text path spellings and invalid pattern types."""
+
+    class _EmptyPath:
+        def __fspath__(self) -> str:
+            return ""
+
+    class _BytesPath:
+        def __fspath__(self) -> bytes:
+            return b"/tmp/raw"
+
+    term = Terminal(rows=1, cols=8)
+    with pytest.raises(ValueError, match="must not be empty"):
+        serialize_vt_snapshot(term, scrubbers=[(_EmptyPath(), "<TMP>")])
+    with pytest.raises(TypeError, match="PathLike"):
+        serialize_vt_snapshot(term, scrubbers=[(_BytesPath(), "<TMP>")])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="bytes pattern"):
+        serialize_vt_snapshot(term, scrubbers=[(re.compile(b"raw"), "<B>")])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="scrubber"):
+        serialize_vt_snapshot(term, scrubbers=[(123, "<X>")])  # ty: ignore[invalid-argument-type]

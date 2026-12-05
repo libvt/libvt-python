@@ -31,9 +31,15 @@ immutable {class}`~libvt.terminal.Snapshot` objects, inline
 
 .. py:type:: ScrubberSpec
    :module: libvt.testing
-   :canonical: tuple[str | re.Pattern[str], str]
+   :canonical: tuple[str | re.Pattern[str] | os.PathLike[str], str]
 
-   Regex ``(pattern, replacement)`` pair accepted by :func:`~libvt.testing.serialize_vt_snapshot` and :func:`~libvt.testing.vt_screen`.
+   ``(pattern, replacement)`` pair. Pass a ``str`` or :class:`re.Pattern` for a
+   regex, or an :class:`os.PathLike` for a literal path substring outside a URI.
+   :class:`pathlib.PureWindowsPath` matches either slash and either case of a
+   leading drive letter. A matching Windows drive path takes precedence over
+   a one-letter scheme, as in ``c:/Temp``. Supply a regex to match URI text.
+   URI recognition follows captured soft wraps. Replacements stay within the
+   visible row.
 
 .. py:type:: VtTarget
    :module: libvt.testing
