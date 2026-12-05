@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections.abc
 import difflib
 import itertools
+import json
 import os
 import pathlib
 import re
@@ -940,10 +941,12 @@ def _render_scrubbed_row(
     cursor_extra: int,
     mode_2027: bool,
     profile: Profile,
-) -> tuple[str, list[str], int | None]:
+) -> tuple[str, list[str], int | None, list[int]]:
     col = pos = 0
     cursor_col: int | None = None
     text: list[str] = []
+    column_lengths: list[int] = []
+    leading_nonspacing = 0
     spans: list[tuple[int, int, Style, Hyperlink | None]] = []
     for cluster, width, cell in _display_glyphs(
         cells, mode_2027=mode_2027, profile=profile
@@ -960,11 +963,22 @@ def _render_scrubbed_row(
             else:
                 spans.append((col, end, cell.style, cell.hyperlink))
         text.append(cluster)
+        if width > 0:
+            column_lengths.append(leading_nonspacing + len(cluster))
+            column_lengths.extend([0] * (width - 1))
+            leading_nonspacing = 0
+        elif column_lengths:
+            column_lengths[-1] += len(cluster)
+        else:
+            leading_nonspacing += len(cluster)
         col, pos = end, next_pos
 
     if cursor_idx is not None and cursor_col is None:
         cursor_col = min(cols - 1, col + cursor_extra)
-    text.append(" " * (cols - col))
+    if col < cols:
+        text.append(" " * (cols - col))
+        column_lengths.extend([1] * (cols - col))
+        column_lengths[0] += leading_nonspacing
     return (
         "".join(text),
         [
@@ -972,6 +986,7 @@ def _render_scrubbed_row(
             for start, end, style, link in spans
         ],
         cursor_col,
+        column_lengths,
     )
 
 
@@ -985,6 +1000,7 @@ def _render_fixed_rows(
     include_styles: bool,
     mode_2027: bool,
     profile: Profile,
+    column_maps: dict[int, list[int]],
 ) -> tuple[str, list[str], int]:
     width = view.cols
     border = "─" * width
@@ -1009,7 +1025,7 @@ def _render_fixed_rows(
             col_start=col_start,
         )
         if scrubbed != cells:
-            text, spans, mapped = _render_scrubbed_row(
+            text, spans, mapped, column_lengths = _render_scrubbed_row(
                 scrubbed,
                 cols=width,
                 cursor_idx=cursor_idx,
@@ -1020,7 +1036,9 @@ def _render_fixed_rows(
             if mapped is not None:
                 out_col = mapped
         else:
-            text = sanitize_terminal_text(row.display_text)
+            measured = _box_row_cells(row)
+            text = "".join(measured)
+            column_lengths = [len(cell) for cell in measured]
             spans = [
                 f"[{run.start_col - col_start}..{run.end_col - col_start}]: "
                 f"{_format_style_token(run.style, run.hyperlink)}"
@@ -1028,6 +1046,7 @@ def _render_fixed_rows(
                 if include_styles
                 and (run.style != DEFAULT_STYLE or run.hyperlink is not None)
             ]
+        _record_column_map(column_maps, r, text, column_lengths)
         w_mark = "W" if not isinstance(view, RegionView) and row.wrapped else ""
         box_lines.append(f"│{text}│{w_mark}")
         if include_styles:
@@ -1111,7 +1130,7 @@ def serialize_vt_snapshot(
     -------
     str
         Escape-free boxed snapshot text with metadata header and ``styles:``
-        spans.
+        spans. A ``columns:`` footer records cell boundaries when needed.
 
     Raises
     ------
@@ -1226,6 +1245,7 @@ def _serialize_extracted(
     include_styles: bool = True,
 ) -> str:
     source, unexposed = extracted
+    column_maps: dict[int, list[int]] = {}
     profile = DEFAULT_PROFILE if isinstance(source, RegionView) else source.profile
     mode_2027 = (
         not isinstance(source, Snapshot) or Mode.GRAPHEME_CLUSTERING in source.modes
@@ -1249,9 +1269,10 @@ def _serialize_extracted(
             include_styles=include_styles,
             mode_2027=mode_2027,
             profile=profile,
+            column_maps=column_maps,
         )
-        out = f"size={view.cols}x{view.rows} region=True\n{box}"
-        return f"{out}\nstyles:\n" + "\n".join(style_lines) if style_lines else out
+        header = f"size={view.cols}x{view.rows} region=True"
+        return _frame_text(header, box, style_lines, column_maps)
 
     if isinstance(view, Screen):
         alt = view.is_alt
@@ -1269,6 +1290,7 @@ def _serialize_extracted(
         include_styles=include_styles,
         mode_2027=mode_2027,
         profile=profile,
+        column_maps=column_maps,
     )
 
     shape_part = (
@@ -1282,67 +1304,292 @@ def _serialize_extracted(
         f"cursor=({cursor.row},{cur_col},vis={cursor.visible}{shape_part}) "
         f"alt={alt} modes=[{modes_str}]"
     )
-    out = f"{header}\n{box}"
-    return f"{out}\nstyles:\n" + "\n".join(style_lines) if style_lines else out
+    return _frame_text(header, box, style_lines, column_maps)
 
 
-def _box_interior(line: str) -> str | None:
-    stripped = line[2:] if line[:2] in ("- ", "+ ", "  ") else line
-    if stripped.startswith("│") and ("│" in stripped[1:]):
-        end = stripped.rfind("│")
-        if end > 0:
-            return stripped[1:end]
+def _frame_text(
+    header: str, box: str, styles: list[str], column_maps: dict[int, list[int]]
+) -> str:
+    sections = [header, box]
+    if styles:
+        sections.extend(("styles:", *styles))
+    if column_maps:
+        sections.append(f"columns: {json.dumps(column_maps, separators=(',', ':'))}")
+    return "\n".join(sections)
+
+
+_STYLE_SPAN_RE = re.compile(r"  r[0-9]+\[[0-9]+\.\.[0-9]+\]: .+")
+_CJK_WIDTH_PROFILE = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+
+
+@dataclass(frozen=True, slots=True)
+class _BoxedFrame:
+    header: str | None
+    top: str
+    cols: int
+    rows: list[str]
+    footer: list[str]
+    column_maps: dict[int, list[str]]
+
+
+def _read_column_maps(
+    encoded: str, rows: list[str], cols: int
+) -> dict[int, list[str]] | None:
+    try:
+        decoded: object = json.loads(encoded)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(decoded, dict):
+        return None
+    indices = {str(i): i for i in range(len(rows))}
+    cells: dict[int, list[str]] = {}
+    for key, lengths in decoded.items():
+        if key not in indices or not isinstance(lengths, list) or len(lengths) != cols:
+            return None
+        row = indices[key]
+        body = rows[row].removesuffix("W")[1:-1]
+        if any(type(n) is not int or n < 0 for n in lengths) or sum(lengths) != len(
+            body
+        ):
+            return None
+        cuts = list(itertools.accumulate(lengths, initial=0))
+        cells[row] = [body[start:end] for start, end in itertools.pairwise(cuts)]
+    return cells
+
+
+def _read_boxed_frame(lines: list[str]) -> _BoxedFrame | None:
+    if len(lines) < 2:
+        return None
+    header = lines[0] if lines[0].startswith("size=") else None
+    top_index = 0 if header is None else 1
+    top = lines[top_index]
+    border = "─" * (len(top) - 2)
+    if top != f"┌{border}┐":
+        return None
+    try:
+        bottom_index = lines.index(f"└{border}┘", top_index + 1)
+    except ValueError:
+        return None
+
+    rows = lines[top_index + 1 : bottom_index]
+    if any(
+        not row.startswith("│")
+        or not row.endswith(("│", "│W"))
+        or len(row.removesuffix("W")) < 2
+        for row in rows
+    ):
+        return None
+    if header is not None and not header.startswith(f"size={len(border)}x{len(rows)} "):
+        return None
+
+    footer = lines[bottom_index:]
+    column_maps: dict[int, list[str]] = {}
+    if footer[-1].startswith("columns: "):
+        decoded = _read_column_maps(
+            footer[-1].removeprefix("columns: "), rows, len(border)
+        )
+        if decoded is None:
+            return None
+        column_maps = decoded
+        footer.pop()
+    if len(footer) > 1 and (
+        footer[1] != "styles:"
+        or any(_STYLE_SPAN_RE.fullmatch(span) is None for span in footer[2:])
+    ):
+        return None
+    return _BoxedFrame(header, top, len(border), rows, footer, column_maps)
+
+
+def _row_display_columns(body: str, cols: int) -> list[str] | None:
+    if "\ufe0e" in body or "\ufe0f" in body:
+        return None
+    clusters = segment_graphemes(body)
+    for profile in (DEFAULT_PROFILE, _CJK_WIDTH_PROFILE):
+        cells: list[str] = []
+        for cluster in clusters:
+            width = display_width(cluster, profile=profile)
+            if width > 0:
+                cells.append(cluster)
+                cells.extend([""] * (width - 1))
+        if len(cells) == cols:
+            return cells
     return None
 
 
-def _row_col_caret_and_summary(
-    old_body: str,
-    new_body: str,
-    row_idx: int,
-    *,
-    box_cols: int | None = None,
-) -> tuple[str, str]:
-    def _is_cjk_profile(s: str) -> bool:
-        if box_cols is None:
-            return False
-        clusters = list(segment_graphemes(s))
-        w1 = sum(display_width(cl) for cl in clusters)
-        if w1 < box_cols:
-            cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
-            return sum(display_width(cl, profile=cjk) for cl in clusters) == box_cols
-        return False
+def _record_column_map(
+    maps: dict[int, list[int]], row: int, text: str, lengths: list[int]
+) -> None:
+    if text.isascii() and len(text) == len(lengths) and all(n == 1 for n in lengths):
+        return
+    ordinary = _row_display_columns(text, len(lengths))
+    if lengths and (ordinary is None or [len(cell) for cell in ordinary] != lengths):
+        maps[row] = lengths
 
-    prof = (
-        Profile(unicode=UnicodeBehavior(ambiguous_width=2))
-        if (_is_cjk_profile(old_body) or _is_cjk_profile(new_body))
-        else DEFAULT_PROFILE
+
+def _row_change(
+    before: list[str] | None, after: list[str] | None, row: int
+) -> tuple[str, str] | None:
+    if before is None or after is None:
+        return None
+
+    mask = "".join(
+        "^" if left != right else " "
+        for left, right in itertools.zip_longest(before, after, fillvalue=" ")
+    )
+    start = mask.find("^")
+    if start == -1:
+        return None
+    end = mask.rfind("^") + 1
+    old_text = "".join(before[start:end])
+    new_text = "".join(after[start:end])
+    return f"│{mask}│", f"row {row} cols {start}..{end}: {old_text!r} -> {new_text!r}"
+
+
+def _styles_change(expected: list[str], received: list[str]) -> str | None:
+    if expected == received:
+        return None
+    expected_set = set(expected)
+    received_set = set(received)
+    # Equal spans in a different order still describe a changed style footer.
+    if expected_set == received_set:
+        expected_set = received_set = set()
+
+    def describe(spans: list[str], other: set[str]) -> str:
+        changed = [span[2:] for span in spans if span not in other]
+        if not changed:
+            return "(none)"
+        first = ", ".join(changed[:3])
+        return f"{first} (+{len(changed) - 3} more)" if len(changed) > 3 else first
+
+    old = describe(expected, received_set)
+    new = describe(received, expected_set)
+    return f"styles: {old} -> {new}"
+
+
+def _line_diff(
+    expected: list[str], received: list[str]
+) -> collections.abc.Iterator[str]:
+    return (
+        line for line in difflib.ndiff(expected, received) if not line.startswith("? ")
     )
 
-    def _expand(s: str) -> list[str]:
-        cols: list[str] = []
-        for cl in segment_graphemes(s):
-            w = display_width(cl, profile=prof)
-            if w <= 0:
-                continue
-            cols.append(cl)
-            cols.extend("" for _ in range(w - 1))
-        return cols
 
-    ec, ac = _expand(old_body), _expand(new_body)
-    max_len = max(len(ec), len(ac))
-    diff_cols = [
-        i
-        for i in range(max_len)
-        if (ec[i] if i < len(ec) else " ") != (ac[i] if i < len(ac) else " ")
-    ]
-    if not diff_cols:
-        return "", ""
-    c0, c1 = diff_cols[0], diff_cols[-1] + 1
-    carets = "".join("^" if i in diff_cols else " " for i in range(max_len))
-    old_seg = "".join(ec[c0:c1])
-    new_seg = "".join(ac[c0:c1])
-    summary = f"row {row_idx} cols {c0}..{c1}: {old_seg!r} -> {new_seg!r}"
-    return f"  │{carets}│", summary
+def _snapshot_lines(text: str) -> list[str]:
+    if not text:
+        return []
+    # Unicode line and paragraph separators can occupy cells in a box.
+    return text.replace("\r\n", "\n").removesuffix("\n").split("\n")
+
+
+def _format_diff_body(
+    lines: collections.abc.Iterable[str],
+    *,
+    context_lines: int,
+    snapshot_style_fn: collections.abc.Callable[[str], str] | None,
+    received_style_fn: collections.abc.Callable[[str], str] | None,
+    indent: str = "",
+) -> list[str]:
+    body: list[str] = []
+    for unchanged, section in itertools.groupby(
+        lines, lambda line: line.startswith("  ")
+    ):
+        if unchanged:
+            if context_lines > 0:
+                block = [f"  {indent}{line[2:]}" for line in section]
+                if len(block) <= context_lines * 2:
+                    body.extend(block)
+                else:
+                    body.extend(
+                        [
+                            *block[:context_lines],
+                            f"  {indent}...",
+                            *block[-context_lines:],
+                        ]
+                    )
+            continue
+        for line in section:
+            line = f"{line[:2]}{indent}{line[2:]}"
+            if line.startswith("? "):
+                if snapshot_style_fn is None or received_style_fn is None:
+                    body.append(f"  {line[2:]}")
+            elif line.startswith("- ") and snapshot_style_fn is not None:
+                body.append(snapshot_style_fn(line))
+            elif line.startswith("+ ") and received_style_fn is not None:
+                body.append(received_style_fn(line))
+            else:
+                body.append(line)
+    return body
+
+
+def _format_vt_frame_diff(
+    expected_lines: list[str],
+    received_lines: list[str],
+    *,
+    context_lines: int,
+    snapshot_style_fn: collections.abc.Callable[[str], str] | None,
+    received_style_fn: collections.abc.Callable[[str], str] | None,
+    indent: str = "",
+) -> list[str] | None:
+    expected = _read_boxed_frame(expected_lines)
+    received = _read_boxed_frame(received_lines)
+    if expected is None or received is None:
+        return None
+
+    before = (
+        [expected.top] if expected.header is None else [expected.header, expected.top]
+    )
+    after = (
+        [received.top] if received.header is None else [received.header, received.top]
+    )
+    summaries: list[str] = []
+    if expected.header and received.header and expected.header != received.header:
+        summaries.append(f"header: {expected.header} -> {received.header}")
+
+    row_summaries: list[str] = []
+    lines = list(_line_diff(before, after))
+    for row, (old, new) in enumerate(
+        itertools.zip_longest(expected.rows, received.rows)
+    ):
+        old_cells = expected.column_maps.get(row)
+        new_cells = received.column_maps.get(row)
+        if old == new and old_cells == new_cells:
+            lines.append(f"  {old}")
+            continue
+        if old is not None:
+            lines.append(f"- {old}")
+        if new is not None:
+            lines.append(f"+ {new}")
+        if old is not None and new is not None:
+            if old_cells is None:
+                old_cells = _row_display_columns(
+                    old.removesuffix("W")[1:-1], expected.cols
+                )
+            if new_cells is None:
+                new_cells = _row_display_columns(
+                    new.removesuffix("W")[1:-1], received.cols
+                )
+            change = _row_change(old_cells, new_cells, row)
+            if change is not None:
+                caret, summary = change
+                # Carets belong to the changed row even with zero context.
+                lines.append(f"? {caret}")
+                if len(row_summaries) < 4:
+                    row_summaries.append(summary)
+
+    lines.extend(_line_diff(expected.footer, received.footer))
+    body = _format_diff_body(
+        lines,
+        context_lines=context_lines,
+        snapshot_style_fn=snapshot_style_fn,
+        received_style_fn=received_style_fn,
+        indent=indent,
+    )
+    if context_lines <= 0:
+        return body
+    summaries.extend(row_summaries)
+    if styles := _styles_change(expected.footer[2:], received.footer[2:]):
+        summaries.append(styles)
+    return [*summaries, *body]
 
 
 def format_vt_diff_lines(
@@ -1354,7 +1601,9 @@ def format_vt_diff_lines(
     snapshot_style_fn: collections.abc.Callable[[str], str] | None = None,
     received_style_fn: collections.abc.Callable[[str], str] | None = None,
 ) -> list[str]:
-    """Render diff-first summary lines followed by a contextual boxed diff.
+    """Compare two boxed VT frames by viewport row.
+
+    Other text, including a rendered step delta, receives a line diff.
 
     Parameters
     ----------
@@ -1375,8 +1624,8 @@ def format_vt_diff_lines(
     Returns
     -------
     list[str]
-        Diff lines starting with ``header:``, ``row R cols C0..C1:``, and
-        ``styles:`` summaries when *context_lines* > ``0``.
+        Frame diffs start with changed header, row and style summaries when
+        *context_lines* is positive.
 
     Examples
     --------
@@ -1393,148 +1642,25 @@ def format_vt_diff_lines(
     >>> lines[0]
     "row 0 cols 0..4: 'PASS' -> 'FAIL'"
     """
-    exp_lines = snapshot_data.splitlines()
-    act_lines = serialized_data.splitlines()
-    box_cols = next(
-        (
-            len(ln) - 2
-            for ln in (*exp_lines, *act_lines)
-            if ln.startswith("┌") and ln.endswith("┐")
-        ),
-        None,
+    expected = _snapshot_lines(snapshot_data)
+    received = _snapshot_lines(serialized_data)
+    snapshot_style = snapshot_style_fn if color else None
+    received_style = received_style_fn if color else None
+    frame_diff = _format_vt_frame_diff(
+        expected,
+        received,
+        context_lines=context_lines,
+        snapshot_style_fn=snapshot_style,
+        received_style_fn=received_style,
     )
-
-    summaries: list[str] = []
-    if exp_lines and act_lines and exp_lines[0] != act_lines[0]:
-        summaries.append(f"header: {exp_lines[0]} -> {act_lines[0]}")
-
-    exp_boxes = [b for ln in exp_lines if (b := _box_interior(ln)) is not None]
-    act_boxes = [b for ln in act_lines if (b := _box_interior(ln)) is not None]
-    caret_by_pair: dict[tuple[str, str], str] = {}
-    for r_idx in range(min(len(exp_boxes), len(act_boxes))):
-        if exp_boxes[r_idx] != act_boxes[r_idx]:
-            caret, summ = _row_col_caret_and_summary(
-                exp_boxes[r_idx],
-                act_boxes[r_idx],
-                r_idx,
-                box_cols=box_cols,
-            )
-            if caret:
-                caret_by_pair[(exp_boxes[r_idx], act_boxes[r_idx])] = caret
-            if summ and len(summaries) < 4:
-                summaries.append(summ)
-
-    if "styles:" in exp_lines or "styles:" in act_lines:
-        exp_st = (
-            exp_lines[exp_lines.index("styles:") + 1 :]
-            if "styles:" in exp_lines
-            else []
-        )
-        act_st = (
-            act_lines[act_lines.index("styles:") + 1 :]
-            if "styles:" in act_lines
-            else []
-        )
-        if exp_st != act_st and len(summaries) < 5:
-            summaries.append(f"styles: {exp_st!r} -> {act_st!r}")
-
-    raw = [ln for ln in difflib.ndiff(exp_lines, act_lines) if not ln.startswith("? ")]
-    body_out: list[str] = []
-    idx = 0
-    while idx < len(raw):
-        if raw[idx].startswith("  "):
-            start = idx
-            while idx < len(raw) and raw[idx].startswith("  "):
-                idx += 1
-            block = raw[start:idx]
-            if context_lines > 0:
-                if len(block) <= context_lines * 2:
-                    body_out.extend(block)
-                else:
-                    body_out.extend(
-                        [*block[:context_lines], "  ...", *block[-context_lines:]]
-                    )
-            continue
-
-        ln = raw[idx]
-        if ln.startswith("- ") and idx + 1 < len(raw) and raw[idx + 1].startswith("+ "):
-            nxt = raw[idx + 1]
-            if (
-                color
-                and snapshot_style_fn is not None
-                and received_style_fn is not None
-            ):
-                body_out.extend([snapshot_style_fn(ln), received_style_fn(nxt)])
-            else:
-                body_out.extend([ln, nxt])
-                b_old, b_new = _box_interior(ln), _box_interior(nxt)
-                if b_old is not None and b_new is not None:
-                    caret_ln = (
-                        caret_by_pair.get((b_old, b_new))
-                        or _row_col_caret_and_summary(
-                            b_old, b_new, 0, box_cols=box_cols
-                        )[0]
-                    )
-                    if caret_ln:
-                        body_out.append(caret_ln)
-            idx += 2
-            continue
-
-        if color and snapshot_style_fn is not None and ln.startswith("- "):
-            body_out.append(snapshot_style_fn(ln))
-        elif color and received_style_fn is not None and ln.startswith("+ "):
-            body_out.append(received_style_fn(ln))
-        else:
-            body_out.append(ln)
-        idx += 1
-
-    return [*summaries, *body_out] if summaries and context_lines > 0 else body_out
-
-
-def _convert_nested(
-    value: object,
-    *,
-    scrubbers: _CompiledScrubbers,
-    include_cursor_shape: bool,
-    include_styles: bool,
-) -> object:
-    if isinstance(value, VtScreenView):
-        return _serialize_view(
-            value,
-            scrubbers=scrubbers,
-            include_cursor_shape=include_cursor_shape,
-            include_styles=include_styles,
-        )
-    extracted = _extract_target(value)
-    if extracted is not None:
-        return _serialize_extracted(
-            extracted,
-            scrubbers=scrubbers,
-            include_cursor_shape=include_cursor_shape,
-            include_styles=include_styles,
-        )
-    if isinstance(value, dict):
-        return {
-            k: _convert_nested(
-                v,
-                scrubbers=scrubbers,
-                include_cursor_shape=include_cursor_shape,
-                include_styles=include_styles,
-            )
-            for k, v in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        items = [
-            _convert_nested(
-                v,
-                scrubbers=scrubbers,
-                include_cursor_shape=include_cursor_shape,
-                include_styles=include_styles,
-            )
-            for v in value
-        ]
-        return tuple(items) if isinstance(value, tuple) else items
-    return value
+    if frame_diff is not None:
+        return frame_diff
+    return _format_diff_body(
+        _line_diff(expected, received),
+        context_lines=context_lines,
+        snapshot_style_fn=snapshot_style,
+        received_style_fn=received_style,
+    )
 
 
 __all__ = [
