@@ -49,6 +49,7 @@ from libvt.views import (
 )
 
 if t.TYPE_CHECKING:
+    from libvt._grid import _CellExt
     from libvt.graphics import GraphicsTracker, ImageMeta, ImagePlacement
 
 
@@ -306,6 +307,40 @@ class Screen:
             prev = self._rows[row - 1]
             self._clear_row_spacer_head(prev)
             prev.wrapped = False
+
+    def _clear_rows(
+        self,
+        start: int,
+        stop: int,
+        bce_word: int,
+        bce_ext: _CellExt | None,
+        *,
+        selective: bool = False,
+        sever_boundary: bool = True,
+    ) -> None:
+        """Clear full viewport rows ``[start, stop)`` with boundary wrap handling.
+
+        When ``sever_boundary`` is ``True``, check and sever an incoming wrap
+        from the row before ``start`` (or scrollback when ``start == 0``).
+        Pass ``sever_boundary=False`` only when the caller already cleared the
+        predecessor's wrap link; selective erases still check internal rows
+        ``idx > start`` because protected cells may keep a prior row wrapped.
+        """
+        if start >= stop:
+            return
+        rows = self._rows
+        cols = self._cols
+        if not selective:
+            if sever_boundary:
+                self._sever_incoming_wrap(start)
+            target_rows = rows if start == 0 and stop == len(rows) else rows[start:stop]
+            for row_obj in target_rows:
+                row_obj.reset_blank(cols, bce_word, bce_ext)
+            return
+        for idx in range(start, stop):
+            if sever_boundary or idx > start:
+                self._sever_incoming_wrap(idx, selective=True)
+            rows[idx].clear_range(0, cols, bce_word, bce_ext, selective=True)
 
     def _heal_before_erase(
         self, row: int, start: int, end: int, *, selective: bool
