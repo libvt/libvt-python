@@ -104,6 +104,13 @@ frames or raw in-flight buffer state:
 └────────────────┘
 ```
 
+When passed a `Terminal`, {func}`~libvt.testing.assert_screen`,
+{func}`~libvt.testing.assert_screen_box`, and `format_screen_box` read
+`term.snapshot()`, while {func}`~libvt.testing.vt_screen` and
+`serialize_vt_snapshot` read `term.committed`. See
+{ref}`testing-working-and-committed-frames` for matching frames across both
+helpers.
+
 ## Cells, 2D region slices, and `display_lines`
 
 A `Snapshot` supports the same zero-based `(row, col)` indexing and slicing as
