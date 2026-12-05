@@ -66,11 +66,11 @@ pass `open_pty([executable])`.
 
 {meth}`AsyncTerminalStream.wait_for() <libvt.aio.AsyncTerminalStream.wait_for>`
 and {meth}`PtySession.wait_for() <libvt.aio.PtySession.wait_for>` test a
-substring or `Callable[[Snapshot], bool]` predicate each time
-{attr}`~libvt.terminal.Terminal.committed_generation` advances, expiring
-unclosed `?2026` frames after `sync_timeout` seconds. On timeout or premature
-`EOF`, both raise {exc}`~libvt.exc.TerminalTimeoutError` with the boxed screen
-and recent decoded input attached via `__notes__`:
+substring or callable predicate against the current committed snapshot,
+then at synchronized frame and read boundaries. An unclosed `?2026` hold
+expires after `sync_timeout` seconds. On timeout or premature EOF, both
+raise {exc}`~libvt.exc.TerminalTimeoutError` with the boxed screen and
+recent decoded input attached via `__notes__`:
 
 ```python
 >>> import asyncio
@@ -85,6 +85,14 @@ and recent decoded input attached via `__notes__`:
 >>> asyncio.run(demo())
 'Prompt>'
 ```
+
+A pending wait can match a committed redraw even when the next redraw
+arrives in the same stream read or PTY write. It returns the first matching
+snapshot. A wait started after both redraws sees the current frame.
+Predicates run in their waiting tasks and can read or set the callers'
+`ContextVar` values. The transport advances through bounded batches of
+committed snapshots while waits are active. It reports EOF after
+delivering the pending batch.
 
 Concurrent {meth}`~libvt.aio.AsyncTerminalStream.wait_for` and
 {meth}`~libvt.aio.AsyncTerminalStream.pump_once` calls can share a stream
@@ -116,6 +124,9 @@ window size via `TIOCSWINSZ`, resizes `session.terminal`, and queues any
 
 ### Cleanup
 
+Closing an asyncio stream feeds the remaining bytes from its current
+read. Input still buffered in the `StreamReader` belongs to the caller.
+
 Leaving `async with` or calling
 {meth}`AsyncTerminalStream.aclose() <libvt.aio.AsyncTerminalStream.aclose>` /
 {meth}`PtySession.aclose() <libvt.aio.PtySession.aclose>` expires any active
@@ -123,6 +134,12 @@ Leaving `async with` or calling
 `SIGTERM`, then `SIGKILL`), drains remaining non-blocking output from the
 master descriptor, closes it, and calls
 {meth}`~libvt.terminal.Terminal.notify_process_exit`.
+
+Concurrent stream close calls share delivery of frames already received.
+Wait for close to finish before restarting the stream. Concurrent PTY
+close calls share process cleanup and the final frame drain. A caller
+cancelled during that drain receives {exc}`asyncio.CancelledError` when
+the drain finishes.
 
 ## `tmux` control mode (`-C` / `-CC`)
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import errno
 import importlib.util
 import os
@@ -15,8 +17,15 @@ import typing as t
 import pytest
 
 import libvt
-from libvt.aio import AsyncSession, AsyncTerminalStream, _pack_winsize, open_pty
+from libvt.aio import (
+    AsyncSession,
+    AsyncTerminalStream,
+    PtySession,
+    _pack_winsize,
+    open_pty,
+)
 from libvt.config import ColorScheme, ScreenBehavior
+from libvt.events import RenderHoldChanged
 from libvt.exc import TerminalTimeoutError
 from libvt.input import MouseAction, MouseButton, MouseEvent
 from libvt.modes import Mode
@@ -784,3 +793,480 @@ async def test_last_observer_cancelled_during_close_leaves_cleanup_running() -> 
         await asyncio.gather(direct, close, cleanup, return_exceptions=True)
     assert finished.is_set()
     assert direct.cancelled()
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
+@pytest.mark.parametrize("chunk_size", [1, 65536], ids=["split", "whole"])
+async def test_wait_for_first_committed_frame_in_one_read(
+    background: bool, chunk_size: int
+) -> None:
+    """Return the earliest matching committed frame regardless of read size."""
+    reader = asyncio.StreamReader()
+    stream = AsyncTerminalStream(reader, rows=2, cols=4, chunk_size=chunk_size)
+    if background:
+        stream.start()
+    subscribed = asyncio.Event()
+
+    def first(snap: libvt.Snapshot) -> bool:
+        subscribed.set()
+        return snap[0].text == "界Z"
+
+    waiter = asyncio.create_task(stream.wait_for(first))
+    await subscribed.wait()
+    frame = b"\x1b[?2026h\x1b[H\x1b[2J\x1b[32m" + "界Z".encode() + b"\x1b[?2026l"
+    second = b"\x1b[?2026h\x1b[H\x1b[2J\x1b[31mLAST\x1b[?2026l"
+    before = stream.terminal.committed
+    reader.feed_data(frame + second)
+    reader.feed_eof()
+    try:
+        snap = await waiter
+        final = await stream.wait_for("LAST")
+        assert snap.lines == ("界Z", "")
+        assert (snap.cursor.row, snap.cursor.col, snap[0].wrapped) == (0, 3, False)
+        assert [snap[0, i].style.fg for i in range(3)] == [2, 2, 2]
+        assert (final.lines, final[0, 0].style.fg, before.lines) == (
+            ("LAST", ""),
+            1,
+            ("", ""),
+        )
+        with pytest.raises(TerminalTimeoutError):
+            await stream.wait_for(first)
+    finally:
+        await stream.aclose()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_pty_wait_for_transient_frame_and_predicate_failure() -> None:
+    """A raised waiter predicate leaves the PTY and other observers running."""
+    batch = b"\x1b[?2026hfirst\x1b[?2026l\x1b[?2026h\rfinal\x1b[?2026l"
+    child = f"import os; os.read(0, 1); os.write(1, {batch!r}); os.read(0, 1)"
+    async with open_pty(
+        [sys.executable, "-c", child], tty_mode="raw", rows=2, cols=8
+    ) as pty:
+
+        def failing(snap: libvt.Snapshot) -> bool:
+            if snap[0].text == "first":
+                msg = "predicate saw first"
+                raise LookupError(msg)
+            return False
+
+        first = asyncio.create_task(pty.wait_for("first"))
+        failed = asyncio.create_task(pty.wait_for(failing))
+        await asyncio.sleep(0)
+        pty.send(b"x")
+        try:
+            async with asyncio.timeout(2):
+                snap = await first
+                with pytest.raises(LookupError, match="predicate saw first"):
+                    await failed
+                assert snap.lines == ("first", "")
+                assert (await pty.wait_for("final")).lines == ("final", "")
+        finally:
+            pty.send(b"q")
+            await asyncio.gather(first, failed, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "transport",
+    [
+        "manual",
+        "background",
+        pytest.param(
+            "pty",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="POSIX pty required"
+            ),
+        ),
+    ],
+)
+async def test_predicates_run_in_waiting_task_across_frame_batches(
+    transport: str,
+) -> None:
+    """Keep predicate context, commits, and final EOF ordered on both transports."""
+    count = 75
+    data = (
+        b"".join(
+            f"\x1b[?2026h\rF{index:03}\x1b[?2026l".encode() for index in range(count)
+        )
+        + b"\x1b[?2026h\rDONE"
+    )
+    produced = 0
+
+    def count_commit(event: libvt.Event) -> None:
+        nonlocal produced
+        if (
+            isinstance(event, RenderHoldChanged)
+            and not event.active
+            and not event.expired
+        ):
+            produced += 1
+
+    async with contextlib.AsyncExitStack() as scope:
+        session: AsyncSession
+        if transport == "pty":
+            code = f"import os; os.read(0,1); os.write(1,{data!r})"
+            session = await scope.enter_async_context(
+                open_pty([sys.executable, "-c", code], tty_mode="raw", rows=2, cols=8)
+            )
+        else:
+            reader = asyncio.StreamReader()
+            terminal = libvt.Terminal(rows=2, cols=8, on_event=count_commit)
+            stream = AsyncTerminalStream(reader, terminal=terminal, chunk_size=65536)
+            scope.push_async_callback(stream.aclose)
+            if transport == "background":
+                stream.start()
+            session = stream
+        cursor = contextvars.ContextVar[int]("next frame")
+        registered = asyncio.Event()
+
+        async def observe() -> libvt.Snapshot:
+            owner = asyncio.current_task()
+            token = cursor.set(0)
+
+            def match(frame: libvt.Snapshot) -> bool:
+                registered.set()
+                assert asyncio.current_task() is owner
+                if not frame[0].text.startswith("F"):
+                    return False
+                index = int(frame[0].text[1:])
+                if transport != "pty":
+                    assert 0 <= produced - index - 1 < 32
+                next_frame = cursor.get()
+                if index != next_frame - 1:
+                    assert index == next_frame
+                    cursor.set(index + 1)
+                return index == count - 1
+
+            try:
+                snapshot = await session.wait_for(match, timeout=2)
+                assert cursor.get() == count
+                return snapshot
+            finally:
+                cursor.reset(token)
+
+        waiter = asyncio.create_task(observe())
+        eof_waiter = (
+            None
+            if transport == "manual"
+            else asyncio.create_task(session.wait_for(lambda _: session.eof, timeout=2))
+        )
+        cancelled: asyncio.Task[libvt.Snapshot] | None = None
+        if transport != "manual":
+
+            def leave_on_first(frame: libvt.Snapshot) -> bool:
+                if frame[0].text != "F000":
+                    return False
+                current = asyncio.current_task()
+                assert current is not None and current is cancelled
+                current.cancel()
+                return True
+
+            cancelled = asyncio.create_task(session.wait_for(leave_on_first, timeout=2))
+        try:
+            await registered.wait()
+            if transport == "pty":
+                session.send(b"x")
+            else:
+                reader.feed_data(data)
+                reader.feed_eof()
+            final_commit = await waiter
+            assert final_commit.lines == ("F074", "")
+            if cancelled is not None:
+                with pytest.raises(asyncio.CancelledError):
+                    await cancelled
+            end = (
+                await session.wait_for(lambda _: session.eof, timeout=2)
+                if eof_waiter is None
+                else await eof_waiter
+            )
+            assert end.lines == ("DONE", "")
+            assert final_commit.lines == ("F074", "")
+        finally:
+            for observer in (eof_waiter, cancelled):
+                if observer is not None:
+                    if not observer.done():
+                        observer.cancel()
+                    await asyncio.gather(observer, return_exceptions=True)
+        assert cursor.get(-1) == -1
+
+
+async def test_predicate_cancellation_leaves_other_waiters_and_pump_running() -> None:
+    """Deliver self-cancellation to the observer task that requested it."""
+    reader = asyncio.StreamReader()
+    async with AsyncTerminalStream(reader, rows=2, cols=8) as stream:
+
+        def leave_on_first(frame: libvt.Snapshot) -> bool:
+            if frame[0].text != "first":
+                return False
+            current = asyncio.current_task()
+            assert current is cancelled
+            current.cancel()
+            return True
+
+        cancelled = asyncio.create_task(stream.wait_for(leave_on_first, timeout=2))
+        other = asyncio.create_task(stream.wait_for("later", timeout=2))
+        try:
+            await asyncio.sleep(0)
+            reader.feed_data(
+                b"\x1b[?2026hfirst\x1b[?2026l\x1b[?2026h\rlater\x1b[?2026l"
+            )
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            assert (await other).lines == ("later", "")
+            reader.feed_data(b"\rREADY\r\nnext")
+            assert (await stream.wait_for("READY", timeout=2)).lines == (
+                "READY",
+                "next",
+            )
+        finally:
+            await asyncio.gather(cancelled, other, return_exceptions=True)
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
+@pytest.mark.parametrize(
+    ("count", "unread"),
+    [(2, b""), (75, b""), (75, b"\rUNREAD")],
+    ids=["single-batch-eof", "multi-batch-eof", "unread-next-chunk"],
+)
+async def test_stream_close_finishes_bytes_from_the_current_read(
+    background: bool,
+    count: int,
+    unread: bytes,
+) -> None:
+    """Publish the retained suffix and leave the reader's next chunk unread."""
+    data = b"".join(
+        f"\x1b[?2026h\rF{index:03}\x1b[?2026l".encode() for index in range(count)
+    )
+    last = f"F{count - 1:03}"
+    reader = asyncio.StreamReader()
+    stream = AsyncTerminalStream(reader, rows=2, cols=8, chunk_size=len(data))
+    if background:
+        stream.start()
+
+    async def close_on_first_frame() -> libvt.Snapshot:
+        first = await stream.wait_for("F000", timeout=2)
+        await stream.aclose()
+        return first
+
+    closing = asyncio.create_task(close_on_first_frame())
+    peer: asyncio.Task[libvt.Snapshot] | None = None
+    if background:
+        if unread:
+            peer = asyncio.create_task(stream.wait_for(last, timeout=2))
+        else:
+            peer = asyncio.create_task(stream.wait_for(lambda _: stream.eof, timeout=2))
+    try:
+        await asyncio.sleep(0)
+        reader.feed_data(data + unread)
+        reader.feed_eof()
+        first = await closing
+        assert stream.terminal.committed.lines == (last, "")
+        if peer is not None:
+            assert (await peer).lines == (last, "")
+        assert first.lines == ("F000", "")
+        assert stream.eof == (not unread)
+        assert await reader.read() == unread
+    finally:
+        await stream.aclose()
+        if peer is not None:
+            await asyncio.gather(peer, return_exceptions=True)
+
+
+async def test_concurrent_close_finishes_one_pending_read() -> None:
+    """Let both closers join the same delivery of an already received read."""
+    data = b"".join(
+        f"\x1b[?2026h\rF{index:03}\x1b[?2026l".encode() for index in range(130)
+    )
+    closers: list[asyncio.Task[None]] = []
+
+    def close_on_first_commit(event: libvt.Event) -> None:
+        if isinstance(event, RenderHoldChanged) and not event.active and not closers:
+            closers.extend(asyncio.create_task(stream.aclose()) for _ in range(2))
+
+    reader = asyncio.StreamReader()
+    terminal = libvt.Terminal(rows=2, cols=8, on_event=close_on_first_commit)
+    stream = AsyncTerminalStream(reader, terminal=terminal, chunk_size=len(data))
+    stream.start()
+    observer = asyncio.create_task(stream.wait_for("F129", timeout=2))
+    try:
+        await asyncio.sleep(0)
+        reader.feed_data(data)
+        reader.feed_eof()
+        observed = await asyncio.gather(observer, return_exceptions=True)
+        assert len(closers) == 2
+        assert await asyncio.gather(*closers, return_exceptions=True) == [None, None]
+        assert isinstance(observed[0], libvt.Snapshot)
+        assert observed[0].lines == terminal.committed.lines == ("F129", "")
+        assert stream.eof
+    finally:
+        await stream.aclose()
+
+
+@pytest.mark.parametrize("cancel_first", [False, True], ids=["join", "cancel-one"])
+async def test_pty_concurrent_close_finishes_buffered_frames(
+    cancel_first: bool,
+) -> None:
+    """Close after native output was written but before the master was read."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX pty required")
+
+    import pty
+    import tty
+
+    # Cross a frame-batch boundary with a small unread PTY write.
+    data = b"".join(
+        f"\x1b[?2026h\rF{index:03}\x1b[?2026l".encode() for index in range(34)
+    )
+    last = "F033"
+    master, slave = pty.openpty()
+    process: asyncio.subprocess.Process | None = None
+    session: PtySession | None = None
+    slave_open = True
+    try:
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            f"import os; assert os.write(1, {data!r}) == {len(data)}",
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
+        )
+        assert await asyncio.wait_for(process.wait(), 3) == 0
+        terminal = libvt.Terminal(rows=2, cols=8)
+        session = PtySession(master_fd=master, process=process, terminal=terminal)
+        closers: list[asyncio.Task[int]] = []
+
+        def last_frame(snapshot: libvt.Snapshot) -> bool:
+            nonlocal slave_open
+            if cancel_first and snapshot[0].text == "F000":
+                closers[0].cancel()
+            if snapshot[0].text != last:
+                return False
+            # Darwin can discard unread output when the last slave fd closes.
+            slave_open = False
+            os.close(slave)
+            return True
+
+        observer = asyncio.create_task(session.wait_for(last_frame, timeout=2))
+        await asyncio.sleep(0)
+        closers.extend(asyncio.create_task(session.aclose()) for _ in range(2))
+        ended = await asyncio.gather(*closers, observer, return_exceptions=True)
+        if cancel_first:
+            assert isinstance(ended[0], asyncio.CancelledError)
+            assert ended[1] == 0
+        else:
+            assert ended[:2] == [0, 0]
+        assert isinstance(ended[2], libvt.Snapshot)
+        assert ended[2].lines == terminal.committed.lines == (last, "")
+        assert session.eof
+    finally:
+        if slave_open:
+            os.close(slave)
+        if session is None:
+            os.close(master)
+        else:
+            await session.aclose()
+        if process is not None and process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
+@pytest.mark.parametrize("unread", [b"", b"next chunk"], ids=["eof", "unread"])
+async def test_coalesced_read_is_shared_with_direct_pumps(
+    background: bool,
+    unread: bytes,
+) -> None:
+    """Joined callers advance one read even when it spans several batches."""
+
+    class Reader(asyncio.StreamReader):
+        def __init__(self) -> None:
+            super().__init__()
+            self.requests: list[int] = []
+
+        async def read(self, n: int = -1) -> bytes:
+            self.requests.append(n)
+            return await super().read(n)
+
+    data = b"".join(
+        f"\x1b[?2026h\rF{index:03}\x1b[?2026l".encode() for index in range(130)
+    )
+    direct: list[asyncio.Task[bool]] = []
+    pumping: asyncio.Task[None] | None = None
+
+    def frame_event(event: libvt.Event) -> None:
+        if not isinstance(event, RenderHoldChanged) or event.active:
+            return
+        if not direct:
+            direct.extend(asyncio.create_task(stream.pump_once()) for _ in range(2))
+            asyncio.get_running_loop().call_soon(direct[1].cancel)
+        if unread and pumping is not None and terminal.text == "F129":
+            pumping.cancel()
+
+    reader = Reader()
+    terminal = libvt.Terminal(rows=2, cols=8, on_event=frame_event)
+    stream = AsyncTerminalStream(reader, terminal=terminal, chunk_size=len(data))
+    if background:
+        pumping = stream.start()
+    observer = asyncio.create_task(stream.wait_for("F129", timeout=2))
+    try:
+        await asyncio.sleep(0)
+        reader.feed_data(data + unread)
+        reader.feed_eof()
+        assert (await observer).lines == ("F129", "")
+        results = await asyncio.gather(*direct, return_exceptions=True)
+        assert results[0] is True
+        assert isinstance(results[1], asyncio.CancelledError)
+        if pumping is not None:
+            await asyncio.gather(pumping, return_exceptions=True)
+        assert reader.requests == [len(data)]
+        assert stream.eof == (not unread)
+    finally:
+        await stream.aclose()
+        await asyncio.gather(*direct, return_exceptions=True)
+    assert await reader.read() == unread
+
+
+async def test_stream_close_cancelled_during_received_frame_drain() -> None:
+    """Deliver the complete read when one observer leaves a shared drain."""
+    data = b"".join(
+        f"\x1b[?2026h\rF{index:03}\x1b[?2026l".encode() for index in range(130)
+    )
+    commits = 0
+    closers: list[asyncio.Task[None]] = []
+
+    def on_event(event: libvt.Event) -> None:
+        nonlocal commits
+        if not isinstance(event, RenderHoldChanged) or event.active:
+            return
+        commits += 1
+        if commits == 1:
+            closers.extend(asyncio.create_task(stream.aclose()) for _ in range(2))
+        elif commits == 64:
+            asyncio.get_running_loop().call_soon(closers[0].cancel)
+
+    reader = asyncio.StreamReader()
+    terminal = libvt.Terminal(rows=2, cols=8, on_event=on_event)
+    stream = AsyncTerminalStream(reader, terminal=terminal, chunk_size=len(data))
+    stream.start()
+    observer = asyncio.create_task(stream.wait_for("F129"))
+    try:
+        await asyncio.sleep(0)
+        reader.feed_data(data)
+        reader.feed_eof()
+        async with asyncio.timeout(3):
+            (snap,) = await asyncio.gather(observer)
+            results = await asyncio.gather(*closers, return_exceptions=True)
+        assert len(results) == 2
+        assert isinstance(results[0], asyncio.CancelledError)
+        assert results[1] is None
+        assert snap.lines == terminal.committed.lines == ("F129", "")
+        assert stream.eof
+    finally:
+        await stream.aclose()
+        if closers:
+            await asyncio.gather(*closers, return_exceptions=True)

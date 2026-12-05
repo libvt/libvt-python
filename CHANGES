@@ -152,6 +152,13 @@ right button presses without modifiers.
 Concurrent foreground waits and direct reads now share one input read.
 Await the stream's close before handing the reader to another consumer.
 
+#### Observe consecutive synchronized frames in one read (#192)
+
+A wait on {class}`~libvt.aio.AsyncTerminalStream` or
+{class}`~libvt.aio.PtySession` now observes each committed frame when
+one read contains several synchronized updates. A transient prompt can
+match before the next update replaces it.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
