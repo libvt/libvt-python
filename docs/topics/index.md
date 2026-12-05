@@ -3,9 +3,9 @@
 # Topics
 
 Guides covering `libvt`'s parser and screen design, immutable snapshots,
-terminal testing systems, tmux screen and attached-client observation,
-synchronized redraws and `asyncio` adapters, terminal protocols and input
-encoding, and migrating from `pyte`.
+terminal testing systems, tmux screen and attached-client observation, an
+interactive terminal game walkthrough, synchronized redraws and `asyncio`
+adapters, terminal protocols and input encoding, and migrating from `pyte`.
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
@@ -33,6 +33,13 @@ Three decoupled testing systems built on snapshots: {mod}`libvt.testing`, {mod}`
 :link-type: doc
 Compare a tmux pane with an attached client in copy mode and route a mouse
 click after a resize.
+:::
+
+:::{grid-item-card} Test an Interactive Game
+:link: interactive-game
+:link-type: doc
+Drive a text adventure on a PTY, verify its window size, and replay the
+winning screen.
 :::
 
 :::{grid-item-card} Synchronized Output & `asyncio`
@@ -64,6 +71,7 @@ architecture
 snapshots
 testing
 tmux-screens
+interactive-game
 sync-and-asyncio
 protocols-and-input
 migrating-from-pyte
