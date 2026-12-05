@@ -242,6 +242,42 @@ other tasks also write to the client. Catch
 {meth}`~libvt.contrib.tmux.control.TmuxPaneSync.handle_event` call so that the
 other panes receive the same event.
 
+### Follow pane process replacement
+
+Tmux keeps the pane ID when a new child takes over after `respawn-pane`.
+On tmux 3.2 or newer, send
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.watch_process` to the same
+control client as `begin_attach()`. Pass its events to `handle_event()`
+and send each returned command through the same writer. To remove the
+subscription, send the command from
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.unwatch_process`.
+
+```python
+>>> from libvt.contrib.tmux import TmuxPaneSync
+>>> sync = TmuxPaneSync("%0", tmux_version="3.4")
+>>> watch = sync.watch_process()
+>>> watch.startswith("refresh-client -B ")
+True
+>>> stop = sync.unwatch_process()
+>>> stop is not None and stop.startswith("refresh-client -B ")
+True
+```
+
+While the observer is live, the first notice and later PID or dead-state
+changes trigger a native recapture. After a successful recapture, the sync
+returns to `LIVE` with the same terminal. For an earlier token from that
+terminal, {meth}`~libvt.terminal.Terminal.changes_since` reports
+`EPOCH_CHANGED`. Tmux checks subscriptions once a second. Until it reports
+the change, replacement output can appear on the old frame. If you control
+the respawn, call `resync()` before issuing `respawn-pane`, then send the
+returned pause command after the replacement starts.
+
+Tmux can change a pane title or draw a retained death message without
+sending application bytes. Query `#{pane_title}` with `display-message`
+for the server's current title. Some tmux releases omit pane subscriptions
+after the pane's PTY closes. Query `#{pane_dead}` directly and use a fresh
+`capture-pane` for the current `remain-on-exit` display on those releases.
+
 ## Concurrency and thread ownership
 
 Every method call and attribute read on a {class}`~libvt.terminal.Terminal`

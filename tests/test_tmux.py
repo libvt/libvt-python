@@ -1787,3 +1787,131 @@ def test_capture_bracketed_paste_state(
     )
     encoded = cap.terminal.encode(PasteEvent("edit"))
     assert encoded == (b"\x1b[200~edit\x1b[201~" if expected else b"edit")
+
+
+def test_tmux_process_watch_rechecks_a_capture_once() -> None:
+    """A matching process notice during capture does not publish the old frame."""
+    from libvt.contrib.tmux import (
+        TmuxAttachPhase,
+        TmuxCommandBlock,
+        TmuxContinue,
+        TmuxOutput,
+        TmuxPaneSync,
+        TmuxPause,
+        TmuxSubscriptionChanged,
+    )
+    from libvt.exc import ProtocolError
+    from libvt.terminal import ResyncReason
+
+    sync = TmuxPaneSync("%0", tmux_version="3.8")
+    other = TmuxPaneSync("%0", tmux_version="3.8")
+    command = sync.watch_process()
+    name = command.split("'", 2)[1].split(":", 1)[0]
+    other_name = other.watch_process().split("'", 2)[1].split(":", 1)[0]
+    assert name != other_name
+    assert command == f"refresh-client -B '{name}:%0:#{{pane_pid}},#{{pane_dead}}'"
+    assert sync.watch_process() == command
+
+    def update(
+        value: str, *, label: str = name, pane: str = "%0"
+    ) -> TmuxSubscriptionChanged:
+        return TmuxSubscriptionChanged(
+            name=label,
+            session_id="$0",
+            window_id="@0",
+            window_index="0",
+            pane_id=pane,
+            value=value,
+        )
+
+    def block(*lines: bytes) -> TmuxCommandBlock:
+        return TmuxCommandBlock(timestamp=1, command_number=1, flags=1, lines=lines)
+
+    def begin_capture(pause: str) -> list[TmuxCommandBlock]:
+        marker = pause.splitlines()[0].split()[-1].encode("ascii")
+        assert sync.handle_event(block(marker)) is None
+        assert sync.handle_event(block(b"%pause %0")) is None
+        capture = sync.handle_event(block(b"%0"))
+        assert capture is not None
+        marker = capture.splitlines()[0].split()[-1].encode("ascii")
+        assert sync.handle_event(block(marker)) is None
+        nonce = capture.split(":PRE:", 1)[0].rsplit("'", 1)[1]
+        meta = (
+            "8\t2\t3\t0\t1\t0\t4294967295\t4294967295\t0\t1\t"
+            "0\t0\t1\t0\t0\t0\t0\t0\t0\t\t\t0\t200\t0\t1\t"
+            "block\t1\t0\tVT10x\t/tmp\tpane"
+        )
+        return [
+            block(f"{nonce}:PRE:{meta}".encode()),
+            block(f"{nonce}:CAPTURE".encode()),
+            block(b"- new", b"- "),
+            block(f"{nonce}:UNTRIMMED".encode()),
+            block(b"- new     ", b"-         "),
+            block(f"{nonce}:SAVED".encode()),
+            block(b""),
+            block(f"{nonce}:SAVED_UNTRIMMED".encode()),
+            block(b""),
+            block(f"{nonce}:POST:{meta}".encode()),
+            block(),
+            block(),
+        ]
+
+    assert sync.handle_event(update("12,0")) is None
+    capture_blocks = begin_capture(sync.begin_attach())
+    for reply in capture_blocks[:-1]:
+        assert sync.handle_event(reply) is None
+    assert sync.handle_event(update("13,0", label=other_name)) is None
+    assert sync.handle_event(update("13,0", pane="%1")) is None
+    assert sync.handle_event(update("13,invalid")) is None
+    assert sync.handle_event(update("12,0")) is None
+    assert sync.handle_event(update("14,0")) is None
+    assert sync.phase is TmuxAttachPhase.CAPTURING
+    assert sync.terminal is None
+
+    retry = sync.handle_event(capture_blocks[-1])
+    assert retry is not None and ":pause" in retry
+    assert sync.phase is TmuxAttachPhase.PAUSING
+    assert sync.terminal is None
+
+    capture_blocks = begin_capture(retry)
+    assert sync.handle_event(update("14,0")) is None
+    for reply in capture_blocks:
+        assert sync.handle_event(reply) is None
+    assert sync.phase is TmuxAttachPhase.LIVE
+    term = sync.terminal
+    assert term is not None
+    assert term.committed.lines == ("new", "")
+    assert sync.handle_event(TmuxOutput(pane_id="%0", data=b"!")) is None
+    old = term.committed
+    assert old.lines == ("new!", "")
+    token = term.sync_token()
+    assert sync.handle_event(update("15,0", label=other_name)) is None
+    assert sync.handle_event(update("15,0", pane="%1")) is None
+    assert sync.handle_event(update("15,invalid")) is None
+    assert sync.handle_event(update("14,0")) is None
+    assert sync.phase is TmuxAttachPhase.LIVE
+
+    refresh = sync.handle_event(update("15,0"))
+    assert refresh is not None and ":pause" in refresh
+    assert sync.phase is TmuxAttachPhase.PAUSING
+    assert term.committed is old
+    for reply in begin_capture(refresh):
+        assert sync.handle_event(reply) is None
+    assert sync.phase is TmuxAttachPhase.LIVE
+    assert sync.terminal is term
+    assert term.committed.lines == ("new", "")
+    assert old.lines == ("new!", "")
+    assert term.changes_since(token).resync_reason is ResyncReason.EPOCH_CHANGED
+
+    assert sync.handle_event(TmuxPause(pane_id="%0")) is None
+    assert sync.handle_event(update("15,1")) is None
+    assert sync.phase is TmuxAttachPhase.PAUSED
+    assert sync.handle_event(TmuxContinue(pane_id="%0")) is not None
+    assert sync.phase is TmuxAttachPhase.PAUSING
+
+    assert sync.unwatch_process() == f"refresh-client -B {name}"
+    assert sync.unwatch_process() is None
+    assert sync.watch_process() != command
+
+    with pytest.raises(ProtocolError, match=r"3\.2"):
+        TmuxPaneSync("%0", tmux_version="3.1c").watch_process()
