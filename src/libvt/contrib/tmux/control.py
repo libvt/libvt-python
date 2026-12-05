@@ -1010,14 +1010,14 @@ class TmuxPaneSync:
 
         Raises
         ------
-        ValueError
+        libvt.exc.ProtocolError
             If the configured ``tmux`` version is earlier than 3.2.
         """
         from libvt.contrib.tmux.profile import parse_tmux_version
 
         if parse_tmux_version(self.tmux_version) < (3, 2):
             msg = "pane process monitoring requires tmux 3.2 or later"
-            raise ValueError(msg)
+            raise ProtocolError(msg)
         if self._process_subscription is None:
             self._process_subscription = f"libvt-process-{os.urandom(16).hex()}"
         spec = (

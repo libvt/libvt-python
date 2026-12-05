@@ -1800,6 +1800,7 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
         TmuxPause,
         TmuxSubscriptionChanged,
     )
+    from libvt.exc import ProtocolError
     from libvt.terminal import ResyncReason
 
     sync = TmuxPaneSync("%0", tmux_version="3.8")
@@ -1912,5 +1913,5 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
     assert sync.unwatch_process() is None
     assert sync.watch_process() != command
 
-    with pytest.raises(ValueError, match=r"3\.2"):
+    with pytest.raises(ProtocolError, match=r"3\.2"):
         TmuxPaneSync("%0", tmux_version="3.1c").watch_process()
