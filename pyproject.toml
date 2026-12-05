@@ -254,6 +254,7 @@ convention = "numpy"
 [tool.ruff.lint.per-file-ignores]
 "*/__init__.py" = ["F401"]
 "docs/conf.py" = ["S102"]
+"tests/_docs_codeblocks.py" = ["S102"]
 "scripts/benchmark.py" = ["B008"]
 "scripts/bench_vt.py" = ["T201"]
 
@@ -280,6 +281,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true
 markers = [
+  "documentation: executable Markdown code-block and literalinclude checks",
   "integration: integration tests (require optional system utilities)",
   "ghostty: differential tests against compiled libghostty-vt 1.0 shared library",
 ]

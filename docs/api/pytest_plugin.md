@@ -11,26 +11,26 @@ $ uv add --dev "libvt[pytest]>=0.0.1a6,<0.1"
 ## Quick start
 
 Declare any `vt_*` fixture as a test parameter; `pytest` injects it
-automatically. `libvt`'s own `conftest.py` also seeds these fixtures in
-`doctest_namespace` so the examples below execute in CI:
+automatically:
 
 ```python
->>> from libvt.pytest_plugin import TerminalFactory
->>> from libvt.testing import assert_screen_box
->>> def test_inline_status(vt_factory: TerminalFactory) -> None:
-...     term = vt_factory(rows=2, cols=10)
-...     term.feed(b"\x1b[1;32mOK\x1b[0m\r\nready")
-...     assert_screen_box(
-...         term,
-...         """
-...         ┌──────────┐
-...         │OK        │
-...         │ready     │
-...         └──────────┘
-...         """,
-...         cursor=(1, 5),
-...     )
->>> test_inline_status(vt_factory)  # doctest: +HIDE
+from libvt.pytest_plugin import TerminalFactory
+from libvt.testing import assert_screen_box
+
+
+def test_inline_status(vt_factory: TerminalFactory) -> None:
+    term = vt_factory(rows=2, cols=10)
+    term.feed(b"\x1b[1;32mOK\x1b[0m\r\nready")
+    assert_screen_box(
+        term,
+        """
+        ┌──────────┐
+        │OK        │
+        │ready     │
+        └──────────┘
+        """,
+        cursor=(1, 5),
+    )
 ```
 
 ## Which fixture to request

@@ -162,13 +162,14 @@ styles:
 {fixture}`vt_recorder`, {fixture}`vt_parser`, and POSIX {fixture}`vt_pty`:
 
 ```python
->>> from libvt.pytest_plugin import TerminalFactory
->>> from libvt.testing import assert_screen
->>> def test_prompt(vt_factory: TerminalFactory) -> None:
-...     term = vt_factory(rows=1, cols=10)
-...     term.feed(b"ready> ")
-...     assert_screen(term, "ready> ", cursor=(0, 7))
->>> test_prompt(vt_factory)  # doctest: +HIDE
+from libvt.pytest_plugin import TerminalFactory
+from libvt.testing import assert_screen
+
+
+def test_prompt(vt_factory: TerminalFactory) -> None:
+    term = vt_factory(rows=1, cols=10)
+    term.feed(b"ready> ")
+    assert_screen(term, "ready> ", cursor=(0, 7))
 ```
 
 ## Golden `.ambr` adapter (`libvt[syrupy]`)
