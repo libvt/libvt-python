@@ -12,8 +12,18 @@ import pytest
 
 import libvt
 from libvt.config import DEFAULT_PROFILE, Policy
-from libvt.screen import RowView
-from libvt.terminal import ResyncReason
+from libvt.screen import Cell, RowView
+from libvt.style import AnsiColor, Color, IndexedColor, RgbColor
+from libvt.terminal import ResyncReason, ScreenDelta, Snapshot
+from tests.fire_protocol_vectors import RENDITION_CASES, REPLY_CASES
+from tests.fire_state_vectors import DELTA_CASES, PUBLICATION_CASES, DeltaCase
+from tests.fire_vectors import (
+    CURSOR_CASES,
+    GRID_CASES,
+    PARSING_CASES,
+    FrameCase,
+    Value as _Value,
+)
 
 _POSITION_CURSOR = b"\x1b[2;4H"
 _MOVE_DOWN_TWO = b"\x1b[2B"
@@ -25,8 +35,6 @@ _HELD_UPDATE = b"\x1b[?2026h\r\x1b[2K\xc3\xa8\x1b[6n"
 # ECMA-48, fifth edition, §§8.3.19 and 8.3.21. Wire (2, 4) is (1, 3)
 # in libvt. CUD advances the zero-based row by two and leaves col at three.
 _CURSOR_EXPECTED = {"start_position": (1, 3), "cursor_after_move": (3, 3)}
-
-type _Value = tuple[str, ...] | tuple[int, ...] | bytes | bool | str
 
 _PUBLICATION_EXPECTED: dict[str, _Value] = {
     "working_during_hold": ("è", ""),
@@ -45,6 +53,7 @@ _PUBLICATION_EXPECTED: dict[str, _Value] = {
 class _Attempt:
     def __init__(self, *, bytewise: bool) -> None:
         self.bytewise = bytewise
+        self.settings: dict[str, _Value] = {}
         self.viewports: dict[str, dict[str, int]] = {}
         self.feeds: list[dict[str, str]] = []
         self.checks: dict[str, dict[str, _Value | None]] = {}
@@ -104,6 +113,7 @@ def attempt(
         "profile": "DEFAULT_PROFILE",
         "encoding": "utf-8",
         "ambiguous_width": DEFAULT_PROFILE.unicode.ambiguous_width,
+        "settings": trace.settings,
         "viewports": trace.viewports,
         "feeds": trace.feeds,
         "checks": trace.checks,
@@ -112,6 +122,183 @@ def attempt(
         json.dumps(evidence, default=_encode_bytes, ensure_ascii=False, indent=2)
         + "\n",
         encoding="utf-8",
+    )
+
+
+def _state(snapshot: Snapshot) -> dict[str, _Value]:
+    return {
+        "rows": snapshot.lines,
+        "cursor": (snapshot.cursor.row, snapshot.cursor.col),
+        "pending_wrap": snapshot.cursor.pending_wrap,
+        "cursor_visible": snapshot.cursor.visible,
+        "cursor_shape": snapshot.cursor.shape.value,
+        "cursor_blinking": snapshot.cursor.blinking,
+        "title": snapshot.title,
+        "cwd": snapshot.cwd,
+        "alt": snapshot.active_is_alt,
+        "history": tuple(row.text for row in snapshot.history),
+        "scrolled_viewport": snapshot.viewport(offset=1).lines,
+        "wrapped": tuple(row for row in range(snapshot.rows) if snapshot[row].wrapped),
+        "fg_rgb": snapshot.appearance.fg_rgb,
+        "bg_rgb": snapshot.appearance.bg_rgb,
+        "reverse_video": snapshot.appearance.reverse_video,
+    }
+
+
+def _color(color: Color) -> str:
+    if isinstance(color, AnsiColor):
+        return f"ansi:{int(color)}"
+    if isinstance(color, IndexedColor):
+        return f"index:{color.index}"
+    if isinstance(color, RgbColor):
+        return f"rgb:{color.r:02x}{color.g:02x}{color.b:02x}"
+    return "default"
+
+
+def _cell_state(cell: Cell) -> dict[str, _Value]:
+    style = cell.style
+    return {
+        "text": cell.text,
+        "width": cell.width,
+        "protected": cell.protected,
+        "fg": _color(style.fg),
+        "bg": _color(style.bg),
+        "underline_color": _color(style.underline_color),
+        "underline": int(style.underline),
+        "bold": style.bold,
+        "dim": style.dim,
+        "italic": style.italic,
+        "blink": style.blink,
+        "reverse": style.reverse,
+        "hidden": style.hidden,
+        "strikethrough": style.strikethrough,
+        "overline": style.overline,
+        "link_uri": cell.hyperlink.uri if cell.hyperlink else "",
+        "link_id": cell.hyperlink.id if cell.hyperlink else "",
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, id=case.name)
+        for case in (
+            *PARSING_CASES,
+            *CURSOR_CASES,
+            *GRID_CASES,
+            *RENDITION_CASES,
+            *REPLY_CASES,
+            *PUBLICATION_CASES,
+        )
+    ],
+)
+def test_fire_frame(attempt: _Attempt, case: FrameCase) -> None:
+    """Replay an authored byte vector and compare its named checkpoints."""
+    rows, cols = case.size
+    terminal = libvt.Terminal(rows=rows, cols=cols, profile=DEFAULT_PROFILE)
+    if case.setup:
+        attempt.feed(terminal, "setup", case.setup)
+    for checkpoint in case.steps:
+        if checkpoint.data:
+            attempt.feed(terminal, checkpoint.name, checkpoint.data)
+        working = terminal.snapshot()
+        observed = _state(working)
+        if any(name.startswith("committed_") for name in checkpoint.expected):
+            observed.update(
+                {
+                    f"committed_{name}": value
+                    for name, value in _state(terminal.committed).items()
+                }
+            )
+        if "replies" in checkpoint.expected:
+            observed["replies"] = terminal.drain_replies()
+        if "alternate_buffer_rows" in checkpoint.expected:
+            observed["alternate_buffer_rows"] = terminal.screens.alternate.lines
+        expected = {
+            f"{checkpoint.name}.{name}": value
+            for name, value in checkpoint.expected.items()
+        }
+        actual = {
+            f"{checkpoint.name}.{name}": value for name, value in observed.items()
+        }
+        for check in checkpoint.cells:
+            prefix = f"{checkpoint.name}.cell[{check.row},{check.col}]"
+            expected.update(
+                {f"{prefix}.{name}": value for name, value in check.expected.items()}
+            )
+            actual.update(
+                {
+                    f"{prefix}.{name}": value
+                    for name, value in _cell_state(
+                        working[check.row, check.col]
+                    ).items()
+                }
+            )
+        assert attempt.differences(expected, actual) == {}
+
+
+def _replica_state(
+    snapshot: Snapshot, history: list[RowView], viewport: list[RowView]
+) -> dict[str, _Value]:
+    return _state(snapshot) | {
+        "rows": tuple(row.text for row in viewport),
+        "history": tuple(row.text for row in history),
+    }
+
+
+def _delta_state(delta: ScreenDelta) -> dict[str, _Value]:
+    return {
+        "reason": delta.resync_reason.value,
+        "full_resync": delta.full_resync,
+        "has_changes": delta.has_changes,
+        "dirty_rows": delta.dirty_rows,
+        "cursor_changed": delta.cursor_changed,
+        "modes_changed": delta.modes_changed,
+        "metadata_changed": delta.metadata_changed,
+        "appearance_changed": delta.appearance_changed,
+        "viewport_scroll_up": delta.viewport_scroll_up,
+        "history_cleared": delta.history_cleared,
+        "history_evicted": delta.history_evicted,
+        "new_history": tuple(row.text for row in delta.new_history),
+    }
+
+
+@pytest.mark.parametrize(
+    "case", [pytest.param(case, id=case.name) for case in DELTA_CASES]
+)
+def test_fire_delta(attempt: _Attempt, case: DeltaCase) -> None:
+    """Update a cached replica and check that its old snapshot remains readable."""
+    rows, cols = case.size
+    terminal = libvt.Terminal(
+        rows=rows, cols=cols, scrollback=case.scrollback, profile=DEFAULT_PROFILE
+    )
+    attempt.settings.update(
+        scrollback=case.scrollback, token_view=case.token_view, delta_view=case.view
+    )
+    attempt.feed(terminal, "setup", case.setup)
+    initial = terminal.changes_since(view=case.token_view)
+    history: list[RowView] = []
+    viewport: list[RowView] = []
+    initial.apply_rows(history, viewport)
+    before = _replica_state(initial.snapshot, history, viewport)
+
+    attempt.feed(terminal, "update", case.update)
+    delta = terminal.changes_since(initial.token, view=case.view)
+    delta.apply_rows(history, viewport)
+    after = _replica_state(delta.snapshot, history, viewport) | _delta_state(delta)
+    saved = _state(initial.snapshot)
+
+    expected: dict[str, _Value] = {"reason": "none", "full_resync": False} | case.after
+    assert (
+        attempt.differences(
+            {f"before.{key}": value for key, value in case.before.items()}
+            | {f"saved_snapshot.{key}": value for key, value in case.before.items()}
+            | {f"after.{key}": value for key, value in expected.items()},
+            {f"before.{key}": value for key, value in before.items()}
+            | {f"saved_snapshot.{key}": value for key, value in saved.items()}
+            | {f"after.{key}": value for key, value in after.items()},
+        )
+        == {}
     )
 
 
