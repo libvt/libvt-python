@@ -146,6 +146,13 @@ A server without `capture-pane -N` can still supply plain text through
 `capture-pane -p`. Pane metadata also varies by release. For example,
 tmux 3.7 exposes the bracketed-paste state.
 
+On tmux 3.4, a pane that prints `✈️Z` places `Z` in column 2
+(zero-based). Its capture can insert a space and place `Z` in column 3.
+For this input `result.completeness.unexposed_fields` includes
+`grapheme_widths`. A plain two-cell glyph such as `界` keeps its columns.
+Use an attached-client screen to assert positions in a pane with
+uncertain widths.
+
 ## Concurrency and thread ownership
 
 Every method call and attribute read on a {class}`~libvt.terminal.Terminal`

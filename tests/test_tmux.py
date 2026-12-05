@@ -9,6 +9,7 @@ import time
 import pytest
 
 import libvt
+from libvt.config import Profile, UnicodeBehavior
 from libvt.contrib.tmux import (
     TMUX_METADATA_FORMAT,
     TmuxLineFlags,
@@ -1186,3 +1187,60 @@ def test_older_tmux_attach_identifies_one_shot_capture() -> None:
         .begin_attach()
         .startswith("refresh-client -A ")
     )
+
+
+@pytest.mark.parametrize(
+    ("version", "text", "z_col", "exact"),
+    [
+        ("3.1c", "✈️Z", 2, False),
+        ("3.4", "✈️ Z", 3, False),
+        ("3.4", "界Z", 2, True),
+        ("3.4", "界️Z", 2, True),
+        ("3.5", "✈️Z", 2, True),
+        ("3.8", "✈️ Z", 3, True),
+    ],
+)
+def test_capture_reports_unverified_presentation_widths(
+    version: str, text: str, z_col: int, exact: bool
+) -> None:
+    """Preserve captured cells and qualify columns the older server can lose."""
+    cmd = build_tmux_capture_command(
+        "%0", tmux_version=version, nonce="WIDTH_120", include_saved_primary=False
+    )
+    meta = f"WIDTH_120:PRE:8\t1\t{z_col + 1}\t0"
+    body = "\x1b[32m" + text
+    raw = [meta, "WIDTH_120:CAPTURE", ("- " if cmd.flagged else "") + body]
+    if cmd.has_joined:
+        raw.extend(["WIDTH_120:JOINED", body])
+    result = cmd.parse([*raw, meta.replace(":PRE:", ":POST:")])
+    assert result.completeness.exact_cells is exact
+    assert ("grapheme_widths" in result.completeness.unexposed_fields) is not exact
+    snap = result.snapshot
+    assert snap[0, z_col].text == "Z"
+    assert snap[0, z_col].style.fg == AnsiColor.GREEN
+    assert (snap.cursor.row, snap.cursor.col, snap[0].wrapped) == (0, z_col + 1, False)
+    result.terminal.feed(b"\rX")
+    assert snap[0, 0].text != "X"
+
+
+def test_capture_width_checks_only_printed_text_in_both_screens() -> None:
+    """Inspect the saved primary, skip OSC payloads and retain one-column evidence."""
+    meta = TmuxPaneMetadata(cols=4, rows=1, alternate_on=True)
+    link = "\x1b]8;;https://example.org/✈️\x1b\\Z\x1b]8;;\x1b\\"
+    exact = decode_tmux_capture([link], metadata=meta, tmux_version="3.4")
+    assert exact.completeness.exact_cells
+    for version, trusted in [(None, False), ("3.4", False), ("3.5", True)]:
+        result = decode_tmux_capture(
+            [link], metadata=meta, saved_primary_capture=["✈️Z"], tmux_version=version
+        )
+        assert result.completeness.exact_cells is trusted
+        assert result.snapshot.lines == ("Z",)
+    narrow = decode_tmux_capture(["✈️"], rows=1, cols=1, tmux_version="3.4")
+    assert not narrow.completeness.exact_cells
+    cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    phone = decode_tmux_capture(
+        ["☎️ Z"], rows=1, cols=5, tmux_version="3.4", profile=cjk
+    )
+    assert phone.snapshot[0, 3].text == "Z"
+    assert "grapheme_widths" in phone.completeness.unexposed_fields
+    assert phone.terminal.profile is cjk

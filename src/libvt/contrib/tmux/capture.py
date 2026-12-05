@@ -10,6 +10,7 @@ import secrets
 from dataclasses import dataclass, field
 
 from libvt._grid import WidthRole, _Row, raw_width_bits
+from libvt._ucd import display_width
 from libvt.config import (
     DEFAULT_LIMITS,
     Limits,
@@ -27,7 +28,7 @@ from libvt.modes import DEC_PRIVATE_MASK, Mode
 from libvt.parser import CsiParams, Parser, _parse_ascii_int, _parse_ascii_uint
 from libvt.screen import CursorShape, Screen, ScrollRegion
 from libvt.style import DEFAULT_STYLE
-from libvt.terminal import Snapshot, Terminal
+from libvt.terminal import Snapshot, Terminal, strip
 
 #: Accepted input payload shapes for ``tmux capture-pane`` decoders.
 type CaptureInput = str | bytes | bytearray | collections.abc.Sequence[str]
@@ -456,8 +457,9 @@ class CaptureCompleteness:
     Attributes
     ----------
     exact_cells : bool
-        ``True`` when cell glyphs, styles, and tab expansions were decoded from
-        ``-e -p -N`` (or ``-e -p -N -T``) output.
+        Whether the capture can certify cell positions and styles. A widening
+        emoji presentation selector from a server older than 3.5 leaves its
+        native columns unverified.
     exact_wraps : bool
         ``True`` when soft-wrap flags came from ``-F`` or an exact ``-J``
         companion capture.
@@ -735,6 +737,19 @@ def _row_trimmed_text_and_cols(row: _Row) -> tuple[str, int]:
     while t_end > 0 and row.char_at(t_end - 1) == " ":
         t_end -= 1
     return row.slice_text(0, t_end), t_end
+
+
+def _has_widening_selector(lines: list[str]) -> bool:
+    """Test captured text using the producer's tmux width rules."""
+    for line in lines:
+        if "\ufe0f" in line:
+            text = strip(line.encode("utf-8", errors="surrogateescape"))
+            without_selector = text.replace("\ufe0f", "")
+            if display_width(text, profile=TMUX_PROFILE) > display_width(
+                without_selector, profile=TMUX_PROFILE
+            ):
+                return True
+    return False
 
 
 def _infer_wraps_from_joined(
@@ -1156,6 +1171,7 @@ def decode_tmux_capture(
     saved_primary_trim_trailing: bool | None = None,
     saved_primary_joined_capture: CaptureInput | None = None,
     post_metadata: TmuxPaneMetadata | str | None = None,
+    tmux_version: tuple[int, int] | str | None = None,
     profile: Profile = TMUX_PROFILE,
     policy: Policy = TMUX_CAPTURE_POLICY,
     limits: Limits = DEFAULT_LIMITS,
@@ -1217,6 +1233,10 @@ def decode_tmux_capture(
     post_metadata : TmuxPaneMetadata | str | None
         Optional second metadata sample taken immediately after ``capture-pane``
         to verify ``pane_output_generation`` stability.
+    tmux_version : tuple[int, int] | str | None
+        Release that produced the capture. Before tmux 3.5, a widening
+        emoji selector can shift the next captured cell. An unknown release
+        receives the same qualification in the completeness report.
     profile : Profile
         Compatibility profile for the reconstructed terminal.
     policy : Policy
@@ -1252,6 +1272,7 @@ def decode_tmux_capture(
       r0[0..5]: fg=green
     """
     eff_hist_req = _validate_history_lines(history_lines)
+    legacy_width = tmux_version is None or parse_tmux_version(tmux_version) < (3, 5)
     fallback_sb = 2_000 if scrollback is None else scrollback
     if isinstance(metadata, str):
         meta = TmuxPaneMetadata.from_format_line(metadata)
@@ -1293,6 +1314,7 @@ def decode_tmux_capture(
     term._tabstops_from_list(term.screens.alternate, tabstops)
 
     raw_lines = _split_capture_lines(captured)
+    unverified_width = legacy_width and _has_widening_selector(raw_lines)
     stripped_trailing = 0
     expected_hist = (
         meta.history_size
@@ -1330,6 +1352,8 @@ def decode_tmux_capture(
 
         if saved_primary_capture is not None:
             prim_lines = _split_capture_lines(saved_primary_capture)
+            if legacy_width and not unverified_width:
+                unverified_width = _has_widening_selector(prim_lines)
             prim_flagged = (
                 flagged if saved_primary_flagged is None else saved_primary_flagged
             )
@@ -1546,6 +1570,8 @@ def decode_tmux_capture(
         unexposed.discard("cursor_shape")
     if uncalibrated_tabs:
         unexposed.add("pane_tabs")
+    if unverified_width:
+        unexposed.add("grapheme_widths")
     if not exact_wraps:
         unexposed.add("soft_wraps")
     if meta.alternate_on and saved_primary_capture is None:
@@ -1564,7 +1590,7 @@ def decode_tmux_capture(
         == (meta.cols, meta.rows, meta.alternate_on, meta.history_size)
     )
     completeness = CaptureCompleteness(
-        exact_cells=not uncalibrated_tabs,
+        exact_cells=not (uncalibrated_tabs or unverified_width),
         exact_wraps=exact_wraps,
         exact_generation_bracket=exact_gen,
         unexposed_fields=frozenset(unexposed),
@@ -1760,6 +1786,7 @@ class TmuxCaptureCommand:
             saved_primary_flagged=self.flagged,
             saved_primary_trim_trailing=self.trim_trailing,
             saved_primary_joined_capture=saved_joined_lines,
+            tmux_version=self.tmux_version,
             profile=tmux_profile(self.tmux_version) if profile is None else profile,
             policy=policy,
             limits=limits,
