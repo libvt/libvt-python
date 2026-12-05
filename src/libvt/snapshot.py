@@ -424,40 +424,44 @@ def _make_snapshot(
     pen: _VtPen = _DEFAULT_VT_PEN,
 ) -> Snapshot:
     snap = object.__new__(Snapshot)
-    object.__setattr__(snap, "_frozen", False)
-    snap._rows = rows
+    set_attr = object.__setattr__
     hist_obj = _FrozenHistory.from_sequence(history)
-    snap._history = hist_obj
-    snap._cols = cols
-    snap._profile = profile
-    snap._scroll_region = scroll_region
-    snap._vt_pen = pen
     eff_scrolled = (
         (0 if active_is_alt else len(hist_obj))
         if scrolled_total is None
         else scrolled_total
     )
-    snap._scrolled_total = eff_scrolled
-    snap._evicted_total = (
+    eff_evicted = (
         (0 if active_is_alt else max(0, eff_scrolled - len(hist_obj)))
         if evicted_total is None
         else evicted_total
     )
-    snap._unwrapped_text_cache = None
-    snap.cursor = cursor
-    snap.title = title
-    snap.cwd = cwd
-    snap.cwd_uri = cwd_uri
-    snap.modes = modes
-    snap.active_is_alt = active_is_alt
-    snap.prompt_zones = prompt_zones
-    snap.program_status = program_status
-    snap.program_statuses = types.MappingProxyType(dict(program_statuses))
-    snap.generation = generation
-    snap.appearance = appearance
-    snap.images = types.MappingProxyType(dict(images) if images is not None else {})
-    snap.placements = placements
-    object.__setattr__(snap, "_frozen", True)
+    set_attr(snap, "_rows", rows)
+    set_attr(snap, "_history", hist_obj)
+    set_attr(snap, "_cols", cols)
+    set_attr(snap, "_profile", profile)
+    set_attr(snap, "_scroll_region", scroll_region)
+    set_attr(snap, "_vt_pen", pen)
+    set_attr(snap, "_scrolled_total", eff_scrolled)
+    set_attr(snap, "_evicted_total", eff_evicted)
+    set_attr(snap, "_unwrapped_text_cache", None)
+    set_attr(snap, "cursor", cursor)
+    set_attr(snap, "title", title)
+    set_attr(snap, "cwd", cwd)
+    set_attr(snap, "cwd_uri", cwd_uri)
+    set_attr(snap, "modes", modes)
+    set_attr(snap, "active_is_alt", active_is_alt)
+    set_attr(snap, "prompt_zones", prompt_zones)
+    set_attr(snap, "program_status", program_status)
+    set_attr(snap, "program_statuses", types.MappingProxyType(dict(program_statuses)))
+    set_attr(snap, "generation", generation)
+    set_attr(snap, "appearance", appearance)
+    set_attr(
+        snap,
+        "images",
+        types.MappingProxyType(dict(images) if images is not None else {}),
+    )
+    set_attr(snap, "placements", placements)
     return snap
 
 
@@ -533,7 +537,6 @@ class Snapshot:
     __slots__ = (
         "_cols",
         "_evicted_total",
-        "_frozen",
         "_history",
         "_profile",
         "_rows",
@@ -558,7 +561,6 @@ class Snapshot:
 
     _cols: int
     _evicted_total: int
-    _frozen: bool
     _history: _FrozenHistory
     _profile: Profile
     _rows: tuple[_Row, ...]
@@ -585,12 +587,15 @@ class Snapshot:
         msg = "Snapshot cannot be instantiated directly; call Terminal.snapshot()"
         raise TypeError(msg)
 
-    def __setattr__(self, name: str, value: object) -> None:
-        """Reject attribute mutation once snapshot initialization completes."""
-        if getattr(self, "_frozen", False):
-            msg = f"Snapshot is immutable; cannot assign {name!r}"
-            raise AttributeError(msg)
-        object.__setattr__(self, name, value)
+    def __setattr__(self, name: str, value: object) -> t.NoReturn:
+        """Disallow attribute mutation on immutable snapshots."""
+        msg = f"Snapshot is immutable; cannot assign {name!r}"
+        raise AttributeError(msg)
+
+    def __delattr__(self, name: str) -> t.NoReturn:
+        """Disallow attribute deletion on immutable snapshots."""
+        msg = f"Snapshot is immutable; cannot delete {name!r}"
+        raise AttributeError(msg)
 
     @property
     def profile(self) -> Profile:
