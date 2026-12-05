@@ -114,3 +114,73 @@ def test_cli_rejects_geometry_before_opening_input(
     assert not out
     assert flag in err and "positive integer" in err and repr(value) in err
     assert str(missing) not in err
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_strided_input_uses_logical_bytes_at_every_entry_point(reverse: bool) -> None:
+    """Disassembly, recording, parsing and step offsets see the same bytes."""
+    from libvt import Terminal, render, strip
+    from libvt.parser import Parser
+    from libvt.terminal import FlightRecorder, StopOn
+
+    payload = b"\x1b[?2026h\x1b[32m" + "界Z".encode() + b"\x1b[?2026lEND"
+    backing = bytearray(len(payload) * 2)
+    backing[::2] = payload[::-1] if reverse else payload
+    view = memoryview(backing)[::2]
+    if reverse:
+        view = view[::-1]
+
+    assert Parser().feed(view) == Parser().feed(payload)
+    assert explain(view) == explain(payload)
+    assert strip(view) == strip(payload)
+    assert render(view, rows=2, cols=8) == render(payload, rows=2, cols=8)
+    recorder = FlightRecorder()
+    terminal = Terminal(rows=2, cols=8, recorder=recorder)
+    before = terminal.committed
+    prefix = terminal.feed_until(view, stop=StopOn.SYNC_END)
+    assert prefix.stopped_on == StopOn.SYNC_END
+    assert prefix.offset == len(payload) - 3
+    snap = terminal.committed
+    assert snap.lines == ("界Z", "")
+    assert (snap.cursor.row, snap.cursor.col, snap[0].wrapped) == (0, 3, False)
+    assert [snap[0, i].style.fg for i in range(4)] == [2, 2, 2, None]
+    terminal.feed(view[prefix.offset :])
+    assert recorder.tail() == payload
+    recorder.clear()
+    recorder.record(view)
+    assert recorder.tail() == payload
+    assert (before.lines, snap.lines, terminal.lines) == (
+        ("", ""),
+        ("界Z", ""),
+        ("界ZEND", ""),
+    )
+
+
+def test_buffer_shapes_keep_byte_offsets() -> None:
+    """Flatten a multidimensional buffer and read a scalar as one byte."""
+    from libvt import Terminal
+    from libvt.terminal import FlightRecorder
+
+    recorder = FlightRecorder()
+    terminal = Terminal(rows=1, cols=8, recorder=recorder)
+    terminal.feed(memoryview(b"X").cast("B", ()))
+    step = terminal.feed_until(memoryview(b"1234").cast("B", (2, 2)), offset=1)
+    assert (step.offset, recorder.tail(), terminal.lines) == (4, b"X234", ("X234",))
+
+
+def test_event_callback_can_release_its_input_view() -> None:
+    """Retain the buffer export while a synchronous callback releases its view."""
+    from libvt import Terminal
+    from libvt.events import Bell, Event
+
+    view = memoryview(b"\x07READY")
+    seen: list[type[Event]] = []
+
+    def release(event: Event) -> None:
+        seen.append(type(event))
+        view.release()
+
+    terminal = Terminal(rows=1, cols=8, on_event=release)
+    terminal.feed(view)
+    assert seen == [Bell]
+    assert (terminal.lines, terminal.cursor.col) == (("READY",), 5)

@@ -34,7 +34,7 @@ from libvt.input import (
     MouseTracker,
     PasteEvent,
 )
-from libvt.parser import _parse_ascii_uint
+from libvt.parser import _byte_view, _parse_ascii_uint
 from libvt.terminal import FlightRecorder, Snapshot, Terminal
 
 type TtyMode = t.Literal["cooked", "cbreak", "raw"]
@@ -1383,7 +1383,7 @@ class PtySession:
         *,
         is_reply: bool = False,
     ) -> None:
-        with memoryview(data) as raw_mv, raw_mv.cast("B") as mv:
+        with _byte_view(data) as mv:
             n_total = len(mv)
             if n_total == 0:
                 return

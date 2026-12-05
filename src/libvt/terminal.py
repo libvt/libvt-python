@@ -106,6 +106,7 @@ from libvt.parser import (
     Parser,
     ParserEncoding,
     ParserState,
+    _byte_view,
     _parse_ascii_int,
     _parse_ascii_uint,
     parse_sgr,
@@ -547,7 +548,7 @@ class FlightRecorder:
 
     def record(self, data: collections.abc.Buffer) -> None:
         """Append *data*, retaining at most ``max_bytes`` trailing bytes."""
-        mv = memoryview(data).cast("B")
+        mv = _byte_view(data)
         n = len(mv)
         if n == 0:
             return
@@ -3808,7 +3809,7 @@ class Terminal:
         │line 2    │
         └──────────┘
         """
-        mv = memoryview(data)
+        mv = _byte_view(data)
         if not mv:
             return
         if self._recorder is not None:
@@ -3834,7 +3835,7 @@ class Terminal:
         >>> step.stopped_on == StopOn.SYNC_END, term.committed.lines, buf[step.offset:]
         (True, ('frame 1',), b'trailing')
         """
-        mv = memoryview(data).cast("B")
+        mv = _byte_view(data)
         n = len(mv)
         if offset < 0 or offset > n:
             msg = f"offset {offset} out of range for buffer of length {n}"

@@ -1244,3 +1244,65 @@ def test_capture_width_checks_only_printed_text_in_both_screens() -> None:
     assert phone.snapshot[0, 3].text == "Z"
     assert "grapheme_widths" in phone.completeness.unexposed_fields
     assert phone.terminal.profile is cjk
+
+
+def test_tmux_control_buffers_accept_strided_and_empty_multidim_memoryviews() -> None:
+    """Control-mode unescape and parser accept strided and empty multi-D views."""
+    from libvt.contrib.tmux.control import TmuxControlParser, TmuxExit, TmuxOutput
+
+    empty_2d = memoryview(b"abcd").cast("B", shape=(2, 2))[:0]
+    empty_2d_u16 = memoryview(b"12345678").cast("H", shape=(2, 2))[:0]
+
+    # Empty multi-D views return empty bytes/events across repeated calls.
+    for empty_view in (empty_2d, empty_2d_u16):
+        assert unescape_tmux_control_output(empty_view) == b""
+        assert unescape_tmux_control_output(empty_view) == b""
+
+    octal_payload = rb"\033[32mok\015\012"
+    octal_backing = bytearray(len(octal_payload) * 2)
+    octal_backing[::2] = octal_payload
+    with memoryview(octal_backing) as octal_raw, octal_raw[::2] as octal_strided:
+        assert unescape_tmux_control_output(octal_strided) == b"\x1b[32mok\r\n"
+    octal_backing.append(0)
+
+    octal_rev = memoryview(octal_payload[::-1])[::-1]
+    assert unescape_tmux_control_output(octal_rev) == b"\x1b[32mok\r\n"
+    octal_rev.release()
+
+    octal_2d_buf = bytearray(rb"\033[32m")
+    with (
+        memoryview(octal_2d_buf) as octal_2d_raw,
+        octal_2d_raw.cast("B", shape=(4, 2)) as octal_2d,
+    ):
+        assert unescape_tmux_control_output(octal_2d) == b"\x1b[32m"
+    octal_2d_buf.append(0)
+
+    parser = TmuxControlParser()
+    for empty_view in (empty_2d, empty_2d_u16):
+        assert parser.feed(empty_view) == []
+        assert parser.feed(empty_view) == []
+
+    output_line = rb"%output %1 \033[32mhi\012" + b"\n"
+    line_backing = bytearray(len(output_line) * 2)
+    line_backing[::2] = output_line
+    with memoryview(line_backing) as line_raw, line_raw[::2] as line_strided:
+        assert parser.feed(line_strided) == [
+            TmuxOutput(pane_id="%1", data=b"\x1b[32mhi\n")
+        ]
+    line_backing.append(0)
+
+    exit_line = b"%exit bye\n"
+    exit_rev = memoryview(exit_line[::-1])[::-1]
+    assert parser.feed(exit_rev) == [TmuxExit(reason="bye")]
+    exit_rev.release()
+
+    exit_2d_buf = bytearray(b"%exit ok!\n")
+    with (
+        memoryview(exit_2d_buf) as exit_2d_raw,
+        exit_2d_raw.cast("B", shape=(2, 5)) as exit_2d,
+    ):
+        assert parser.feed(exit_2d) == [TmuxExit(reason="ok!")]
+    exit_2d_buf.append(0)
+
+    empty_2d.release()
+    empty_2d_u16.release()

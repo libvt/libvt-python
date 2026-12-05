@@ -11,6 +11,8 @@ import re
 import typing as t
 from dataclasses import dataclass
 
+from libvt.parser import _byte_view
+
 if t.TYPE_CHECKING:
     from libvt.config import Limits, Policy, Profile
     from libvt.contrib.tmux.capture import TmuxCaptureResult
@@ -172,11 +174,11 @@ def unescape_tmux_control_output(data: collections.abc.Buffer | str) -> bytes:
     >>> unescape_tmux_control_output(r"\033[32mok\033[0m\015\012")
     b'\x1b[32mok\x1b[0m\r\n'
     """
-    raw = (
-        data.encode("utf-8", errors="surrogateescape")
-        if isinstance(data, str)
-        else bytes(memoryview(data).cast("B"))
-    )
+    if isinstance(data, str):
+        raw = data.encode("utf-8", errors="surrogateescape")
+    else:
+        with _byte_view(data) as mv:
+            raw = mv.tobytes()
     if b"\\" not in raw:
         return raw
     return _OCTAL_ESCAPE_RE.sub(lambda m: bytes((int(m.group(1), 8),)), raw)
@@ -559,11 +561,12 @@ class TmuxControlParser:
         >>> p.feed(b"%exit\n")
         [TmuxExit(reason='')]
         """
-        buf: bytes | bytearray = (
-            data
-            if isinstance(data, (bytes, bytearray))
-            else bytes(memoryview(data).cast("B"))
-        )
+        buf: bytes | bytearray
+        if isinstance(data, (bytes, bytearray)):
+            buf = data
+        else:
+            with _byte_view(data) as mv:
+                buf = mv.tobytes()
         events: list[TmuxControlEvent] = []
         pos = 0
         n = len(buf)

@@ -908,14 +908,17 @@ class Parser:
         return parsed
 
     def feed(self, data: collections.abc.Buffer) -> list[Action]:
-        """Feed *data* and return all completed :data:`Action` items."""
+        """Parse the logical bytes of *data* and return completed :data:`Action` items.
+
+        A strided memoryview is read in its iteration order.
+        """
         sink = _ListSink()
         self.feed_to(data, sink)
         return sink.actions
 
     def feed_to(self, data: collections.abc.Buffer, sink: ActionSink) -> None:
         """Feed *data* directly into *sink* without allocating action wrappers."""
-        mv = memoryview(data).cast("B")
+        mv = _byte_view(data)
         n = len(mv)
         pos = 0
         max_osc = self._limits.max_osc_bytes
@@ -1324,6 +1327,28 @@ def _parse_ascii_uint(raw: str, *, max_val: int) -> int | None:
         if acc > max_val:
             return None
     return acc
+
+
+def _byte_view(data: collections.abc.Buffer) -> memoryview:
+    """Return a fresh flat byte view in logical order, copying only strided data."""
+    view = memoryview(data)
+    if view.nbytes == 0:
+        view.release()
+        return memoryview(b"")
+    if view.c_contiguous:
+        if view.ndim == 1 and view.format == "B":
+            return view
+        strides = view.strides
+        if strides is None or 0 not in strides:
+            try:
+                return view.cast("B")
+            finally:
+                view.release()
+    try:
+        raw = view.tobytes()
+    finally:
+        view.release()
+    return memoryview(raw)
 
 
 def _parse_ascii_int(raw: str, *, min_val: int, max_val: int) -> int | None:

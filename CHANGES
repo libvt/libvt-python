@@ -100,6 +100,12 @@ protection, and the active SGR, OSC 8, and DECSCA pen. The formatter paints
 stored glyphs in their recorded widths and preserves pending wrap where it
 can reprint the captured margin glyph in place.
 
+#### Read strided terminal input (#186)
+
+Pass a sliced, reversed, or multidimensional `memoryview` to the parser,
+terminal, recorder, explainer, PTY writes, or `tmux` control-mode helpers.
+Each reads the logical bytes. Step offsets count those bytes.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
