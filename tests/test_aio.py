@@ -1836,3 +1836,44 @@ async def test_aio_sessions_support_vt_target_and_strided_buffers() -> None:
             assert isinstance(pty_sess, SupportsVtTarget)
             await pty_sess.wait_for("PTY_OK", timeout=3.0)
             assert "│PTY_OK    │" in serialize_vt_snapshot(pty_sess)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_snapshot_find_cells_clicks_child_target() -> None:
+    """The child observes a different selection from a string-index click."""
+    child = r"""
+import sys
+
+out = sys.stdout.buffer
+out.write("\x1b[?1000;1006h\x1b[2;1H界界e\u0301界·Go".encode())
+for _ in range(2):
+    packet = bytearray()
+    while (byte := sys.stdin.buffer.read(1)) != b"M":
+        if not byte:
+            raise EOFError("incomplete mouse event")
+        packet.extend(byte)
+    button, column, row = map(int, packet.removeprefix(b"\x1b[<").split(b";"))
+    assert button == 0
+    choice = "Ferry" if (row, column) == (2, 9) else "Harbor"
+    out.write(f"\x1b[3;1HACK {choice} row={row} col={column}\r\nDONE".encode())
+"""
+    async with open_pty(
+        (sys.executable, "-u", "-c", child), tty_mode="raw", rows=5, cols=32
+    ) as session:
+        snap = await session.wait_for("Go", timeout=5)
+        (hit,) = snap.find_cells("Go")
+
+        session.send_event(
+            MouseEvent(MouseButton.LEFT, MouseAction.PRESS, hit.row, hit.start)
+        )
+        selected = await session.wait_for(
+            lambda view: view.lines[2].startswith("ACK ") and view.lines[3] == "DONE",
+            timeout=5,
+        )
+        assert selected.lines[2] == "ACK Ferry row=2 col=9"
+
+        text_index = snap.lines[hit.row].index("Go")
+        session.send_event(
+            MouseEvent(MouseButton.LEFT, MouseAction.PRESS, hit.row, text_index)
+        )
+        await session.wait_for("ACK Harbor row=2 col=7", timeout=5)

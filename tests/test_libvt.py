@@ -398,6 +398,7 @@ def test_core_split_has_no_screen_to_terminal_cycle_and_keeps_reexports() -> Non
     ):
         assert getattr(screen_mod, name) is getattr(views_mod, name)
     for name in (
+        "CellSpan",
         "ResyncReason",
         "ScreenDelta",
         "Snapshot",

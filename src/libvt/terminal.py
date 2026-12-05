@@ -105,6 +105,7 @@ from libvt.parser import (
 from libvt.recorder import CompositeRecorder, FlightRecorder, TerminalRecorder
 from libvt.screen import Screen, ScreenSet, ScrollRegion
 from libvt.snapshot import (
+    CellSpan,
     ResyncReason,
     ScreenDelta,
     Snapshot,
@@ -4289,6 +4290,7 @@ def strip(data: collections.abc.Buffer | str, /) -> str:
 
 
 __all__ = [
+    "CellSpan",
     "FlightRecorder",
     "Formatter",
     "OutputFormat",

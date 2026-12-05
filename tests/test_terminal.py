@@ -51,6 +51,7 @@ from libvt.recorder import (
 from libvt.screen import CursorShape, RowView, ScrollRegion, format_rows_text
 from libvt.style import AnsiColor, Hyperlink
 from libvt.terminal import (
+    CellSpan,
     Formatter,
     OutputFormat,
     ResyncReason,
@@ -2273,3 +2274,49 @@ def test_strided_memoryview_buffer_and_snapshot_format_profile_default() -> None
     vt_default = snap.format(OutputFormat.VT, profile=DEFAULT_PROFILE)
     assert "\x1b]10;rgb:0c0c/2222/3838\x1b\\" in vt_default
     assert "\x1b]11;rgb:c8c8/d2d2/dcdc\x1b\\" in vt_default
+
+
+def test_snapshot_find_cells_matches_complete_graphemes_and_overlaps() -> None:
+    """Search the captured rows in order, with offsets at cell boundaries."""
+    term = libvt.Terminal(rows=3, cols=12)
+    term.feed("界界界\r\ne\u0301👩\u200d🚀Go Go\r\nGo".encode())
+    snap = term.committed
+
+    hits = snap.find_cells("界界")
+    assert hits == (CellSpan(0, 0, 4), CellSpan(0, 2, 6))
+    assert all(isinstance(hit, CellSpan) for hit in hits)
+    assert snap.find_cells("Go") == ((1, 3, 5), (1, 6, 8), (2, 0, 2))
+    assert snap.find_cells("e\u0301👩\u200d🚀") == ((1, 0, 3),)
+    for text in ("e", "\u0301", "é", "👩", "🚀", "界e", "missing"):
+        assert snap.find_cells(text) == ()
+    for text in ("", "Go\nGo", "Go\rGo"):
+        with pytest.raises(ValueError, match="nonempty"):
+            snap.find_cells(text)
+
+    term.feed(b"\x1b[2J")
+    assert term.committed.find_cells("Go") == ()
+    assert len(snap.find_cells("Go")) == 3
+
+
+def test_snapshot_find_cells_excludes_padding_and_split_wide_cells() -> None:
+    """Search written row extents across wrapping, resizing, and scrollback."""
+    term = libvt.Terminal(rows=2, cols=4)
+    term.feed("abc界 ".encode())
+    snap = term.committed
+    assert snap[0, 3].width_role is WidthRole.SPACER_HEAD
+    assert snap.find_cells(" ") == ((1, 2, 3),)
+    assert snap.find_cells("界 ") == ((1, 0, 3),)
+    assert snap.find_cells("c界") == ()
+
+    term.resize(rows=2, cols=1, reflow=False)
+    snap = term.committed
+    assert snap.find_cells("界") == ()
+    assert snap.find_cells(" ") == ()
+
+    term = libvt.Terminal(rows=1, cols=8)
+    term.feed(b"past\r\n\x1b[3GGo\x1b[41m\x1b[K")
+    snap = term.committed
+    assert snap.history[0].text == "past"
+    assert snap.find_cells("past") == ()
+    assert snap.find_cells("  Go") == ((0, 0, 4),)
+    assert snap.find_cells("Go ") == ()

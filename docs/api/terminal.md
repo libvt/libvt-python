@@ -8,5 +8,5 @@ re-exports live in their owning modules: {mod}`libvt.snapshot`,
 .. automodule:: libvt.terminal
    :members: Terminal, StopOn, StepResult, render, strip
    :no-private-members:
-   :exclude-members: _state, __new__, FlightRecorder, Formatter, OutputFormat, ResyncReason, ScreenDelta, Snapshot, SnapshotDict, SyncToken, SyncView, TerminalRecorder
+   :exclude-members: _state, __new__, CellSpan, FlightRecorder, Formatter, OutputFormat, ResyncReason, ScreenDelta, Snapshot, SnapshotDict, SyncToken, SyncView, TerminalRecorder
 ```

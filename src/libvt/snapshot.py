@@ -461,6 +461,24 @@ def _make_snapshot(
     return snap
 
 
+class CellSpan(t.NamedTuple):
+    """Half-open cell range on one snapshot row.
+
+    Attributes
+    ----------
+    row : int
+        Zero-based viewport row.
+    start : int
+        Inclusive zero-based column.
+    stop : int
+        Exclusive zero-based column.
+    """
+
+    row: int
+    start: int
+    stop: int
+
+
 class Snapshot:
     r"""Immutable point-in-time capture of terminal screen, history, and metadata.
 
@@ -807,6 +825,65 @@ class Snapshot:
             out_rows.extend(self._rows[: win_stop - h_len])
         return RegionView(out_rows, range(cols), parent_cols=cols, live=False)
 
+    def find_cells(self, text: str, /) -> tuple[CellSpan, ...]:
+        r"""Find exact text matches by cell in the active viewport.
+
+        Return zero-based, half-open spans in row and column order, including
+        overlaps. An empty tuple means no match. Search each row separately,
+        including soft-wrapped rows. Matches span complete stored graphemes
+        without normalization. Wide glyphs occupy two columns. Search skips
+        clipped wide glyphs, wrap spacers, and unwritten trailing padding.
+        Explicit trailing spaces and blanks before later text can match.
+
+        Parameters
+        ----------
+        text : str
+            Literal text to match within a single row.
+
+        Returns
+        -------
+        tuple[CellSpan, ...]
+            Matching row and column spans in the active viewport.
+
+        Raises
+        ------
+        ValueError
+            If *text* is empty or contains a carriage return or newline.
+        """
+        if not text or "\r" in text or "\n" in text:
+            msg = "text must be nonempty and contain no carriage returns or newlines"
+            raise ValueError(msg)
+
+        matches: list[CellSpan] = []
+        for row_idx, row in enumerate(self._rows):
+            line = row.rstrip_text()
+            at = line.find(text)
+            if at < 0:
+                continue
+
+            columns = {0: 0}
+            col = offset = 0
+            limit = row.text_used
+            while col < limit:
+                grapheme = row.char_at(col)
+                if not grapheme:
+                    # Wide continuations are skipped. A wrap spacer ends the row.
+                    break
+                role = raw_width_bits(row.attr_at(col))
+                col += 2 if role == WidthRole.WIDE else 1
+                if col > limit:
+                    break
+                offset += len(grapheme)
+                columns[offset] = col
+
+            while at >= 0:
+                end = at + len(text)
+                if at in columns and end in columns:
+                    matches.append(CellSpan(row_idx, columns[at], columns[end]))
+                at = line.find(text, at + 1)
+
+        return tuple(matches)
+
     @property
     def lines(self) -> tuple[str, ...]:
         r"""Return visible row text with unwritten trailing blank cells omitted.
@@ -1041,6 +1118,7 @@ class Snapshot:
 
 
 __all__ = [
+    "CellSpan",
     "ResyncReason",
     "ScreenDelta",
     "Snapshot",
