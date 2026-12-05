@@ -208,8 +208,9 @@ Subtract one from each wire coordinate to get libvt's zero-based position.
 The publication case erases `base` and prints `è` during a synchronized
 update. The working row changes immediately. The committed row changes on
 release. A cursor query returns `1b5b313b3252` once (row 1, column 2 in
-wire coordinates). The saved snapshot and a second terminal retain their
-original contents. [Synchronized output][fire-sync]
+wire coordinates). A second terminal sees an empty reply queue while that
+reply is pending. The saved snapshot and the second terminal retain their
+original rows. [Synchronized output][fire-sync]
 [ECMA-48, §§8.3.14, 8.3.15, 8.3.35 and 8.3.41][fire-ecma48]
 
 The recovery case rebuilds a replica when a token belongs to another terminal

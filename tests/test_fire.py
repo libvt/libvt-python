@@ -26,12 +26,13 @@ _PUBLICATION_EXPECTED: dict[str, _PublicationValue] = {
     "working_during_hold": ("è", ""),
     "working_cursor_during_hold": (0, 1),
     "committed_during_hold": ("base", ""),
+    "peer_working_during_hold": ("peer", ""),
+    "peer_reply_while_primary_pending": b"",
     "reply_bytes": b"\x1b[1;2R",
     "committed_after_release": ("è", ""),
     "reply_queue_empty_after_drain": b"",
     "snapshot_before_hold": ("base", ""),
     "peer_committed": ("peer", ""),
-    "peer_reply_queue": b"",
 }
 
 
@@ -75,10 +76,9 @@ def _cursor_observations(move: bytes, *, bytewise: bool) -> dict[str, tuple[int,
 def _publication_observations(
     release: bytes, *, bytewise: bool
 ) -> dict[str, _PublicationValue]:
-    terminal = libvt.Terminal(
-        rows=2, cols=8, profile=DEFAULT_PROFILE, policy=Policy(emit_replies=True)
-    )
-    peer = libvt.Terminal(rows=2, cols=8, profile=DEFAULT_PROFILE)
+    policy = Policy(emit_replies=True)
+    terminal = libvt.Terminal(rows=2, cols=8, profile=DEFAULT_PROFILE, policy=policy)
+    peer = libvt.Terminal(rows=2, cols=8, profile=DEFAULT_PROFILE, policy=policy)
     _feed(peer, b"peer", bytewise=bytewise)
     _feed(terminal, _BASE, bytewise=bytewise)
     before_hold = terminal.snapshot()
@@ -86,6 +86,9 @@ def _publication_observations(
     _feed(terminal, _HELD_UPDATE, bytewise=bytewise)
     working = terminal.snapshot()
     held = terminal.committed
+    peer_working = peer.snapshot().lines
+    # A shared queue would hand the primary reply to the peer here.
+    peer_reply = peer.drain_replies()
     reply = terminal.drain_replies()
 
     _feed(terminal, release, bytewise=bytewise)
@@ -93,12 +96,13 @@ def _publication_observations(
         "working_during_hold": working.lines,
         "working_cursor_during_hold": (working.cursor.row, working.cursor.col),
         "committed_during_hold": held.lines,
+        "peer_working_during_hold": peer_working,
+        "peer_reply_while_primary_pending": peer_reply,
         "reply_bytes": reply,
         "committed_after_release": terminal.committed.lines,
         "reply_queue_empty_after_drain": terminal.drain_replies(),
         "snapshot_before_hold": before_hold.lines,
         "peer_committed": peer.committed.lines,
-        "peer_reply_queue": peer.drain_replies(),
     }
 
 
