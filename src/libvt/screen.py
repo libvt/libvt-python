@@ -919,7 +919,7 @@ class Screen:
             src_col_base = 0
             src_cols = source._cols
         elif isinstance(source, RegionView):
-            src_rows = source._rows
+            src_rows = source._current_rows()
             cols_range = source.columns
             src_col_base = cols_range.start
             src_cols = len(cols_range)

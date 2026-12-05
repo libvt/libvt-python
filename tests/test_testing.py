@@ -1883,3 +1883,76 @@ def test_testing_helpers_working_and_committed_frames_during_sync_output(
     assert format_screen_box(term.committed) == expected_new_box
     assert serialize_vt_snapshot(term) == expected_new_snap
     assert serialize_vt_snapshot(vt_screen(term)) == expected_new_snap
+
+
+def test_serialize_retained_live_region_across_scroll_and_reflow() -> None:
+    """Boxed serializers read live coordinates from retained regions after scrolls."""
+    term = Terminal(rows=3, cols=6)
+    term.feed(b"\x1b[31mA0000\x1b[0m\r\n\x1b[32mB1111\x1b[0m\r\n\x1b[34mC2222\x1b[0m")
+    live_full = term[:]
+    live_crop = term[:, 1:5]
+    frozen_full = term.committed[:]
+    frozen_crop = term.committed[:, 1:5]
+
+    term.feed(b"\r\n\x1b[35mD3333\x1b[0m")
+    assert serialize_vt_snapshot(live_full) == serialize_vt_snapshot(term[:])
+    assert serialize_vt_snapshot(live_full) == (
+        "size=6x3 region=True\n"
+        "┌──────┐\n"
+        "│B1111 │\n"
+        "│C2222 │\n"
+        "│D3333 │\n"
+        "└──────┘\n"
+        "styles:\n"
+        "  r0[0..5]: fg=green\n"
+        "  r1[0..5]: fg=blue\n"
+        "  r2[0..5]: fg=magenta"
+    )
+    assert serialize_vt_snapshot(
+        vt_screen(live_crop, region=(0, 2, 1, 3))
+    ) == serialize_vt_snapshot(vt_screen(term.screen, region=(0, 2, 2, 4)))
+    assert "│11│\n│22│" in serialize_vt_snapshot(
+        vt_screen(live_crop, region=(0, 2, 1, 3))
+    )
+    assert "│A0000 │" in serialize_vt_snapshot(frozen_full)
+    assert "│0000│" in serialize_vt_snapshot(frozen_crop)
+    assert "row 0 cols 0..4" in serialize_vt_snapshot(
+        vt_screen(live_crop, diff=frozen_crop)
+    )
+
+    # Reflow shrink updates serialized retained live regions; assertions track ?2026.
+    term.resize(rows=2, cols=4, reflow=True)
+    assert serialize_vt_snapshot(live_full) == serialize_vt_snapshot(term[:])
+    assert serialize_vt_snapshot(live_crop) == serialize_vt_snapshot(term[:, 1:5])
+
+    term.feed(b"\x1b[?2026h\r\nWAIT")
+    assert_screen(term.committed, "D333\n3", cursor=(1, 1))
+    assert_screen_box(
+        term.committed,
+        """
+        ┌────┐
+        │D333│W
+        │3   │
+        └────┘
+        """,
+        cursor=(1, 1),
+    )
+    assert "│WAIT│" in serialize_vt_snapshot(live_full)
+    term.feed(b"\x1b[?2026l")
+    assert_screen(term.committed, "3\nWAIT", cursor=(1, 3))
+    assert term.committed.cursor.pending_wrap is True
+
+    # Wide CJK crop-edge clipping, inverted empty slice, and shrunk cols < start.
+    cjk_term = Terminal(rows=2, cols=6)
+    cjk_term.feed("a日本b\r\nx漢y字".encode())
+    cjk_mid = cjk_term[:, 2:4]
+    cjk_inv = cjk_term[2:1, :]
+    cjk_term.feed("\r\n漢a本b".encode())
+    assert serialize_vt_snapshot(cjk_mid) == (
+        "size=2x2 region=True\n┌──┐\n│ y│\n│a │\n└──┘"
+    )
+    assert serialize_vt_snapshot(cjk_inv) == (
+        "size=6x0 region=True\n┌──────┐\n└──────┘"
+    )
+    cjk_term.resize(rows=1, cols=1, reflow=False)
+    assert serialize_vt_snapshot(cjk_mid) == "size=0x1 region=True\n┌┐\n││\n└┘"

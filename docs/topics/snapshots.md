@@ -158,8 +158,10 @@ styles:
 
 A region accepts the same row and column indices as its source. Nested indices
 are relative to the crop. Read `columns` to locate it in the source grid. A
-live region clips to its retained rows after a resize. A snapshot region keeps
-its captured dimensions.
+live region resolves its selected viewport coordinates from the live screen on
+each read, staying aligned across scrolls, reflows, and resizes while clipping
+to the current dimensions. A snapshot region keeps its captured rows and
+dimensions.
 
 ```python
 >>> from libvt import Terminal
@@ -171,6 +173,23 @@ its captured dimensions.
 (('CD', 'ij'), range(2, 4))
 >>> inner[0].full_row.text
 'ABCDEF'
+```
+
+Retaining a live region alongside a snapshot region shows how each behaves
+across scrolling and reflow:
+
+```python
+>>> from libvt import Terminal
+>>> term = Terminal(rows=2, cols=6)
+>>> term.feed(b"012345\r\nabcdef")
+>>> live = term[:, 1:5]
+>>> frozen = term.committed[:, 1:5]
+>>> term.feed(b"\r\nghijkl")
+>>> live.lines, frozen.lines
+(('bcde', 'hijk'), ('1234', 'bcde'))
+>>> term.resize(rows=2, cols=4, reflow=True)
+>>> live.lines, live.columns, frozen.lines
+(('hij', 'l'), range(1, 4), ('1234', 'bcde'))
 ```
 
 A row's `used` extent includes written background-only cells. Its `text_used`
