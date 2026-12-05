@@ -18,8 +18,7 @@ resizes the viewport.
 ...     with sp.open_terminal(command, vt=sp.VT(rows=6, cols=40)) as child:
 ...         _ = child.wait_for("Ready", timeout=8)
 ...         child.resize(rows=8, cols=48)
-...         child.paste("pear")
-...         child.send_key("enter")
+...         child.send_line("pear")
 ...         status = child.wait(timeout=8)
 ...         final = child.wait_eof(timeout=8)
 ...         assert (status, final.snapshot.lines[2]) == (0, "Result: raep")

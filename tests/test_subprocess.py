@@ -843,3 +843,66 @@ def test_live_capture_nonzero_run_buffer_rewrite_and_drain_backpressure(
             p.drain(timeout=5)
             p.wait_for("DRAINED=32768", timeout=8)
             assert p.wait(timeout=8) == 0
+
+
+@pytest.mark.usefixtures("_terminal_platform")
+def test_terminal_process_send_line() -> None:
+    """``TerminalProcess.send_line`` submits mode-aware lines and enforces safety."""
+    from libvt.exc import UnsafePasteError
+
+    script = (
+        "print('PROMPT_1')\n"
+        "a = input()\n"
+        "print(f'GOT1={a}')\n"
+        "print('PROMPT_2')\n"
+        "b = input()\n"
+        "print(f'GOT2={b}')\n"
+    )
+    with sp.open_terminal(_command(script), vt=sp.VT(rows=8, cols=40)) as child:
+        child.wait_for("PROMPT_1", timeout=8)
+        with pytest.raises(UnsafePasteError):
+            child.send_line("bad\nline")
+        child.send_line("pear")
+        child.wait_for("GOT1=pear", timeout=8)
+        child.wait_for("PROMPT_2", timeout=8)
+        child.send_line("a\nb\x1bc", sanitize=True)
+        child.wait_for("GOT2=abc", timeout=8)
+        assert child.wait(timeout=8) == 0
+    with pytest.raises(ValueError, match="closed"):
+        child.send_line("after-close")
+
+    if os.name == "posix":
+        bracket_guest = (
+            "import os, termios, tty\n"
+            "old = termios.tcgetattr(0)\n"
+            "tty.setraw(0)\n"
+            "try:\n"
+            "    os.write(1, b'\\x1b[?2004hBP_READY\\r\\n')\n"
+            "    for n in range(2):\n"
+            "        seen = b''\n"
+            "        while not seen.endswith(b'\\r'):\n"
+            "            seen += os.read(0, 1)\n"
+            "        out = f'HEX{n}='.encode() + seen.hex().encode() + b'\\r\\n'\n"
+            "        os.write(1, out)\n"
+            "finally:\n"
+            "    termios.tcsetattr(0, termios.TCSADRAIN, old)\n"
+        )
+        with sp.open_terminal(
+            _command(bracket_guest), vt=sp.VT(rows=6, cols=60)
+        ) as bp_child:
+            bp_child.wait_for("BP_READY", timeout=8)
+            # Even with ?2004h active, send_line rejects CR/LF (unlike paste()).
+            with pytest.raises(UnsafePasteError, match="embedded line break"):
+                bp_child.send_line("bad\nline")
+            bp_child.send_line("pear")
+            bp_child.wait_for("HEX0=", timeout=8)
+            # Empty or sanitized-empty line omits empty ?2004 brackets.
+            bp_child.send_line("\n\r", sanitize=True)
+            snap = bp_child.wait_for("HEX1=", timeout=8)
+            hex0 = next(line for line in snap.lines if line.startswith("HEX0="))
+            hex1 = next(line for line in snap.lines if line.startswith("HEX1="))
+            assert (
+                bytes.fromhex(hex0.removeprefix("HEX0=")) == b"\x1b[200~pear\x1b[201~\r"
+            )
+            assert bytes.fromhex(hex1.removeprefix("HEX1=")) == b"\r"
+            assert bp_child.wait(timeout=8) == 0

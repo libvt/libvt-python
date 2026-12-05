@@ -8,6 +8,18 @@ _Notes on the upcoming release will go here._
 
 ### What's new
 
+#### Submit mode-aware lines with `send_line()` (#121)
+
+{class}`~libvt.aio.AsyncSession`, {class}`~libvt.aio.AsyncTerminalStream`,
+{class}`~libvt.aio.PtySession`, and
+{class}`~libvt.contrib.subprocess.TerminalProcess` now provide
+{meth}`~libvt.aio.PtySession.send_line` to submit a single line honoring
+DEC `?2004` bracketed paste and active keyboard encoding modes as one atomic
+outbound write. Embedded `\r` and `\n` raise
+{exc}`~libvt.exc.UnsafePasteError` unless `sanitize=True`, empty text sends
+only `Enter`, and a full outbound buffer raises {exc}`BufferError` without
+queuing partial bytes.
+
 #### Extended function keys and modifier-only keys (#129)
 
 {class}`~libvt.input.KeyEvent` and {func}`~libvt.input.encode_input` now accept

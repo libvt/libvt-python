@@ -607,19 +607,21 @@ class MouseTracker:
         return event
 
 
+def _is_disallowed_paste_cp(cp: int, *, allow_newlines: bool) -> bool:
+    if cp == 0x1B or cp == 0x7F or 0x80 <= cp <= 0x9F or cp == 0:
+        return True
+    if cp < 0x20:
+        if cp == 0x09:
+            return False
+        return not (allow_newlines and cp in (0x0A, 0x0D))
+    return False
+
+
 def is_safe_paste(text: str, *, bracketed: bool = True) -> bool:
     """Return ``True`` when *text* contains no escape or injection control bytes."""
-    for ch in text:
-        cp = ord(ch)
-        if cp == 0x1B or cp == 0x7F or 0x80 <= cp <= 0x9F or cp == 0:
-            return False
-        if cp < 0x20:
-            if ch == "\t":
-                continue
-            if bracketed and ch in ("\n", "\r"):
-                continue
-            return False
-    return True
+    return not any(
+        _is_disallowed_paste_cp(ord(ch), allow_newlines=bracketed) for ch in text
+    )
 
 
 def encode_paste(
@@ -637,38 +639,66 @@ def encode_paste(
     :exc:`~libvt.exc.UnsafePasteError`. Pass ``sanitize=True`` to remove
     disallowed characters instead.
     """
+    allow_newlines = bracketed or allow_unbracketed_newlines
     if sanitize:
-        cleaned: list[str] = []
-        for ch in text:
-            cp = ord(ch)
-            if cp == 0x1B or cp == 0x7F or 0x80 <= cp <= 0x9F or cp == 0:
-                continue
-            if cp < 0x20:
-                if ch == "\t" or (
-                    (bracketed or allow_unbracketed_newlines) and ch in ("\n", "\r")
-                ):
-                    cleaned.append(ch)
-                continue
-            cleaned.append(ch)
-        payload = "".join(cleaned).encode("utf-8")
+        payload = "".join(
+            ch
+            for ch in text
+            if not _is_disallowed_paste_cp(ord(ch), allow_newlines=allow_newlines)
+        ).encode("utf-8")
     else:
         for ch in text:
             cp = ord(ch)
+            if not _is_disallowed_paste_cp(cp, allow_newlines=allow_newlines):
+                continue
             if cp == 0x1B or cp == 0x7F or 0x80 <= cp <= 0x9F or cp == 0:
                 msg = f"paste contains unsafe control/escape codepoint U+{cp:04X}"
                 raise UnsafePasteError(msg)
-            if cp < 0x20:
-                if ch == "\t":
-                    continue
-                if (bracketed or allow_unbracketed_newlines) and ch in ("\n", "\r"):
-                    continue
-                msg = (
-                    f"paste contains newline/control U+{cp:04X} while bracketed "
-                    f"paste (?2004) is {'enabled' if bracketed else 'disabled'}"
-                )
-                raise UnsafePasteError(msg)
+            msg = (
+                f"paste contains newline/control U+{cp:04X} while bracketed "
+                f"paste (?2004) is {'enabled' if bracketed else 'disabled'}"
+            )
+            raise UnsafePasteError(msg)
         payload = text.encode("utf-8")
 
+    if bracketed:
+        return b"\x1b[200~" + payload + b"\x1b[201~"
+    return payload
+
+
+def _encode_line_payload(
+    text: str,
+    *,
+    bracketed: bool,
+    sanitize: bool = False,
+) -> bytes:
+    """Encode single-line text without embedded line breaks for ``send_line()``."""
+    if sanitize:
+        payload = "".join(
+            ch
+            for ch in text
+            if not _is_disallowed_paste_cp(ord(ch), allow_newlines=False)
+        ).encode("utf-8")
+    else:
+        for ch in text:
+            cp = ord(ch)
+            if not _is_disallowed_paste_cp(cp, allow_newlines=False):
+                continue
+            if cp in (0x0A, 0x0D):
+                msg = (
+                    f"line contains embedded line break U+{cp:04X}; "
+                    "strip line breaks or pass sanitize=True"
+                )
+                raise UnsafePasteError(msg)
+            if cp == 0x1B or cp == 0x7F or 0x80 <= cp <= 0x9F or cp == 0:
+                msg = f"line contains unsafe control/escape codepoint U+{cp:04X}"
+                raise UnsafePasteError(msg)
+            msg = f"line contains disallowed control codepoint U+{cp:04X}"
+            raise UnsafePasteError(msg)
+        payload = text.encode("utf-8")
+
+    if not payload:
+        return b""
     if bracketed:
         return b"\x1b[200~" + payload + b"\x1b[201~"
     return payload

@@ -56,7 +56,7 @@ into a terminal and drives outbound input over an optional writer.
 {class}`~libvt.aio.PtySession` (Linux, macOS, and BSD; raises
 {exc}`NotImplementedError` on Windows). Both satisfy the structural
 {class}`~libvt.aio.AsyncSession` protocol (`terminal`, `eof`, `send`,
-`send_event`, `send_key`, `paste`, `drain`, `wait_for`, `aclose`).
+`send_event`, `send_key`, `paste`, `send_line`, `drain`, `wait_for`, `aclose`).
 
 Pass the executable and its arguments as a sequence, for example
 `open_pty([sys.executable, "-i"])`. For an executable with no arguments,
@@ -131,13 +131,22 @@ Both {class}`~libvt.aio.AsyncTerminalStream` and {class}`~libvt.aio.PtySession`
 queue outbound {meth}`~libvt.aio.PtySession.send`,
 {meth}`~libvt.aio.PtySession.send_event`,
 {meth}`~libvt.aio.PtySession.send_key`, {meth}`~libvt.aio.PtySession.paste`,
-and automatic query replies onto a single bounded FIFO queue (`StreamWriter`
-background flusher on {class}`~libvt.aio.AsyncTerminalStream`, paired with
+{meth}`~libvt.aio.PtySession.send_line`, and automatic query replies onto a
+single bounded FIFO queue (`StreamWriter` background flusher on
+{class}`~libvt.aio.AsyncTerminalStream`, paired with
 {meth}`~libvt.aio.AsyncTerminalStream.write_eof` for half-close; `add_writer` on
 {class}`~libvt.aio.PtySession`). Call `await session.drain()`
 ({meth}`~libvt.aio.AsyncTerminalStream.drain` /
 {meth}`~libvt.aio.PtySession.drain`) to flush or apply backpressure; exceeding
 `max_write_buffer` raises {exc}`BufferError`.
+
+Use {meth}`~libvt.aio.PtySession.send_line` for line-oriented prompts. It
+wraps non-empty payloads in `?2004` brackets when active (sending only `Enter`
+when empty or sanitized to empty), appends the active mode's `Enter` key,
+rejects embedded `\r` / `\n` and unsafe controls with
+{exc}`~libvt.exc.UnsafePasteError` unless `sanitize=True`, and enqueues the
+entire line atomically so a full buffer raises {exc}`BufferError` without
+queuing partial bytes.
 
 Await a stream's `drain()` before closing to flush its queue. A PTY drain
 waits until buffered bytes drop to `write_high_water` or below. Use

@@ -794,3 +794,17 @@ def test_extended_function_keys_and_modifier_only_keys() -> None:
     for invalid in ("f0", "f36", "shift", "ctrl", "left_shift", "shift_center"):
         with pytest.raises(ValueError, match="unsupported key identifier"):
             term.encode(KeyEvent(invalid))
+
+
+def test_is_safe_paste_controls_and_newlines() -> None:
+    """``is_safe_paste`` enforces C0/C1/ESC/DEL/NUL and bracketed newline rules."""
+    from libvt.input import is_safe_paste
+
+    assert is_safe_paste("hello\tworld 界", bracketed=False) is True
+    assert is_safe_paste("hello\tworld 界", bracketed=True) is True
+    assert is_safe_paste("line1\nline2\r", bracketed=True) is True
+    assert is_safe_paste("line1\nline2", bracketed=False) is False
+    assert is_safe_paste("line1\rline2", bracketed=False) is False
+    for unsafe in ("\x00", "\x03", "\x1b", "\x7f", "\x80", "\x9b", "\x9f"):
+        assert is_safe_paste(f"a{unsafe}b", bracketed=True) is False
+        assert is_safe_paste(f"a{unsafe}b", bracketed=False) is False

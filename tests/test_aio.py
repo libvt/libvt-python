@@ -28,7 +28,7 @@ from libvt.aio import (
 )
 from libvt.config import ColorScheme, ScreenBehavior
 from libvt.events import RenderHoldChanged
-from libvt.exc import TerminalTimeoutError
+from libvt.exc import TerminalTimeoutError, UnsafePasteError
 from libvt.input import MouseAction, MouseButton, MouseEvent
 from libvt.modes import Mode
 from libvt.parser import ParserState
@@ -1879,3 +1879,249 @@ for _ in range(2):
             MouseEvent(MouseButton.LEFT, MouseAction.PRESS, hit.row, text_index)
         )
         await session.wait_for("ACK Harbor row=2 col=7", timeout=5)
+
+
+async def test_async_stream_send_line_modes_sanitization_and_atomicity() -> None:
+    """``send_line`` honors paste/key modes, rejects CR/LF, and enqueues atomically."""
+
+    class _ChunkWriter:
+        def __init__(self, *, hold_drain: bool = False) -> None:
+            self.chunks: list[bytes] = []
+            self.hold_drain = hold_drain
+            self.release = asyncio.Event()
+            self.drain_entered = asyncio.Event()
+
+        def write(self, data: bytes, /) -> None:
+            self.chunks.append(bytes(data))
+
+        async def drain(self) -> None:
+            self.drain_entered.set()
+            if self.hold_drain:
+                await self.release.wait()
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            pass
+
+    writer = _ChunkWriter()
+    async with AsyncTerminalStream(asyncio.StreamReader(), writer) as stream:
+        assert isinstance(stream, AsyncSession)
+
+        # Unbracketed (?2004l) + legacy Enter
+        stream.send_line("pear")
+        await stream.drain()
+        assert writer.chunks == [b"pear\r"]
+        writer.chunks.clear()
+
+        # Tab allowed; empty line emits only Enter
+        stream.send_line("a\tb")
+        stream.send_line("")
+        await stream.drain()
+        assert writer.chunks == [b"a\tb\r", b"\r"]
+        writer.chunks.clear()
+
+        # Bracketed paste (?2004h): single atomic frame + Enter; empty skips brackets
+        stream.terminal.feed(b"\x1b[?2004h")
+        stream.send_line("pear")
+        stream.send_line("")
+        stream.send_line("a\tb")
+        await stream.drain()
+        assert writer.chunks == [
+            b"\x1b[200~pear\x1b[201~\r",
+            b"\r",
+            b"\x1b[200~a\tb\x1b[201~\r",
+        ]
+        writer.chunks.clear()
+
+        # Kitty REPORT_ALL_KEYS (>8u and >31u) encodes Enter as CSI 13 u
+        for kitty_seq in (b"\x1b[>8u", b"\x1b[>31u"):
+            stream.terminal.feed(b"\x1b[?2004h" + kitty_seq)
+            stream.send_line("pear")
+            stream.send_line("")
+            stream.terminal.feed(b"\x1b[?2004l")
+            stream.send_line("pear")
+            await stream.drain()
+            assert writer.chunks == [
+                b"\x1b[200~pear\x1b[201~\x1b[13u",
+                b"\x1b[13u",
+                b"pear\x1b[13u",
+            ]
+            writer.chunks.clear()
+            stream.terminal.feed(b"\x1b[<u")
+
+        # Disallowed characters (incl. CR/LF and C1 edges) raise UnsafePasteError
+        bad_expectations = (
+            ("a\nb", "embedded line break"),
+            ("a\rb", "embedded line break"),
+            ("a\x1bb", "unsafe control/escape"),
+            ("a\x00b", "unsafe control/escape"),
+            ("a\x7fb", "unsafe control/escape"),
+            ("a\x80b", "unsafe control/escape"),
+            ("a\x9bb", "unsafe control/escape"),
+            ("a\x9fb", "unsafe control/escape"),
+            ("a\x03b", "disallowed control"),
+        )
+        for mode_seq in (b"\x1b[?2004l", b"\x1b[?2004h"):
+            stream.terminal.feed(mode_seq)
+            for bad, msg_part in bad_expectations:
+                with pytest.raises(UnsafePasteError, match=msg_part) as exc_info:
+                    stream.send_line(bad)
+                if mode_seq == b"\x1b[?2004h":
+                    assert "disabled" not in str(exc_info.value)
+            assert writer.chunks == []
+            assert stream.write_buffer_size == 0
+
+            # sanitize=True strips CR/LF and controls; all-stripped skips brackets
+            stream.send_line("a\x1bb\nc\rd\x00\x7f\x80\x9b\x9f", sanitize=True)
+            stream.send_line("\x1b\n\r", sanitize=True)
+            await stream.drain()
+            expected_first = (
+                b"\x1b[200~abcd\x1b[201~\r" if mode_seq == b"\x1b[?2004h" else b"abcd\r"
+            )
+            assert writer.chunks == [expected_first, b"\r"]
+            writer.chunks.clear()
+
+        # Left-to-right validation: ESC before LF reports U+001B; LF before ESC U+000A
+        with pytest.raises(UnsafePasteError, match="U\\+001B"):
+            stream.send_line("\x1b\n")
+        with pytest.raises(UnsafePasteError, match="U\\+000A"):
+            stream.send_line("\n\x1b")
+
+    # Missing writer raises RuntimeError; closed stream raises OSError(EBADF)
+    ro_stream = AsyncTerminalStream(asyncio.StreamReader())
+    with pytest.raises(RuntimeError, match="no writer"):
+        ro_stream.send_line("pear")
+    await ro_stream.aclose()
+
+    closed_writer = _ChunkWriter()
+    closed_stream = AsyncTerminalStream(asyncio.StreamReader(), closed_writer)
+    await closed_stream.aclose()
+    with pytest.raises(OSError, match="closed") as closed_err:
+        closed_stream.send_line("pear")
+    assert closed_err.value.errno == errno.EBADF
+    assert closed_writer.chunks == []
+
+    # Half-closed write_eof() raises OSError(EBADF)
+    eof_writer = _ChunkWriter()
+    async with AsyncTerminalStream(asyncio.StreamReader(), eof_writer) as eof_stream:
+        eof_stream.write_eof()
+        with pytest.raises(OSError, match="closed") as eof_err:
+            eof_stream.send_line("pear")
+        assert eof_err.value.errno == errno.EBADF
+        assert eof_writer.chunks == []
+
+    # Atomic BufferError: neither partial text nor Enter is queued when cap exceeded
+    capped_writer = _ChunkWriter(hold_drain=True)
+    async with AsyncTerminalStream(
+        asyncio.StreamReader(),
+        capped_writer,
+        max_write_buffer=16,
+    ) as capped:
+        capped.terminal.feed(b"\x1b[?2004h")
+        with pytest.raises(BufferError):
+            capped.send_line("pear")  # 17 bytes > 16
+        assert capped.write_buffer_size == 0
+        assert capped_writer.chunks == []
+
+        capped.terminal.feed(b"\x1b[?2004l")
+        capped.send(b"123456789012")  # 12 bytes buffered
+        assert capped.write_buffer_size == 12
+        with pytest.raises(BufferError):
+            capped.send_line("pear")  # 12 + 5 = 17 > 16
+        assert capped.write_buffer_size == 12
+        assert capped_writer.chunks == [b"123456789012"]
+        capped_writer.release.set()
+        await capped.drain()
+
+    # Concurrent aclose() discards queued send_line atomically and reports ECANCELED
+    cancel_writer = _ChunkWriter(hold_drain=True)
+    cancel_stream = AsyncTerminalStream(asyncio.StreamReader(), cancel_writer)
+    cancel_stream.terminal.feed(b"\x1b[?2004h")
+    cancel_stream.send(b"HEAD")
+    await cancel_writer.drain_entered.wait()
+    cancel_stream.send_line("pear")
+    assert cancel_stream.write_buffer_size == 4 + len(b"\x1b[200~pear\x1b[201~\r")
+    drain_task = asyncio.create_task(cancel_stream.drain())
+    await asyncio.sleep(0)
+    close_task = asyncio.create_task(cancel_stream.aclose())
+    cancel_writer.release.set()
+    with pytest.raises(OSError, match="closed") as cancel_err:
+        await drain_task
+    assert cancel_err.value.errno == errno.ECANCELED
+    await close_task
+    assert cancel_writer.chunks == [b"HEAD"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_open_pty_send_line_repro_and_atomicity() -> None:
+    """``PtySession.send_line`` adapts to ``?2004`` transitions and enforces caps."""
+    guest = (
+        "import os\n"
+        "for n, mode in enumerate((b'l', b'h')):\n"
+        "    hdr = b'\\x1b[?2004' + mode + b'PROMPT' + str(n).encode() + b'\\r\\n'\n"
+        "    os.write(1, hdr)\n"
+        "    seen = b''\n"
+        "    while not seen.endswith(b'\\r'):\n"
+        "        seen += os.read(0, 1)\n"
+        "    os.write(1, b'RECEIVED=' + seen.hex().encode() + b'\\r\\n')\n"
+    )
+    async with open_pty(
+        (sys.executable, "-c", guest),
+        rows=8,
+        cols=80,
+        tty_mode="raw",
+        max_write_buffer=32,
+    ) as session:
+        assert isinstance(session, AsyncSession)
+        for i in range(2):
+            await session.wait_for(f"PROMPT{i}", timeout=5.0)
+            if i == 1:
+                # 6 + 20 + 6 = 32 paste bytes fit alone, + 1 CR = 33 > 32 ->
+                # atomic rejection prevents a split write from corrupting guest.
+                with pytest.raises(BufferError):
+                    session.send_line("x" * 20)
+                assert session.write_buffer_size == 0
+            session.send_line("pear")
+            await session.drain()
+        snap = await session.wait_for(
+            lambda s: s.text.count("RECEIVED=") == 2,
+            timeout=5.0,
+        )
+        received = [
+            bytes.fromhex(line.removeprefix("RECEIVED="))
+            for line in snap.lines
+            if line.startswith("RECEIVED=")
+        ]
+        assert received == [b"pear\r", b"\x1b[200~pear\x1b[201~\r"]
+        assert await session.process.wait() == 0
+
+    # Concurrent aclose() cancels a queued PtySession.send_line() with ECANCELED
+    stalled_guest = (
+        "import os, time\nos.write(1, b'\\x1b[?2004hSTALLED\\r\\n')\ntime.sleep(10)\n"
+    )
+    async with open_pty(
+        (sys.executable, "-c", stalled_guest),
+        rows=4,
+        cols=40,
+        tty_mode="raw",
+        write_high_water=0,
+        max_write_buffer=262_144,
+    ) as stalled_sess:
+        await stalled_sess.wait_for("STALLED", timeout=5.0)
+        # Fill PTY kernel buffer so the next send_line queues in user space.
+        stalled_sess.send(b"z" * 131_072)
+        assert stalled_sess.write_buffer_size > 0
+        queued_before = stalled_sess.write_buffer_size
+        stalled_sess.send_line("pear")
+        assert stalled_sess.write_buffer_size == queued_before + len(
+            b"\x1b[200~pear\x1b[201~\r"
+        )
+        drain_task = asyncio.create_task(stalled_sess.drain())
+        await asyncio.sleep(0)
+        close_task = asyncio.create_task(stalled_sess.aclose())
+        with pytest.raises(OSError, match="closed") as pty_cancel_err:
+            await drain_task
+        assert pty_cancel_err.value.errno == errno.ECANCELED
+        await close_task

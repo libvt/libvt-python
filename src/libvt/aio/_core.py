@@ -20,7 +20,9 @@ from libvt.input import (
     MouseEvent,
     MouseTracker,
     PasteEvent,
+    _encode_line_payload,
 )
+from libvt.modes import Mode
 from libvt.recorder import find_flight_recorder
 from libvt.snapshot import Snapshot
 from libvt.terminal import StopOn, Terminal
@@ -113,6 +115,9 @@ class AsyncSession(t.Protocol):
 
     def paste(self, text: str, /, *, sanitize: bool = False) -> None:
         """Encode *text* as an atomic :class:`~libvt.input.PasteEvent` frame."""
+
+    def send_line(self, text: str, /, *, sanitize: bool = False) -> None:
+        """Encode *text* as one line followed by Enter and enqueue atomically."""
 
     async def drain(self) -> None:
         """Pause while outbound buffered bytes exceed ``write_high_water``."""
@@ -641,6 +646,78 @@ class _SessionCore:
         b'\x1b[200~line1\nline2\x1b[201~'
         """
         self.send_event(PasteEvent(text=text, sanitize=sanitize))
+
+    def send_line(self, text: str, /, *, sanitize: bool = False) -> None:
+        r"""Encode *text* as a single line followed by Enter and enqueue atomically.
+
+        Respects DEC bracketed paste mode ``?2004`` and active keyboard encoding
+        modes (such as Kitty ``REPORT_ALL_KEYS`` for Enter), enqueueing the line
+        text and Enter as one atomic outbound write so the payload and Enter
+        either fit together or fail together with :exc:`BufferError`.
+
+        Embedded ``\r`` and ``\n`` are always rejected when *sanitize* is
+        ``False``, even when ``?2004`` is active. When *text* is empty (or
+        becomes empty after sanitization), only the encoded Enter key is sent.
+
+        Parameters
+        ----------
+        text : str
+            Single-line text to submit.
+        sanitize : bool
+            When ``False`` (default), raise :exc:`~libvt.exc.UnsafePasteError`
+            on embedded line breaks or disallowed control/escape characters;
+            when ``True``, strip them before encoding.
+
+        Raises
+        ------
+        UnsafePasteError
+            If *sanitize* is ``False`` and *text* contains ``\r``, ``\n``, or
+            other disallowed control/escape characters.
+        RuntimeError
+            If no outbound writer is attached.
+        OSError
+            If the outbound transport is closed or half-closed.
+        BufferError
+            If buffered outbound bytes plus the combined line and Enter would
+            exceed :attr:`max_write_buffer`; no partial bytes are queued.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libvt.aio import AsyncTerminalStream
+        >>> class _MemWriter:
+        ...     def __init__(self) -> None:
+        ...         self.buf = bytearray()
+        ...     def write(self, data: bytes, /) -> None:
+        ...         self.buf.extend(data)
+        ...     async def drain(self) -> None:
+        ...         pass
+        ...     def close(self) -> None:
+        ...         pass
+        ...     async def wait_closed(self) -> None:
+        ...         pass
+        >>> async def _demo() -> tuple[bytes, bytes]:
+        ...     w = _MemWriter()
+        ...     async with AsyncTerminalStream(asyncio.StreamReader(), w) as s:
+        ...         s.send_line("pear")
+        ...         await s.drain()
+        ...         plain = bytes(w.buf)
+        ...         w.buf.clear()
+        ...         s.terminal.feed(b"\x1b[?2004h")
+        ...         s.send_line("pear")
+        ...         await s.drain()
+        ...         bracketed = bytes(w.buf)
+        ...     return plain, bracketed
+        >>> asyncio.run(_demo())
+        (b'pear\r', b'\x1b[200~pear\x1b[201~\r')
+        """
+        paste_bytes = _encode_line_payload(
+            text,
+            bracketed=self.terminal.modes.is_set(Mode.BRACKETED_PASTE),
+            sanitize=sanitize,
+        )
+        enter_bytes = self.terminal.encode(KeyEvent("enter"))
+        self._enqueue_outbound(paste_bytes + enter_bytes)
 
     def _cancel_sync_timer(self) -> None:
         if self._sync_timer_handle is not None:
