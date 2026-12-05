@@ -66,6 +66,12 @@ Deleting an attribute on {class}`~libvt.snapshot.Snapshot` now raises
 
 ### Documentation
 
+#### Drive a Python child from the README (#131)
+
+The README quickstart uses {func}`~libvt.aio.open_pty` and
+{meth}`~libvt.aio.PtySession.wait_for` to start a Python child in a POSIX
+terminal, send input, and assert the child's committed response on screen.
+
 #### Test selection and cancellation in fzf (#138)
 
 The {ref}`fzf recipe <topics-testing-fzf>` drives a live picker in a private
