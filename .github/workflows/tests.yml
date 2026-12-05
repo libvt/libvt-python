@@ -35,6 +35,8 @@ jobs:
         run: uv run ruff format --check .
       - name: Check types with ty
         run: uv run ty check --python-version ${{ matrix.python-version }} --output-format github
+      - name: Check declared workarounds
+        run: PYTHONDONTWRITEBYTECODE=1 uv run python -B scripts/check_workarounds.py
       - name: Tests (pytest)
         if: matrix.python-version != '3.14'
         run: uv run pytest -m ""

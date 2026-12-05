@@ -218,6 +218,8 @@ extend-select = [
   "PT", # flake8-pytest-style
   "RET", # flake8-return
   "FURB", # refurb
+  "PGH003", # specific type-ignore codes
+  "PGH004", # specific noqa codes
 ]
 ignore = [
   "COM812", # missing trailing comma, ruff format conflict
