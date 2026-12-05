@@ -1,2 +1,5 @@
-"api/tmux" "api/contrib_tmux"
+"api/tmux" "api/contrib/tmux/index"
+"api/contrib_tmux" "api/contrib/tmux/index"
+"api/contrib_syrupy" "api/contrib/syrupy"
+# "api/aio" "api/aio/index"  # dirhtml: same output path
 "topics/testing-and-snapshots" "topics/testing"

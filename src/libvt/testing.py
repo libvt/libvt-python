@@ -25,7 +25,8 @@ from libvt.config import DEFAULT_PROFILE, Profile, UnicodeBehavior
 from libvt.exc import ScreenAssertionError
 from libvt.modes import ALT_SCREEN_MODES, TRANSIENT_SNAPSHOT_MODES, Mode
 from libvt.recorder import find_flight_recorder
-from libvt.screen import Cell, RegionView, RowView, Screen
+from libvt.screen import Screen
+from libvt.snapshot import Snapshot
 from libvt.style import (
     DEFAULT_STYLE,
     AnsiColor,
@@ -34,7 +35,8 @@ from libvt.style import (
     Style,
     UnderlineStyle,
 )
-from libvt.terminal import Snapshot, Terminal
+from libvt.terminal import Terminal
+from libvt.views import Cell, RegionView, RowView
 
 
 def _box_row_cells(row: RowView) -> list[str]:
@@ -477,8 +479,8 @@ class VtScreenView:
     Attributes
     ----------
     target : VtTarget
-        :class:`~libvt.terminal.Terminal`, :class:`~libvt.terminal.Snapshot`,
-        :class:`~libvt.screen.Screen`, :class:`~libvt.screen.RegionView`,
+        :class:`~libvt.terminal.Terminal`, :class:`~libvt.snapshot.Snapshot`,
+        :class:`~libvt.screen.Screen`, :class:`~libvt.views.RegionView`,
         :class:`SupportsVtTarget` provider, or pane handle exposing
         ``.terminal``, ``.snapshot``, or ``.capture_vt()``.
     diff : VtTarget | VtScreenView | None
@@ -1144,14 +1146,14 @@ def serialize_vt_snapshot(
 
     A terminal supplies its committed frame. Visible row order and soft-wrap
     markers come from the captured grid. A standalone
-    :class:`~libvt.screen.RegionView` uses the default profile and grapheme
+    :class:`~libvt.views.RegionView` uses the default profile and grapheme
     mode for replacement glyphs.
 
     Parameters
     ----------
     target : VtTarget | VtScreenView
-        :class:`~libvt.terminal.Terminal`, :class:`~libvt.terminal.Snapshot`,
-        :class:`~libvt.screen.Screen`, :class:`~libvt.screen.RegionView`,
+        :class:`~libvt.terminal.Terminal`, :class:`~libvt.snapshot.Snapshot`,
+        :class:`~libvt.screen.Screen`, :class:`~libvt.views.RegionView`,
         :class:`SupportsVtTarget` provider, :class:`VtScreenView`, or pane
         wrapper exposing ``.terminal``, ``.snapshot``, or ``.capture_vt()``.
     scrubbers : Sequence[ScrubberSpec], optional

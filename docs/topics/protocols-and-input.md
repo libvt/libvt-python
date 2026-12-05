@@ -96,7 +96,7 @@ observer streams). Notifications (`OSC 0`/`1`/`2` and `ESC k` title,
 `?2026`, and `DCS tmux;` passthrough) emit typed
 {class}`~libvt.events.Event` records to `on_event` or
 {meth}`~libvt.terminal.Terminal.drain_events`, while `OSC 8` hyperlinks attach
-to {attr}`Cell.hyperlink <libvt.screen.Cell.hyperlink>`:
+to {attr}`Cell.hyperlink <libvt.views.Cell.hyperlink>`:
 
 ```python
 >>> term = libvt.Terminal(rows=4, cols=20, record_events=True)

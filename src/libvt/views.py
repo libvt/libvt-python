@@ -980,7 +980,7 @@ class RegionView(collections.abc.Sequence[RowView]):
         r"""Return newline-joined text, unwrapping full-width soft-wrapped rows.
 
         Full-width row slices (such as ``snap[0:5]`` or
-        :meth:`~libvt.terminal.Snapshot.viewport`) join contiguous
+        :meth:`~libvt.snapshot.Snapshot.viewport`) join contiguous
         ``row.wrapped`` rows without ``"\n"`` when their original right margin
         is visible. The current frame determines
         the slice width even when history contains rows sealed at a different

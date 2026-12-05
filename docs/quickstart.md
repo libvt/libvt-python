@@ -55,12 +55,12 @@ b'\x1b[2;5R'
 ## Immutable snapshots and scrollback viewports
 
 {meth}`term.snapshot() <libvt.terminal.Terminal.snapshot>` captures an immutable
-{class}`~libvt.terminal.Snapshot` of the current screen and scrollback, while
+{class}`~libvt.snapshot.Snapshot` of the current screen and scrollback, while
 {attr}`term.committed <libvt.terminal.Terminal.committed>` holds the last
 completed frame while DEC mode `?2026` synchronized output is active.
-{meth}`Snapshot.viewport <libvt.terminal.Snapshot.viewport>` pages backward into
+{meth}`Snapshot.viewport <libvt.snapshot.Snapshot.viewport>` pages backward into
 scrollback without mutating the terminal, and
-{attr}`~libvt.terminal.Snapshot.display_lines` pads rows to full column width:
+{attr}`~libvt.snapshot.Snapshot.display_lines` pads rows to full column width:
 
 ```python
 >>> import libvt
@@ -158,7 +158,7 @@ styles:
 ## Pytest plugin (`libvt[pytest]`)
 
 {mod}`libvt.pytest_plugin` registers {fixture}`vt_terminal` (pre-wired to a
-4 KiB {class}`~libvt.terminal.FlightRecorder`), {fixture}`vt_factory`,
+4 KiB {class}`~libvt.recorder.FlightRecorder`), {fixture}`vt_factory`,
 {fixture}`vt_recorder`, {fixture}`vt_parser`, and POSIX {fixture}`vt_pty`:
 
 ```python

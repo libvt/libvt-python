@@ -494,7 +494,7 @@ class Limits:
     max_keyboard_stack : int
         Maximum entries per screen in the Kitty ``CSI u`` keyboard stack.
     max_recorder_bytes : int
-        Maximum raw input bytes retained by :class:`~libvt.terminal.FlightRecorder`.
+        Maximum raw input bytes retained by :class:`~libvt.recorder.FlightRecorder`.
     max_images : int
         Maximum stored Kitty / ``SIXEL`` image metadata entries per screen
         (default ``256``).

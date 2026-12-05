@@ -2,7 +2,7 @@
 
 # Snapshots
 
-{class}`libvt.Snapshot <libvt.terminal.Snapshot>` freezes a terminal's active
+{class}`libvt.Snapshot <libvt.snapshot.Snapshot>` freezes a terminal's active
 viewport, scrollback history, cursor state, active DEC/ANSI modes, semantic
 prompt zones, program status, and graphics placements at one point in time.
 Because {class}`~libvt.terminal.Terminal` mutates its rows in place on every
@@ -109,18 +109,18 @@ frames or raw in-flight buffer state:
 A `Snapshot` supports the same zero-based `(row, col)` indexing and slicing as
 {class}`~libvt.screen.Screen`:
 
-- `snap[row, col]` returns an immutable {class}`~libvt.screen.Cell` (`text`,
+- `snap[row, col]` returns an immutable {class}`~libvt.views.Cell` (`text`,
   `width_role`, {class}`~libvt.style.Style`, and optional
   {class}`~libvt.style.Hyperlink`).
-- `snap[row]` returns a {class}`~libvt.screen.RowView` with contiguous
-  {attr}`~libvt.screen.RowView.runs` of identically styled text.
-- `snap[r0:r1, c0:c1]` returns a rectangular {class}`~libvt.screen.RegionView`
+- `snap[row]` returns a {class}`~libvt.views.RowView` with contiguous
+  {attr}`~libvt.views.RowView.runs` of identically styled text.
+- `snap[r0:r1, c0:c1]` returns a rectangular {class}`~libvt.views.RegionView`
   that also serializes directly as a sub-grid box.
-- {attr}`~libvt.terminal.Snapshot.lines` omits unwritten trailing blank cells,
-  {attr}`~libvt.terminal.Snapshot.display_lines` pads every row to full column
+- {attr}`~libvt.snapshot.Snapshot.lines` omits unwritten trailing blank cells,
+  {attr}`~libvt.snapshot.Snapshot.display_lines` pads every row to full column
   width with spaces (clipping split wide characters cleanly at slice edges),
-  and {attr}`~libvt.terminal.Snapshot.unwrapped_text` (along with full-width
-  {attr}`~libvt.screen.RegionView.unwrapped_text` slices) joins soft-wrapped
+  and {attr}`~libvt.snapshot.Snapshot.unwrapped_text` (along with full-width
+  {attr}`~libvt.views.RegionView.unwrapped_text` slices) joins soft-wrapped
   continuation rows while preserving hard linebreaks (`"\n"`):
 
 ```python
@@ -172,10 +172,10 @@ extent ends with the text. Both are measured from the start of the row view.
 ## Stateless scrollback paging (`viewport()`)
 
 Primary-screen snapshots retain frozen scrollback alongside the active
-viewport. {meth}`Snapshot.viewport <libvt.terminal.Snapshot.viewport>` returns
-a `(rows, cols)` {class}`~libvt.screen.RegionView` shifted `offset` lines
+viewport. {meth}`Snapshot.viewport <libvt.snapshot.Snapshot.viewport>` returns
+a `(rows, cols)` {class}`~libvt.views.RegionView` shifted `offset` lines
 backward into scrollback (clamped to available history) without mutating the
-live `Terminal`. When {attr}`~libvt.terminal.Snapshot.active_is_alt` is `True`
+live `Terminal`. When {attr}`~libvt.snapshot.Snapshot.active_is_alt` is `True`
 (alternate screen `?1049h`), `viewport()` stays isolated to the alternate
 screen without blending primary scrollback:
 
@@ -201,25 +201,25 @@ size=12x2 region=True
 └────────────┘
 ```
 
-Use {meth}`~libvt.terminal.Snapshot.at_abs` to read an absolute row in a
+Use {meth}`~libvt.snapshot.Snapshot.at_abs` to read an absolute row in a
 retained snapshot. When reading that row from a live tmux observer, check
 the {ref}`bookmark epoch <tmux-row-bookmarks>` before reusing the number.
 
 ## Metadata, semantic zones, `format()`, and `to_dict()`
 
 Alongside cell grids, each `Snapshot` records terminal metadata at that
-generation ({attr}`~libvt.terminal.Snapshot.cursor`,
-{attr}`~libvt.terminal.Snapshot.modes`, {attr}`~libvt.terminal.Snapshot.title`,
-{attr}`~libvt.terminal.Snapshot.cwd` from `OSC 7`,
-{attr}`~libvt.terminal.Snapshot.prompt_zones` from `OSC 133`,
-{attr}`~libvt.terminal.Snapshot.program_status` from `OSC 7501` and `OSC 9;4`,
-{attr}`~libvt.terminal.Snapshot.appearance`, and
-{attr}`~libvt.terminal.Snapshot.placements`), renders to plain text, VT escape
-sequences, or HTML via {meth}`~libvt.terminal.Snapshot.format` and
-{class}`~libvt.terminal.OutputFormat` (passing `unwrap=True` to join
+generation ({attr}`~libvt.snapshot.Snapshot.cursor`,
+{attr}`~libvt.snapshot.Snapshot.modes`, {attr}`~libvt.snapshot.Snapshot.title`,
+{attr}`~libvt.snapshot.Snapshot.cwd` from `OSC 7`,
+{attr}`~libvt.snapshot.Snapshot.prompt_zones` from `OSC 133`,
+{attr}`~libvt.snapshot.Snapshot.program_status` from `OSC 7501` and `OSC 9;4`,
+{attr}`~libvt.snapshot.Snapshot.appearance`, and
+{attr}`~libvt.snapshot.Snapshot.placements`), renders to plain text, VT escape
+sequences, or HTML via {meth}`~libvt.snapshot.Snapshot.format` and
+{class}`~libvt.format.OutputFormat` (passing `unwrap=True` to join
 soft-wrapped rows onto a single line in `PLAIN` and `HTML`), and exports a
 deterministic JSON-compatible dictionary via
-{meth}`~libvt.terminal.Snapshot.to_dict`:
+{meth}`~libvt.snapshot.Snapshot.to_dict`:
 
 ```python
 >>> import libvt

@@ -955,12 +955,12 @@ class Terminal:
 
     @property
     def history(self) -> collections.abc.Sequence[RowView]:
-        """Return sealed scrollback :class:`~libvt.screen.RowView` lines."""
+        """Return sealed scrollback :class:`~libvt.views.RowView` lines."""
         return self._screens.primary.history
 
     @property
     def cursor(self) -> Cursor:
-        """Return current zero-based :class:`~libvt.screen.Cursor`."""
+        """Return current zero-based :class:`~libvt.views.Cursor`."""
         return self._screens.active.cursor
 
     @property

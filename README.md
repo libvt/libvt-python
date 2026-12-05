@@ -206,7 +206,7 @@ styles:
 - Run terminal programs on POSIX PTYs or connect to `asyncio` streams.
 
 Read `tmux` captures as screen cells and decode control-mode output with
-[`libvt.contrib.tmux`](https://libvt.git-pull.com/api/contrib_tmux/). Full
+[`libvt.contrib.tmux`](https://libvt.git-pull.com/api/contrib/tmux/). Full
 guides and API reference are at [libvt.git-pull.com](https://libvt.git-pull.com/).
 
 ## License
@@ -215,11 +215,11 @@ MIT License. See [LICENSE](LICENSE).
 
 [feed]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Terminal.feed
 [committed]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Terminal.committed
-[viewport]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Snapshot.viewport
+[viewport]: https://libvt.git-pull.com/api/snapshot/#libvt.snapshot.Snapshot.viewport
 [assert_screen_box]: https://libvt.git-pull.com/api/testing/#libvt.testing.assert_screen_box
-[contrib_syrupy]: https://libvt.git-pull.com/api/contrib_syrupy/
+[contrib_syrupy]: https://libvt.git-pull.com/api/contrib/syrupy/
 [pytest_plugin]: https://libvt.git-pull.com/api/pytest_plugin/
-[vt_snapshot]: https://libvt.git-pull.com/api/contrib_syrupy/#libvt.contrib.syrupy.vt_snapshot
+[vt_snapshot]: https://libvt.git-pull.com/api/contrib/syrupy/#libvt.contrib.syrupy.vt_snapshot
 [vt_screen]: https://libvt.git-pull.com/api/testing/#libvt.testing.vt_screen
 [serialize_vt_snapshot]: https://libvt.git-pull.com/api/testing/#libvt.testing.serialize_vt_snapshot
 [render]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.render

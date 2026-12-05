@@ -36,7 +36,7 @@ automatically. `libvt`'s own `conftest.py` also seeds these fixtures in
 ## Which fixture to request
 
 - Request {fixture}`vt_terminal` when a standard `24x80` terminal with an
-  attached {class}`~libvt.terminal.FlightRecorder` fits the test.
+  attached {class}`~libvt.recorder.FlightRecorder` fits the test.
 - Request {fixture}`vt_factory` when the test chooses custom `(rows, cols)`,
   scrollback limits, or terminal profiles.
 - Request {fixture}`vt_recorder` when sharing or inspecting the 4 KiB
@@ -52,7 +52,7 @@ automatically. `libvt`'s own `conftest.py` also seeds these fixtures in
 | --- | --- | --- |
 | {fixture}`vt_terminal` | function | `24x80` {class}`~libvt.terminal.Terminal` wired to {fixture}`vt_recorder` |
 | {fixture}`vt_factory` | function | {class}`~libvt.pytest_plugin.TerminalFactory` for custom geometry or profiles |
-| {fixture}`vt_recorder` | function | 4 KiB {class}`~libvt.terminal.FlightRecorder` ring buffer |
+| {fixture}`vt_recorder` | function | 4 KiB {class}`~libvt.recorder.FlightRecorder` ring buffer |
 | {fixture}`vt_parser` | function | Streaming {class}`~libvt.parser.Parser` |
 | {fixture}`vt_pty` | function | POSIX {class}`~libvt.pytest_plugin.PtyFactory` (`win32` skip) |
 

@@ -218,11 +218,11 @@ def _unwrapped_style_runs(
 
 
 class Formatter:
-    r"""Serialize a :class:`~libvt.terminal.Snapshot` to plain text, VT, or HTML.
+    r"""Serialize a :class:`~libvt.snapshot.Snapshot` to plain text, VT, or HTML.
 
     Replay VT output into a fresh :class:`~libvt.terminal.Terminal` of the same
     size and profile.
-    See :meth:`~libvt.terminal.Snapshot.format` for the VT export contract.
+    See :meth:`~libvt.snapshot.Snapshot.format` for the VT export contract.
 
     Attributes
     ----------

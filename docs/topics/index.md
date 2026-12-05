@@ -18,7 +18,7 @@ How the parser, screen, terminal, and I/O adapters divide work, plus viewport, s
 :::{grid-item-card} Snapshots
 :link: snapshots
 :link-type: doc
-Immutable {class}`~libvt.terminal.Snapshot` captures, {attr}`~libvt.terminal.Terminal.committed` vs {meth}`~libvt.terminal.Terminal.snapshot`, {meth}`~libvt.terminal.Snapshot.viewport` scrollback paging, and {meth}`~libvt.terminal.Snapshot.to_dict`.
+Immutable {class}`~libvt.snapshot.Snapshot` captures, {attr}`~libvt.terminal.Terminal.committed` vs {meth}`~libvt.terminal.Terminal.snapshot`, {meth}`~libvt.snapshot.Snapshot.viewport` scrollback paging, and {meth}`~libvt.snapshot.Snapshot.to_dict`.
 :::
 
 :::{grid-item-card} Testing Terminal Programs

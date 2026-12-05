@@ -1,15 +1,12 @@
 # `libvt.terminal`
 
+`Terminal`, boundary stepping, and convenience renderers. Compatibility
+re-exports live in their owning modules: {mod}`libvt.snapshot`,
+{mod}`libvt.format`, and {mod}`libvt.recorder`.
+
 ```{eval-rst}
 .. automodule:: libvt.terminal
-   :members:
+   :members: Terminal, StopOn, StepResult, render, strip
    :no-private-members:
-   :exclude-members: _state, SyncView, __new__
-
-.. py:type:: SyncView
-   :module: libvt.terminal
-   :canonical: typing.Literal['working', 'committed']
-
-   Buffer view selector for :meth:`Terminal.sync_token` and
-   :meth:`Terminal.changes_since`.
+   :exclude-members: _state, __new__, FlightRecorder, Formatter, OutputFormat, ResyncReason, ScreenDelta, Snapshot, SnapshotDict, SyncToken, SyncView, TerminalRecorder
 ```

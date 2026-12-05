@@ -954,8 +954,8 @@ class TmuxPaneSync:
         Re-runs the atomic pause barrier + ``capture-pane`` + ``-P -p -C`` +
         ``continue`` sequence and updates any existing
         :attr:`~libvt.contrib.tmux.control.TmuxPaneSync.terminal` in place
-        (incrementing its epoch so existing :class:`~libvt.terminal.SyncToken`
-        consumers receive :attr:`~libvt.terminal.ResyncReason.EPOCH_CHANGED`).
+        (incrementing its epoch so existing :class:`~libvt.snapshot.SyncToken`
+        consumers receive :attr:`~libvt.snapshot.ResyncReason.EPOCH_CHANGED`).
 
         Returns
         -------

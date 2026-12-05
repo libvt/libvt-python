@@ -7,7 +7,7 @@ baseline) replaces a separate `Stream` + `Screen` pair with a single
 {class}`libvt.Terminal <libvt.terminal.Terminal>`, switches from `(cols, lines)`
 arguments to keyword-only `(rows, cols)`, and replaces mutable dict/deque
 buffers with typed `(row, col)` views, immutable
-{class}`libvt.Snapshot <libvt.terminal.Snapshot>` values, and watermark deltas.
+{class}`libvt.Snapshot <libvt.snapshot.Snapshot>` values, and watermark deltas.
 
 ## Terminal construction and coordinates
 
@@ -82,16 +82,16 @@ into Latin-1 bytes:
 
 ## Cell, style, cursor, and mode inspection
 
-Index `term[row]` for a {class}`~libvt.screen.RowView`, `term[row, col]` for an
-immutable {class}`libvt.Cell <libvt.screen.Cell>`, or `term[r1:r2, c1:c2]` for a
-{class}`~libvt.screen.RegionView`. Each `Cell` exposes `.text` (full grapheme
+Index `term[row]` for a {class}`~libvt.views.RowView`, `term[row, col]` for an
+immutable {class}`libvt.Cell <libvt.views.Cell>`, or `term[r1:r2, c1:c2]` for a
+{class}`~libvt.views.RegionView`. Each `Cell` exposes `.text` (full grapheme
 cluster, `""` on spacer cells), `.style`
 ({class}`libvt.Style <libvt.style.Style>` with
 {class}`~libvt.style.AnsiColor`, {class}`~libvt.style.IndexedColor`, or
 `(r, g, b)` tuples), `.width_role` ({class}`~libvt.screen.WidthRole`), and
 `.hyperlink` ({class}`~libvt.style.Hyperlink`). Inspect cursor state via
 {attr}`Terminal.cursor <libvt.terminal.Terminal.cursor>`
-({class}`~libvt.screen.Cursor`) and enabled modes via
+({class}`~libvt.views.Cursor`) and enabled modes via
 {attr}`Terminal.modes <libvt.terminal.Terminal.modes>`
 ({meth}`ModeState.is_set <libvt.modes.ModeState.is_set>` with
 {class}`~libvt.modes.Mode`):
@@ -116,10 +116,10 @@ False
 `pyte.Screen.display` returns every row padded to the terminal width in columns.
 Use {attr}`Terminal.display_lines <libvt.terminal.Terminal.display_lines>` (also
 available on
-{attr}`Snapshot.display_lines <libvt.terminal.Snapshot.display_lines>`,
+{attr}`Snapshot.display_lines <libvt.snapshot.Snapshot.display_lines>`,
 {attr}`Screen.display_lines <libvt.screen.Screen.display_lines>`,
-{attr}`RegionView.display_lines <libvt.screen.RegionView.display_lines>`, and
-per-row {attr}`RowView.display_text <libvt.screen.RowView.display_text>`) when
+{attr}`RegionView.display_lines <libvt.views.RegionView.display_lines>`, and
+per-row {attr}`RowView.display_text <libvt.views.RowView.display_text>`) when
 callers expect rectangular space-padded lines; use
 {attr}`Terminal.lines <libvt.terminal.Terminal.lines>` for right-trimmed rows or
 {attr}`Terminal.text <libvt.terminal.Terminal.text>` to omit trailing blank
@@ -154,7 +154,7 @@ slice width in terminal columns:
 
 Instead of mutating the live screen in place with `HistoryScreen.prev_page()`
 and `next_page()`, capture an immutable `snap = term.snapshot()` and call
-{meth}`Snapshot.viewport <libvt.terminal.Snapshot.viewport>` with a non-negative
+{meth}`Snapshot.viewport <libvt.snapshot.Snapshot.viewport>` with a non-negative
 row `offset` (`offset=0` returns the active viewport, positive offsets move
 upward into retained scrollback, and offsets past `len(snap.history)` clamp at
 the earliest retained row). Alternate-screen snapshots return their alternate
@@ -182,14 +182,14 @@ leave existing snapshots and views unchanged:
 ## Dirty-row tracking through deltas
 
 Instead of clearing a mutable `screen.dirty` set, record a
-{class}`~libvt.terminal.SyncToken` with
+{class}`~libvt.snapshot.SyncToken` with
 {meth}`Terminal.sync_token <libvt.terminal.Terminal.sync_token>` and compute a
-{class}`~libvt.terminal.ScreenDelta` with
-{meth}`Terminal.changes_since <libvt.terminal.Terminal.changes_since>`. Check {attr}`ScreenDelta.full_resync <libvt.terminal.ScreenDelta.full_resync>`
+{class}`~libvt.snapshot.ScreenDelta` with
+{meth}`Terminal.changes_since <libvt.terminal.Terminal.changes_since>`. Check {attr}`ScreenDelta.full_resync <libvt.snapshot.ScreenDelta.full_resync>`
 first (triggered on resize, `RIS`, or primary/alternate switches); otherwise
-repaint {attr}`ScreenDelta.dirty_rows <libvt.terminal.ScreenDelta.dirty_rows>`
+repaint {attr}`ScreenDelta.dirty_rows <libvt.snapshot.ScreenDelta.dirty_rows>`
 after applying
-{attr}`ScreenDelta.viewport_scroll_up <libvt.terminal.ScreenDelta.viewport_scroll_up>`:
+{attr}`ScreenDelta.viewport_scroll_up <libvt.snapshot.ScreenDelta.viewport_scroll_up>`:
 
 ```python
 >>> import libvt
@@ -281,7 +281,7 @@ Comparison baseline: `pyte 0.8.2`.
 | Colors & SGR | Strings / hex RGB; basic SGR | {class}`~libvt.style.Style` (`AnsiColor`, `IndexedColor`, RGB) | Adds `dim`, `overline`, `hidden`, ITU T.416 `:` subparameters (`4:3` curly underline, `58:...` underline color), `OSC 8` links |
 | Unicode & width | `wcwidth` per code point | Unicode 17 UAX #11 / #29 (`?2027`) | Zero-width combining marks, `VS15`/`VS16`, regional flags, and ZWJ emoji stay in single wide cells |
 | Resizing | Truncates/pads without reflow | {meth}`Terminal.resize <libvt.terminal.Terminal.resize>` (`reflow=...`) | Soft-wrapped primary lines reflow by default (`reflow=False` opts out) |
-| History paging | `HistoryScreen` mutates `screen.buffer` | {attr}`Terminal.history <libvt.terminal.Terminal.history>`, {meth}`Snapshot.viewport <libvt.terminal.Snapshot.viewport>` | Stateless `(rows, cols)` `RegionView` over immutable snapshots |
+| History paging | `HistoryScreen` mutates `screen.buffer` | {attr}`Terminal.history <libvt.terminal.Terminal.history>`, {meth}`Snapshot.viewport <libvt.snapshot.Snapshot.viewport>` | Stateless `(rows, cols)` `RegionView` over immutable snapshots |
 | Full-grid export | `screen.display` | `display_lines`, `RowView.display_text` | Space-padded to terminal columns with wide-boundary clipping |
 | Change tracking | Mutable `screen.dirty` set | `sync_token()` + `changes_since()` | Watermark `ScreenDelta` safe for multiple independent observers |
 | Parser debug & replies | `DebugScreen`, `write_process_input` | {func}`~libvt.codec.explain`, `Parser`, `drain_replies()`, `on_pty_write` | Replies buffered up to `Limits.max_reply_bytes` or streamed via callback |

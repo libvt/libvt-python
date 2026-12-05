@@ -1136,7 +1136,7 @@ class Screen:
         generation: int | None = None,
         profile: Profile | None = None,
     ) -> Snapshot:
-        r"""Freeze this screen into an immutable :class:`~libvt.terminal.Snapshot`.
+        r"""Freeze this screen into an immutable :class:`~libvt.snapshot.Snapshot`.
 
         Clones visible viewport rows and CoW scrollback blocks so subsequent
         edits on this :class:`Screen` never mutate the returned snapshot.

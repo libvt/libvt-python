@@ -28,7 +28,7 @@ uninstalled or disabled via `-p no:syrupy`):
 >>> test_tui_banner(_VerifyAmbr())  # doctest: +HIDE
 ```
 
-See {doc}`../topics/testing` for using
+See {doc}`../../topics/testing` for using
 {func}`~libvt.testing.serialize_vt_snapshot` and {func}`~libvt.testing.vt_screen`
 without `syrupy`, or sharing row scrubbers with
 {meth}`VtSnapshotExtension.configure <libvt.contrib.syrupy.VtSnapshotExtension.configure>`.
