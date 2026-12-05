@@ -231,15 +231,16 @@ Each case writes `fire.json` to its pytest temporary directory, including
 successful runs and the two fault controls. The file records the profile,
 partition, terminal dimensions, bytes passed to each feed call,
 and expected and actual values for each evaluated check.
-Use a fresh pytest base directory to keep earlier runs.
+Pytest clears an existing base directory before the run. Choose a fresh
+directory name each time to keep earlier reports.
 
 ```console
 $ uv run pytest \
-    --basetemp .pytest_cache/fire-example \
+    --basetemp fire-evidence-01 \
     tests/test_fire.py
 $ rg --files --hidden --no-ignore \
     --glob fire.json \
-    .pytest_cache/fire-example
+    fire-evidence-01
 ```
 
 Pass the quoted `pytest_node` value to pytest to replay one case and
