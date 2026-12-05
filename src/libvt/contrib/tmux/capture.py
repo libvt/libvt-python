@@ -59,7 +59,10 @@ _BASE_UNEXPOSED_FIELDS: frozenset[str] = frozenset(
         "decsc_saved_cursor",
         "g0_g3_charsets",
         "gl_shift",
+        "grapheme_continuation",
         "kitty_keyboard_flags",
+        "preceding_graphic",
+        "utf8_prefix",
     },
 )
 
@@ -444,6 +447,10 @@ class TmuxPaneMetadata:
 @dataclass(frozen=True, slots=True)
 class CaptureCompleteness:
     """Explicit fidelity report for a decoded ``tmux capture-pane`` snapshot.
+
+    Cell fidelity describes the captured frame. The preceding graphic for
+    REP, the active grapheme, and an incomplete UTF-8 code point can remain
+    unknown even when the cells are exact.
 
     Attributes
     ----------
