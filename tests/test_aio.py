@@ -9,6 +9,7 @@ import errno
 import importlib.util
 import os
 import pathlib
+import runpy
 import socket
 import struct
 import subprocess
@@ -248,6 +249,19 @@ async def test_open_pty_controlling_tty_signals_sigpipe_and_reap() -> None:
     ) as fast_sess:
         snap_fast = await fast_sess.wait_for("FAST_EXIT_DRAIN_OK", timeout=3.0)
         assert "FAST_EXIT_DRAIN_OK" in snap_fast.text
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_pty_process_group_fixture_import_and_script(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """Doctest collection can import the worker. Only its script can exit."""
+    fixture = pathlib.Path(__file__).parent / "fixtures" / "pty_process_group.py"
+    monkeypatch.setattr(sys, "platform", platform)
+    runpy.run_path(str(fixture))
+    with pytest.raises(SystemExit) as skipped:
+        runpy.run_path(str(fixture), run_name="__main__")
+    assert skipped.value.code == 77
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires a Linux group pidfd")

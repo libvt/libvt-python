@@ -12,9 +12,6 @@ import sys
 
 from libvt.aio import open_pty
 
-if sys.platform != "linux":
-    raise SystemExit(77)
-
 _GUEST = """
 import os, signal, sys, time
 from pathlib import Path
@@ -41,7 +38,9 @@ os._exit(0)
 """
 
 
-def _enable_subreaper() -> None:
+async def _main() -> None:
+    if sys.platform != "linux":
+        raise SystemExit(77)
     try:
         fd = os.pidfd_open(os.getpid())
         try:
@@ -53,8 +52,7 @@ def _enable_subreaper() -> None:
     # Only this test fixture adopts grandchildren.
     assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
 
-
-async def _check_lifetime(finish: str) -> None:
+    finish = sys.argv[1]
     worker_pid = 0
     release = pathlib.Path("release")
     try:
@@ -111,5 +109,4 @@ async def _check_lifetime(finish: str) -> None:
 
 
 if __name__ == "__main__":
-    _enable_subreaper()
-    asyncio.run(_check_lifetime(sys.argv[1]))
+    asyncio.run(_main())
