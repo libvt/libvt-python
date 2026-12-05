@@ -189,16 +189,19 @@ libvt checkout. Pytest lists the name and delivery schedule of each case with
 $ uv run pytest tests/test_fire.py
 ```
 
-These cases drive `Terminal.feed()` in memory with fresh terminals. Pytest
-runs each case twice, feeding one action at a time and one byte at a time.
-Both runs read state after the same bytes, without a timer or PTY.
-The cases use `DEFAULT_PROFILE` and UTF-8. The profile gives the
-East Asian Ambiguous character `è` (U+00E8) one cell.
+Each attempt uses a fresh in-memory `Terminal`. Cases feed application bytes,
+encode semantic input with `Terminal.encode()`, or change geometry with
+`Terminal.resize()`. Cases with feed bytes run in whole-action and one-byte
+delivery schedules and observe state at the same action boundaries.
+Encoding and resize calls remain indivisible. These runs require Python and
+pytest. They use UTF-8 and `DEFAULT_PROFILE`, with per-case settings recorded
+in the report. The profile gives the East Asian Ambiguous character `è`
+(U+00E8) one cell.
 [Unicode East Asian Width][fire-width]
 
-The suite has 148 distinct behavior vectors. Whole-action and single-byte
-delivery give 296 collected cases. Two fault controls run under both delivery
-schedules, for 300 collected cases in all.
+The suite has 210 distinct behavior vectors. Of these, 201 run under both feed
+schedules and nine semantic-input cases run once. Two fault controls run under
+both feed schedules, for 415 collected attempts in all.
 
 | Family | Vectors | Observations |
 | --- | ---: | --- |
@@ -210,6 +213,8 @@ schedules, for 300 collected cases in all.
 | Buffer isolation | 7 | Alternate-mode reconciliation, primary cursor and pen restoration, viewport and history separation, reset. [xterm 413][fire-xterm-source], [libvt mode reconciliation](../project/adr/0006-charset-designations-and-single-truth-mode-reconciliation.md) |
 | Synchronized publication | 8 | Working versus committed rows, cursor, history, title and appearance across holds and releases. [Synchronized output][fire-sync] |
 | Snapshots and replica recovery | 19 | Immutable saved views, applying dirty rows, following working and committed tokens through successive edits, history eviction and full resync. [Snapshots and scrollback](snapshots.md) |
+| Semantic input | 41 | Legacy keys, mode and flag negotiation, per-screen keyboard stacks, exact mouse and focus reports, paste framing and fail-closed paste policy. [xterm 413][fire-xterm-source], [keyboard protocol notes][fire-keyboard], [Ghostty 1.4.0 key codes][fire-key-codes], [libvt input contract](../project/adr/0008-mode-aware-input-encoding-and-paste-safety.md) |
+| Resize and geometry | 21 | Hard breaks, soft wraps across scrollback and viewport, cursor and style remapping, alternate-screen cropping, held geometry, replica resync and exact size reports after resize. [libvt resize contract](../project/adr/0004-zero-based-row-col-coordinates-and-sync-stepping.md), [xterm 413][fire-xterm-source], [in-band resize][fire-in-band-resize] |
 
 CUP places the cursor at wire position (2, 4). CUD moves it two rows down.
 Subtract one from each wire coordinate to get libvt's zero-based position.
@@ -259,11 +264,19 @@ checkout. Both delivery schedules failed at the named check for each fault.
 | Return the previous token after a working edit or a committed publication | `test_fire_incremental_token_tracks_each_view`, `working_read_again` or `published_read_again` |
 | Skip copying a repainted row when the word stays the same | `test_fire_incremental_token_tracks_each_view`, `repainted_replica_ink` |
 | Leave an empty hyperlink on the cell after closing OSC 8 | `rendition-osc8-sgr-reset-keeps-link-until-osc8-close`, `exercise.cell[0,2].has_hyperlink` |
+| Send the normal cursor-key sequence while application mode is active | `input-cursor-mode-set-and-reset`, `application.encoded_input` |
+| Replace active keyboard flags when the update requests bitwise OR | `input-kitty-bitwise-update-and-clear`, `or-kept-escape.encoded_input` |
+| Permit BEL in pasted text | `input-paste-rejects-bell-while-bracketed`, `encode.encoded_input` |
+| Disable reflow during resize | `resize-widen-joins-soft-wrapped-rows`, `after.rows` |
+| Leave the pre-resize token valid after width changes | `resize-widen-joins-soft-wrapped-rows`, `replica.full_resync` and `replica.reason` |
+| Drop the in-band size report on resize | `resize-queues-enabled-in-band-geometry`, `after.replies` |
 
 Each case writes `fire.json` to its pytest temporary directory, including
 successful runs and the two fault controls. The file records the profile,
 partition, terminal dimensions, bytes passed to each feed call,
-and expected and actual values for each evaluated check.
+and expected and actual values for each evaluated check. `operations`
+records input-event arguments and explicit geometry changes. Its
+`after_feeds` count records how many feed calls preceded each operation.
 The `main` and `peer` feed targets name terminal instances. A feed to
 `main` reaches its active buffer.
 Pytest clears an existing base directory before the run. Choose a fresh
@@ -290,6 +303,9 @@ $ uv run pytest \
 [fire-ansi-parser]: https://vt100.net/emu/dec_ansi_parser
 [fire-ecma48]: https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf
 [fire-graphemes]: https://www.unicode.org/reports/tr29/tr29-47.html
+[fire-in-band-resize]: https://github.com/toppk/revenant/blob/3188a7034222fead92501d6103e5260eff4491c8/tdn/docs/csi/window-ops.md#size-reports
+[fire-key-codes]: https://github.com/ghostty-org/ghostty/blob/83fb95624b0439ee660c2679b43b38c8b63769cd/src/input/kitty.zig#L91-L108
+[fire-keyboard]: https://github.com/toppk/revenant/blob/3188a7034222fead92501d6103e5260eff4491c8/tdn/docs/input/kitty-keyboard.md
 [fire-sync]: https://github.com/contour-terminal/contour/blob/d5541aa85daa1b5df77e90eb91f159cc91f12a61/docs/vt-extensions/synchronized-output.md
 [fire-t416]: https://www.itu.int/rec/T-REC-T.416-199303-I/en
 [fire-underlines]: https://github.com/wezterm/wezterm/blob/20240203-110809-5046fc22/docs/escape-sequences.md#graphic-rendition-sgr
