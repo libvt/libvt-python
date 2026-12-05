@@ -350,8 +350,12 @@ async def test_aio_lazy_posix_imports_under_win32_simulation(
     """``libvt.aio`` imports cleanly when POSIX PTY modules are unavailable."""
     for mod_name in ("pty", "termios", "tty", "fcntl"):
         monkeypatch.setitem(sys.modules, mod_name, None)
-    aio_path = pathlib.Path(libvt.__file__).resolve().parent / "aio.py"
-    spec = importlib.util.spec_from_file_location("_libvt_aio_win_check", aio_path)
+    aio_dir = pathlib.Path(libvt.__file__).resolve().parent / "aio"
+    spec = importlib.util.spec_from_file_location(
+        "_libvt_aio_win_check",
+        aio_dir / "__init__.py",
+        submodule_search_locations=[str(aio_dir)],
+    )
     assert spec is not None and spec.loader is not None
     fresh_mod = importlib.util.module_from_spec(spec)
     sys.modules["_libvt_aio_win_check"] = fresh_mod
@@ -366,7 +370,9 @@ async def test_aio_lazy_posix_imports_under_win32_simulation(
                 pass
         await asyncio.sleep(0)
     finally:
-        sys.modules.pop("_libvt_aio_win_check", None)
+        for key in list(sys.modules):
+            if key == "_libvt_aio_win_check" or key.startswith("_libvt_aio_win_check."):
+                sys.modules.pop(key, None)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
@@ -1761,3 +1767,72 @@ async def test_async_terminal_stream_waits_for_wrapped_committed_frame() -> None
         assert before.text == baseline == "old"
     finally:
         await stream.aclose()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_open_pty_closes_pty_fds_when_handoff_socket_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``open_pty`` closes both PTY fds if ``socket.socketpair()`` raises."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX pty required")
+    import pty
+    import socket
+
+    opened: list[tuple[int, int]] = []
+    real_openpty = pty.openpty
+
+    def _tracking_openpty() -> tuple[int, int]:
+        pair = real_openpty()
+        opened.append(pair)
+        return pair
+
+    def _failing_socketpair() -> tuple[socket.socket, socket.socket]:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(pty, "openpty", _tracking_openpty)
+    monkeypatch.setattr(socket, "socketpair", _failing_socketpair)
+
+    with pytest.raises(OSError) as exc_info:  # noqa: PT011
+        async with open_pty((sys.executable, "-c", "pass")):
+            pass
+    assert exc_info.value.errno == errno.EMFILE
+    assert len(opened) == 1
+    master_fd, slave_fd = opened[0]
+    for fd in (master_fd, slave_fd):
+        with pytest.raises(OSError) as fd_exc:  # noqa: PT011
+            os.fstat(fd)
+        assert fd_exc.value.errno == errno.EBADF
+
+
+async def test_aio_sessions_support_vt_target_and_strided_buffers() -> None:
+    """Sessions implement ``SupportsVtTarget`` and accept strided buffers."""
+    from libvt.testing import SupportsVtTarget, serialize_vt_snapshot
+
+    writer = _MemoryWriter()
+    async with AsyncTerminalStream(
+        asyncio.StreamReader(),
+        writer,
+        rows=2,
+        cols=10,
+    ) as stream:
+        assert isinstance(stream, SupportsVtTarget)
+        stream.reader.feed_data(b"STREAM_OK")
+        await stream.wait_for("STREAM_OK", timeout=0.5)
+        assert "│STREAM_OK │" in serialize_vt_snapshot(stream)
+        stream.send(memoryview(b"aXbYc")[::2])
+        await stream.drain()
+        assert bytes(writer.buffer) == b"abc"
+        bad_input: t.Any = 12345
+        with pytest.raises(TypeError):
+            stream.send(bad_input)
+
+    if sys.platform != "win32":
+        async with open_pty(
+            (sys.executable, "-u", "-c", "import sys; print('PTY_OK', flush=True)"),
+            rows=2,
+            cols=10,
+        ) as pty_sess:
+            assert isinstance(pty_sess, SupportsVtTarget)
+            await pty_sess.wait_for("PTY_OK", timeout=3.0)
+            assert "│PTY_OK    │" in serialize_vt_snapshot(pty_sess)

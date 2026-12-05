@@ -6,6 +6,26 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### What's new
+
+#### Recorder protocol, target protocol, and state replacement (#203)
+
+Pass any {class}`~libvt.terminal.TerminalRecorder` implementation to
+{class}`~libvt.terminal.Terminal` to observe normalized input spans and
+external resizes without monkey-patching. Call
+{meth}`~libvt.terminal.Terminal.replace_from` to replace emulated screen, mode,
+and parser state in place while preserving host callbacks, theme settings, and
+sync identity.
+
+Implement {class}`~libvt.testing.SupportsVtTarget` (`__vt_target__`) on custom
+wrappers passed to {func}`~libvt.testing.vt_screen` and
+{func}`~libvt.testing.serialize_vt_snapshot`.
+{class}`~libvt.aio.AsyncTerminalStream`, {class}`~libvt.aio.PtySession`, and
+{class}`~libvt.contrib.tmux.capture.TmuxCaptureResult` implement this protocol
+directly. {func}`~libvt.modes.is_private_mode_supported` exposes profile mode
+support queries, and {class}`~libvt.terminal.SnapshotDict` types the dictionary
+returned by {meth}`~libvt.terminal.Snapshot.to_dict`.
+
 ## libvt 0.0.1a6 (2026-12-05)
 
 `libvt` 0.0.1a6 adds soft-wrapped logical-line reading and `wait_for()`

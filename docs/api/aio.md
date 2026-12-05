@@ -3,6 +3,8 @@
 ```{eval-rst}
 .. automodule:: libvt.aio
    :members:
+   :inherited-members:
+   :no-show-inheritance:
    :no-private-members:
 
 .. py:type:: TtyMode
