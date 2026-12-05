@@ -111,9 +111,16 @@ RENDITION_CASES = (
         "rendition-osc8-sgr-reset-keeps-link-until-osc8-close",
         b"\x1b]8;id=rack;https://example.test/r\x1b\\\x1b[1mA\x1b[0mB\x1b]8;;\x1b\\C",
         cells=(
-            cell(0, 0, link_id="rack", link_uri="https://example.test/r", bold=True),
+            cell(
+                0,
+                0,
+                link_id="rack",
+                link_uri="https://example.test/r",
+                has_hyperlink=True,
+                bold=True,
+            ),
             cell(0, 1, link_id="rack", link_uri="https://example.test/r", bold=False),
-            cell(0, 2, link_uri="", link_id=""),
+            cell(0, 2, has_hyperlink=False),
         ),
     ),
     frame(

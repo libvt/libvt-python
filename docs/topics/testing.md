@@ -182,8 +182,8 @@ styles: ['  r0[0..10]: fg=green'] -> ['  r0[0..10]: fg=red']
 ## Direct FIRE tests
 
 Run the Fidelity, Isolation, Recovery, and Evidence (FIRE) cases from a
-libvt checkout. [Test runner][fire-cases] [Parsing and grid data][fire-vectors]
-[Rendition and reply data][fire-protocol-vectors] [State cases][fire-state-vectors]
+libvt checkout. Pytest lists the name and delivery schedule of each case with
+`--collect-only -q`.
 
 ```console
 $ uv run pytest tests/test_fire.py
@@ -196,9 +196,9 @@ The cases use `DEFAULT_PROFILE` and UTF-8. The profile gives the
 East Asian Ambiguous character `è` (U+00E8) one cell.
 [Unicode East Asian Width][fire-width]
 
-The suite has 147 distinct behavior vectors. Whole-action and single-byte
-delivery give 294 collected cases. Two fault controls run under both delivery
-schedules, for 298 collected cases in all.
+The suite has 148 distinct behavior vectors. Whole-action and single-byte
+delivery give 296 collected cases. Two fault controls run under both delivery
+schedules, for 300 collected cases in all.
 
 | Family | Vectors | Observations |
 | --- | ---: | --- |
@@ -206,10 +206,10 @@ schedules, for 298 collected cases in all.
 | Cursor and margins | 29 | Absolute and relative movement, tabs, both margin axes, saved cursor and deferred wrap. [ECMA-48][fire-ecma48], [xterm 413][fire-xterm-source] |
 | Grid edits and scrolling | 26 | Partial erases, insertion and deletion, protected cells, region scrolling, history and wide-cell repair. [ECMA-48][fire-ecma48], [xterm 413][fire-xterm-source] |
 | Rendition | 21 | Cell attributes, selective resets, indexed and RGB colors, underlines, hyperlinks and background erasure. [ECMA-48][fire-ecma48], [ITU T.416][fire-t416], [styled underlines][fire-underlines] |
-| Replies | 15 | Exact ordered DA, DSR, CPR, DECRQM, DECRQSS, color and geometry responses, with drain checkpoints. [ECMA-48][fire-ecma48], [xterm 413][fire-xterm-source] |
+| Replies | 15 | Exact ordered DA, DSR, CPR, DECRQM, DECRQSS, color and geometry responses, with drain checkpoints. [ECMA-48][fire-ecma48], [xterm 413][fire-xterm-source], [color scheme replies][fire-color-scheme] |
 | Buffer isolation | 7 | Alternate-mode reconciliation, primary cursor and pen restoration, viewport and history separation, reset. [xterm 413][fire-xterm-source], [libvt mode reconciliation](../project/adr/0006-charset-designations-and-single-truth-mode-reconciliation.md) |
 | Synchronized publication | 8 | Working versus committed rows, cursor, history, title and appearance across holds and releases. [Synchronized output][fire-sync] |
-| Snapshots and replica recovery | 18 | Immutable saved views, applying dirty rows, restoring after reset or a foreign token, history eviction and full resync. [Snapshots and scrollback](snapshots.md) |
+| Snapshots and replica recovery | 19 | Immutable saved views, applying dirty rows, following working and committed tokens through successive edits, history eviction and full resync. [Snapshots and scrollback](snapshots.md) |
 
 CUP places the cursor at wire position (2, 4). CUD moves it two rows down.
 Subtract one from each wire coordinate to get libvt's zero-based position.
@@ -256,6 +256,9 @@ checkout. Both delivery schedules failed at the named check for each fault.
 | Leave alternate rows intact on `?1047l` | `buffer-1047-exit-clears-alternate`, `return-primary.alternate_buffer_rows` |
 | Ignore synchronized-output release | `publication-holds-title-while-working-metadata-changes`, `release-title.committed_title` |
 | Skip copying changed rows into the replica | `delta-one-dirty-row-with-restored-cursor`, `after.rows` |
+| Return the previous token after a working edit or a committed publication | `test_fire_incremental_token_tracks_each_view`, `working_read_again` or `published_read_again` |
+| Skip copying a repainted row when the word stays the same | `test_fire_incremental_token_tracks_each_view`, `repainted_replica_ink` |
+| Leave an empty hyperlink on the cell after closing OSC 8 | `rendition-osc8-sgr-reset-keeps-link-until-osc8-close`, `exercise.cell[0,2].has_hyperlink` |
 
 Each case writes `fire.json` to its pytest temporary directory, including
 successful runs and the two fault controls. The file records the profile,
@@ -283,16 +286,13 @@ $ uv run pytest \
     'tests/test_fire.py::test_fire_working_and_committed_frames[one-byte]'
 ```
 
-[fire-cases]: https://github.com/tmux-python/libvt/blob/HEAD/tests/test_fire.py
-[fire-vectors]: https://github.com/tmux-python/libvt/blob/HEAD/tests/fire_vectors.py
-[fire-protocol-vectors]: https://github.com/tmux-python/libvt/blob/HEAD/tests/fire_protocol_vectors.py
-[fire-state-vectors]: https://github.com/tmux-python/libvt/blob/HEAD/tests/fire_state_vectors.py
+[fire-color-scheme]: https://github.com/contour-terminal/contour/blob/d5541aa85daa1b5df77e90eb91f159cc91f12a61/docs/vt-extensions/color-palette-update-notifications.md
 [fire-ansi-parser]: https://vt100.net/emu/dec_ansi_parser
 [fire-ecma48]: https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf
 [fire-graphemes]: https://www.unicode.org/reports/tr29/tr29-47.html
 [fire-sync]: https://github.com/contour-terminal/contour/blob/d5541aa85daa1b5df77e90eb91f159cc91f12a61/docs/vt-extensions/synchronized-output.md
 [fire-t416]: https://www.itu.int/rec/T-REC-T.416-199303-I/en
-[fire-underlines]: https://sw.kovidgoyal.net/kitty/underlines/
+[fire-underlines]: https://github.com/wezterm/wezterm/blob/20240203-110809-5046fc22/docs/escape-sequences.md#graphic-rendition-sgr
 [fire-utf8]: https://github.com/whatwg/encoding/blob/7d2e3e08e11f57ba1b080390b490d53648c6f69c/encoding.bs
 [fire-width]: https://www.unicode.org/reports/tr11/tr11-44.html
 [fire-xterm]: https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-The-Alternate-Screen-Buffer

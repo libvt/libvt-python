@@ -173,6 +173,7 @@ def _cell_state(cell: Cell) -> dict[str, _Value]:
         "hidden": style.hidden,
         "strikethrough": style.strikethrough,
         "overline": style.overline,
+        "has_hyperlink": cell.hyperlink is not None,
         "link_uri": cell.hyperlink.uri if cell.hyperlink else "",
         "link_id": cell.hyperlink.id if cell.hyperlink else "",
     }
@@ -286,9 +287,16 @@ def test_fire_delta(attempt: _Attempt, case: DeltaCase) -> None:
     delta = terminal.changes_since(initial.token, view=case.view)
     delta.apply_rows(history, viewport)
     after = _replica_state(delta.snapshot, history, viewport) | _delta_state(delta)
+    after["repeated_read_changed"] = terminal.changes_since(
+        delta.token, view=case.view
+    ).has_changes
     saved = _state(initial.snapshot)
 
-    expected: dict[str, _Value] = {"reason": "none", "full_resync": False} | case.after
+    expected: dict[str, _Value] = {
+        "reason": "none",
+        "full_resync": False,
+        "repeated_read_changed": False,
+    } | case.after
     assert (
         attempt.differences(
             {f"before.{key}": value for key, value in case.before.items()}
@@ -299,6 +307,71 @@ def test_fire_delta(attempt: _Attempt, case: DeltaCase) -> None:
             | {f"after.{key}": value for key, value in after.items()},
         )
         == {}
+    )
+
+
+def test_fire_incremental_token_tracks_each_view(attempt: _Attempt) -> None:
+    """Resume two consumers after each has read a different set of changes."""
+    terminal = libvt.Terminal(rows=2, cols=8, profile=DEFAULT_PROFILE)
+    attempt.feed(terminal, "initial_rows", b"\x1b[31mink\r\nlog")
+    working_start = terminal.sync_token(view="working")
+    initial = terminal.changes_since(view="committed")
+    history: list[RowView] = []
+    viewport: list[RowView] = []
+    initial.apply_rows(history, viewport)
+
+    attempt.feed(terminal, "hold_and_edit_first_row", b"\x1b[?2026h\x1b[1;1Hoak")
+    first = terminal.changes_since(working_start, view="working")
+    attempt.expect("working_first_rows", expected=(0,), actual=first.dirty_rows)
+    attempt.expect(
+        "committed_during_hold",
+        expected=False,
+        actual=terminal.changes_since(initial.token).has_changes,
+    )
+    attempt.expect(
+        "working_read_again",
+        expected=False,
+        actual=terminal.changes_since(first.token, view="working").has_changes,
+    )
+
+    attempt.feed(terminal, "edit_second_row", b"\x1b[2;1Hmap")
+    second = terminal.changes_since(first.token, view="working")
+    attempt.expect("working_next_rows", expected=(1,), actual=second.dirty_rows)
+    attempt.expect(
+        "working_text", expected=("oak", "map"), actual=second.snapshot.lines
+    )
+
+    attempt.feed(terminal, "publish_both_edits", _RELEASE)
+    published = terminal.changes_since(initial.token)
+    published.apply_rows(history, viewport)
+    attempt.expect("published_rows", expected=(0, 1), actual=published.dirty_rows)
+    attempt.expect(
+        "published_replica_ink",
+        expected="ansi:1",
+        actual=_color(viewport[0][0].style.fg),
+    )
+    attempt.expect(
+        "published_read_again",
+        expected=False,
+        actual=terminal.changes_since(published.token).has_changes,
+    )
+
+    attempt.feed(terminal, "repaint_same_word", b"\x1b[1;1H\x1b[32moak")
+    latest = terminal.changes_since(published.token)
+    latest.apply_rows(history, viewport)
+    attempt.expect("published_next_rows", expected=(0,), actual=latest.dirty_rows)
+    attempt.expect(
+        "published_text", expected=("oak", "map"), actual=latest.snapshot.lines
+    )
+    attempt.expect(
+        "repainted_replica_ink",
+        expected="ansi:2",
+        actual=_color(viewport[0][0].style.fg),
+    )
+    attempt.expect(
+        "saved_snapshot_ink",
+        expected="ansi:1",
+        actual=_color(published.snapshot[0, 0].style.fg),
     )
 
 
