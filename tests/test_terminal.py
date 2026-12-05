@@ -1614,3 +1614,56 @@ def test_rep_ghostty_soft_and_hard_reset() -> None:
         terminal = libvt.Terminal(rows=2, cols=8, profile=GHOSTTY_PROFILE)
         terminal.feed(b"ab" + reset + b"\x1b[2b")
         assert terminal.lines[0] == expected
+
+
+@pytest.mark.parametrize("tab", [b"\t", b"\x1b[I", b"\x1b[2I"])
+@pytest.mark.parametrize(("cols", "text"), [(1, "A"), (5, "123界")])
+def test_forward_tab_preserves_pending_wrap(tab: bytes, cols: int, text: str) -> None:
+    """A tab at the last column leaves the next printable on the next row."""
+    for profile in (GHOSTTY_PROFILE, XTERM_PROFILE, TMUX_PROFILE):
+        for split in (False, True):
+            terminal = libvt.Terminal(rows=2, cols=cols, profile=profile)
+            wire = b"\x1b[32m" + text.encode()
+            for part in [bytes((b,)) for b in wire] if split else [wire]:
+                terminal.feed(part)
+            before = terminal.committed
+            for part in [bytes((b,)) for b in tab] if split else [tab]:
+                terminal.feed(part)
+            assert (terminal.cursor.col, terminal.cursor.pending_wrap) == (
+                cols - 1,
+                True,
+            )
+            terminal.feed(b"\x1b[31mX")
+            after = terminal.committed
+            assert after.lines == (text, "X")
+            assert (after.cursor.row, after.cursor.col) == (1, min(1, cols - 1))
+            assert (after[0].wrapped, after[1].wrapped) == (True, False)
+            assert [cell.style.fg for cell in after[0]] == [2] * cols
+            assert (after[1, 0].style.fg, before.lines) == (1, (text, ""))
+
+
+@pytest.mark.parametrize("tab", [b"\t", b"\x1b[I"])
+def test_forward_tab_moves_before_the_margin(tab: bytes) -> None:
+    """Moving to the tab stop does not arm a pending wrap."""
+    terminal = libvt.Terminal(rows=2, cols=12, profile=GHOSTTY_PROFILE)
+    terminal.feed(b"abc" + tab)
+    assert (terminal.cursor.row, terminal.cursor.col, terminal.cursor.pending_wrap) == (
+        0,
+        8,
+        False,
+    )
+    terminal.feed(b"X")
+    assert terminal.lines == ("abc     X", "")
+
+
+@pytest.mark.parametrize(
+    ("profile", "keeps"),
+    [(GHOSTTY_PROFILE, True), (XTERM_PROFILE, True), (TMUX_PROFILE, False)],
+)
+def test_backward_tab_uses_the_host_wrap_latch(profile: Profile, keeps: bool) -> None:
+    """The host chooses whether a backward tab cancels deferred wrapping."""
+    terminal = libvt.Terminal(rows=2, cols=12, profile=profile)
+    terminal.feed(b"123456789abz\x1b[Z")
+    assert (terminal.cursor.col, terminal.cursor.pending_wrap) == (8, keeps)
+    terminal.feed(b"X")
+    assert terminal.lines == (("123456789abz", "X") if keeps else ("12345678Xabz", ""))

@@ -4631,6 +4631,20 @@ class Terminal:
             self._cluster_state = next_state
             self._cluster_len = len(ch_full)
 
+    def _forward_tab(self, scr: Screen, count: int, right: int) -> None:
+        """Move to a tab stop, retaining a pending wrap at the right margin."""
+        start = scr._cur_col
+        limit = right if start <= right else scr.cols - 1
+        col = start
+        for _ in range(count):
+            if col >= limit:
+                break
+            col = next(
+                (stop for stop in scr._tabstops_sorted if col < stop <= limit), limit
+            )
+        if col != start:
+            self._set_cursor(scr, scr._cur_row, col)
+
     def _cursor_left(self, scr: Screen, count: int, *, is_backspace: bool) -> None:
         _, top, left, right = (
             scr.scroll_region.bottom,
@@ -4677,16 +4691,7 @@ class Terminal:
         elif byte == 0x08:  # BS
             self._cursor_left(scr, 1, is_backspace=True)
         elif byte == 0x09:  # HT
-            ceil = right if scr._cur_col <= right else scr.cols - 1
-            nxt = next(
-                (
-                    t_col
-                    for t_col in scr._tabstops_sorted
-                    if scr._cur_col < t_col <= ceil
-                ),
-                ceil,
-            )
-            self._set_cursor(scr, scr._cur_row, nxt, pending_wrap=False)
+            self._forward_tab(scr, 1, right)
         elif byte in (0x0A, 0x0B, 0x0C):  # LF, VT, FF
             self._linefeed(scr, carriage_return=self._modes.is_set(Mode.LNM))
         elif byte == 0x0D:  # CR
@@ -5873,17 +5878,7 @@ class Terminal:
                 target_c = min(scr.cols - 1, col_1 - 1)
             self._set_cursor(scr, c_row, max(0, target_c))
         elif ch_final == "I":  # CHT (Cursor Forward Tabulation)
-            count = params.get(0, 1)
-            ceil = right if c_col <= right else scr.cols - 1
-            col_iter = c_col
-            for _ in range(count):
-                col_iter = next(
-                    (t_c for t_c in scr._tabstops_sorted if col_iter < t_c <= ceil),
-                    ceil,
-                )
-                if col_iter >= ceil:
-                    break
-            self._set_cursor(scr, c_row, col_iter, pending_wrap=False)
+            self._forward_tab(scr, params.get(0, 1), right)
         elif ch_final == "Z":  # CBT (Cursor Backward Tabulation)
             count = params.get(0, 1)
             floor = left if c_col >= left else 0
@@ -5895,7 +5890,10 @@ class Terminal:
                 col_iter = prev_tabs[-1] if prev_tabs else floor
                 if col_iter <= floor:
                     break
-            self._set_cursor(scr, c_row, col_iter, pending_wrap=False)
+            pending = (
+                scr._pending_wrap and self._profile.screen.cbt_preserves_pending_wrap
+            )
+            self._set_cursor(scr, c_row, col_iter, pending_wrap=pending)
         elif ch_final == "a":  # HPR
             if not self._profile.screen.hpr_vpr_enabled:
                 return

@@ -55,7 +55,10 @@ GHOSTTY_PROFILE: Profile = Profile(
     queries=QueryBehavior(
         xtsmgraphics_enabled=False,
     ),
-    screen=ScreenBehavior(rep_uses_last_graphic=True),
+    screen=ScreenBehavior(
+        cbt_preserves_pending_wrap=True,
+        rep_uses_last_graphic=True,
+    ),
 )
 
 #: ``Kitty`` host terminal profile (CSI u keyboard stack, XTGETTCAP, reflow).
@@ -93,6 +96,7 @@ XTERM_PROFILE: Profile = Profile(
     screen=ScreenBehavior(
         reflow_on_resize=False,
         ed3_clears_scrollback_on_alt=True,
+        cbt_preserves_pending_wrap=True,
     ),
     input=InputBehavior(
         kitty_keyboard_enabled=False,

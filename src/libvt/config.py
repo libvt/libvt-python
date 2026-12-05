@@ -183,6 +183,8 @@ class ScreenBehavior:
         When ``True``, ``pending_wrap`` treats the cursor as occupying phantom
         column ``cols`` across ``EL``/``ED``, ``ECH``/``ICH``/``DCH``, vertical
         motions, ``DECRC``, ``CPR``, and ``CUB`` / ``BS``.
+    cbt_preserves_pending_wrap : bool
+        Keep a deferred line wrap when cursor backward tabulation moves the cursor.
     reflow_on_resize : bool
         Default reflow behavior for :meth:`~libvt.terminal.Terminal.resize`
         when ``reflow=None``.
@@ -260,6 +262,7 @@ class ScreenBehavior:
     """
 
     pending_wrap_phantom_col: bool = False
+    cbt_preserves_pending_wrap: bool = False
     reflow_on_resize: bool = True
     ed3_clears_scrollback_on_alt: bool = False
     ed2_scrolls_primary_to_history: bool = False
