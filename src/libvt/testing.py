@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import bisect
 import collections.abc
+import contextvars
 import difflib
 import inspect
 import itertools
@@ -17,8 +19,10 @@ from dataclasses import dataclass, field
 from libvt._ucd import (
     WidthRole,
     display_width,
+    init_cluster_state,
     sanitize_terminal_text,
     segment_graphemes,
+    step_cluster,
 )
 from libvt.codec import format_explain
 from libvt.config import DEFAULT_PROFILE, Profile, UnicodeBehavior
@@ -55,6 +59,29 @@ def _box_row_cells(row: RowView) -> list[str]:
             cells.append(sanitize_terminal_text(cell.text))
     cells.extend([" "] * (width - len(cells)))
     return cells
+
+
+def _segment_expected(text: str, *, mode_2027: bool = True) -> list[str]:
+    """Segment *text* into UAX #29 clusters or legacy-mode glyphs."""
+    if not text:
+        return []
+    if mode_2027:
+        return segment_graphemes(text)
+    clusters: list[str] = []
+    buf: list[str] = [text[0]]
+    state = init_cluster_state(ord(text[0]), mode_2027=False)
+    for ch in text[1:]:
+        cp = ord(ch)
+        extends, next_state, _ = step_cluster(state, cp, mode_2027=False)
+        if extends:
+            buf.append(ch)
+            state = next_state
+        else:
+            clusters.append("".join(buf))
+            buf = [ch]
+            state = init_cluster_state(cp, mode_2027=False)
+    clusters.append("".join(buf))
+    return clusters
 
 
 def _pad_expected_line(
@@ -102,7 +129,7 @@ def _pad_expected_line(
     sanitized = sanitize_terminal_text(line)
     out: list[str] = []
     cols_used = 0
-    for cluster in segment_graphemes(sanitized):
+    for cluster in _segment_expected(sanitized, mode_2027=mode_2027):
         cw = display_width(cluster, mode_2027=mode_2027, profile=profile)
         if cols_used + cw > width:
             break
@@ -187,25 +214,111 @@ def format_flight_recorder(target: Terminal) -> str:
     return "\n".join(lines)
 
 
+type _MismatchObserver = collections.abc.Callable[
+    [ScreenAssertionError, Terminal | Snapshot, Snapshot, list[str] | None, str | None],
+    None,
+]
+_mismatch_observer: contextvars.ContextVar[_MismatchObserver | None] = (
+    contextvars.ContextVar("_mismatch_observer", default=None)
+)
+
+
 def _raise_mismatch(
     target: Terminal | Snapshot,
     snap: Snapshot,
     expected_box: str,
     actual_box: str,
     cursor: tuple[int, int] | None,
+    *,
+    expected: list[str] | None = None,
+    difference: str | None = None,
 ) -> None:
     details = [
         "Screen state mismatch:",
         f"cursor actual=({snap.cursor.row}, {snap.cursor.col})"
         + (f" expected={cursor}" if cursor is not None else ""),
-        "Expected:",
-        expected_box,
-        "Actual:",
-        actual_box,
     ]
+    if difference is not None:
+        details.append(difference)
+    details.extend(("Expected:", expected_box, "Actual:", actual_box))
     if isinstance(target, Terminal):
         details.append(format_flight_recorder(target))
-    raise ScreenAssertionError("\n".join(details))
+    error = ScreenAssertionError("\n".join(details))
+    observer = _mismatch_observer.get()
+    if observer is not None:
+        observer(error, target, snap, expected, difference)
+    raise error
+
+
+def _first_screen_difference(
+    snap: Snapshot,
+    expected: list[str],
+    actual: list[str],
+    cursor: tuple[int, int] | None,
+) -> str | None:
+    for row, (exp, act) in enumerate(itertools.zip_longest(expected, actual)):
+        if exp == act:
+            continue
+        if exp is None or act is None:
+            boundary = " beyond the viewport" if row >= snap.rows else ""
+            return (
+                f"First difference at row {row}{boundary}: "
+                f"expected {exp!r}, actual {act!r}"
+            )
+
+        offset = next(
+            index
+            for index, (left, right) in enumerate(itertools.zip_longest(exp, act))
+            if left != right
+        )
+        expected_glyphs = _segment_expected(
+            exp, mode_2027=Mode.GRAPHEME_CLUSTERING in snap.modes
+        )
+        row_view = snap[row]
+        actual_cells = [
+            (column, glyph)
+            for column in range(row_view.text_used)
+            if (glyph := row_view[column].text)
+        ]
+        expected_starts = list(
+            itertools.accumulate(map(len, expected_glyphs), initial=0)
+        )
+        actual_starts = list(
+            itertools.accumulate((len(glyph) for _, glyph in actual_cells), initial=0)
+        )
+        # A difference inside either glyph starts at its first character.
+        # Look up both labels at that shared position in the literal prefix.
+        start = min(
+            expected_starts[bisect.bisect_right(expected_starts, offset) - 1],
+            actual_starts[bisect.bisect_right(actual_starts, offset) - 1],
+        )
+        expected_index = bisect.bisect_right(expected_starts, start) - 1
+        actual_index = bisect.bisect_right(actual_starts, start) - 1
+        expected_cell = (
+            repr(expected_glyphs[expected_index])
+            if expected_index < len(expected_glyphs)
+            else "padding"
+        )
+        if actual_index < len(actual_cells):
+            column, glyph = actual_cells[actual_index]
+            actual_cell = repr(glyph)
+        else:
+            column = row_view.text_used
+            if column and row_view[column - 1].width_role == WidthRole.SPACER_HEAD:
+                column -= 1
+            actual_cell = "outside the viewport" if column >= snap.cols else "padding"
+
+        return (
+            f"First difference at row {row}, column {column}: "
+            f"expected {expected_cell}, actual {actual_cell}"
+        )
+
+    if cursor is not None:
+        return (
+            f"Cursor differs: expected {cursor}, "
+            f"actual ({snap.cursor.row}, {snap.cursor.col})"
+        )
+    return None
 
 
 def assert_screen(
@@ -226,7 +339,7 @@ def assert_screen(
         Live terminal or immutable snapshot under test.
     expected : str | Sequence[str]
         Expected visible text (dedented when passed as a multi-line string)
-        or explicit sequence of right-trimmed row strings.
+        or a sequence of row strings. Include spaces written by the program.
     cursor : tuple[int, int] | None, optional
         Expected zero-based ``(row, col)`` cursor coordinates, if checked.
 
@@ -283,7 +396,15 @@ def assert_screen(
         )
         exp_box_lines.append(f"│{padded}│")
     exp_box_lines.append(f"└{exp_border}┘")
-    _raise_mismatch(target, snap, "\n".join(exp_box_lines), actual_box, cursor)
+    _raise_mismatch(
+        target,
+        snap,
+        "\n".join(exp_box_lines),
+        actual_box,
+        cursor,
+        expected=exp_lines,
+        difference=_first_screen_difference(snap, exp_lines, act_lines, cursor),
+    )
 
 
 def assert_screen_box(

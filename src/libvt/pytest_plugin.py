@@ -9,14 +9,162 @@ import pytest
 
 if t.TYPE_CHECKING:
     import collections.abc
+    import contextlib
     import os
+    import pathlib
+    import weakref
 
+    from libvt._replay import _ReplayArtifact, _ReplayCapture
     from libvt.aio import PtySession, TtyMode
     from libvt.config import Limits, Policy, Profile
     from libvt.events import Event
+    from libvt.exc import ScreenAssertionError
     from libvt.parser import Parser, ParserEncoding
     from libvt.recorder import FlightRecorder, TerminalRecorder
+    from libvt.snapshot import Snapshot
     from libvt.terminal import Terminal
+
+
+_replay_terminals = pytest.StashKey[dict["Terminal", "_ReplayCapture"]]()
+_replay_assertions = pytest.StashKey[
+    "weakref.WeakKeyDictionary[ScreenAssertionError, _ReplayArtifact]"
+]()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register the opt-in terminal failure artifact directory."""
+    parser.addoption(
+        "--vt-replay-dir",
+        metavar="DIR",
+        help="Write libvt terminal replay artifacts for failing tests to DIR",
+    )
+
+
+def _enable_replay(
+    request: pytest.FixtureRequest,
+    term: Terminal,
+    scrollback: int,
+    *,
+    supported: bool = True,
+) -> Terminal:
+    if request.config.getoption("--vt-replay-dir", default=None):
+        from libvt._replay import _ReplayCapture
+
+        capture = _ReplayCapture(
+            term.rows,
+            term.cols,
+            scrollback,
+            encoding=term.encoding,
+            supported=supported,
+        )
+        if capture.incomplete is None:
+            term._attach_recorder(capture)
+        request.node.stash.setdefault(_replay_terminals, {})[term] = capture
+    return term
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(
+    item: pytest.Item,
+) -> collections.abc.Generator[None, None, None]:
+    """Observe screen assertions during an opted-in test call."""
+    if not item.config.getoption("--vt-replay-dir", default=None):
+        yield
+        return
+
+    import weakref
+
+    from libvt.terminal import Terminal
+    from libvt.testing import _mismatch_observer
+
+    terminals = item.stash.setdefault(_replay_terminals, {})
+    assertions: weakref.WeakKeyDictionary[ScreenAssertionError, _ReplayArtifact] = (
+        weakref.WeakKeyDictionary()
+    )
+    item.stash[_replay_assertions] = assertions
+
+    def observe(
+        error: ScreenAssertionError,
+        target: Terminal | Snapshot,
+        snap: Snapshot,
+        expected: list[str] | None,
+        difference: str | None,
+    ) -> None:
+        if (
+            isinstance(target, Terminal)
+            and (capture := terminals.get(target)) is not None
+        ):
+            assertions[error] = capture.artifact(snap, expected, difference)
+
+    token = _mismatch_observer.set(observe)
+    try:
+        yield
+    finally:
+        _mismatch_observer.reset(token)
+
+
+def _write_replay(directory: pathlib.Path, artifact: _ReplayArtifact) -> pathlib.Path:
+    import json
+    import pathlib
+    import tempfile
+
+    pending: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="libvt-",
+            suffix=".part",
+            dir=directory,
+            delete=False,
+        ) as stream:
+            pending = pathlib.Path(stream.name)
+            json.dump(artifact, stream)
+        return pending.replace(pending.with_suffix(".json"))
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> collections.abc.Generator[None, pytest.TestReport, pytest.TestReport]:
+    """Write terminal traces after a failed test call."""
+    report = yield
+    directory: str | None = item.config.getoption("--vt-replay-dir", default=None)
+    terminals = item.stash.get(_replay_terminals, None)
+    if not (directory and terminals and report.failed and call.when == "call"):
+        return report
+
+    import pathlib
+
+    from libvt._replay import _verify_capture
+    from libvt.exc import ScreenAssertionError
+
+    assertions = item.stash.get(_replay_assertions, None)
+    error = call.excinfo.value if call.excinfo is not None else None
+    artifact = (
+        assertions.get(error)
+        if assertions is not None and isinstance(error, ScreenAssertionError)
+        else None
+    )
+    artifacts = (
+        [artifact]
+        if artifact is not None
+        else [capture.artifact(term.snapshot()) for term, capture in terminals.items()]
+    )
+    paths: list[str] = []
+    try:
+        out = pathlib.Path(directory).resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        for item_artifact in artifacts:
+            _verify_capture(item_artifact)
+            paths.append(str(_write_replay(out, item_artifact)))
+    except OSError as exc:
+        paths.append(f"Could not write replay: {exc}")
+    report.sections.append(("libvt replay", "\n".join(paths)))
+    return report
 
 
 class TerminalFactory(t.Protocol):
@@ -65,10 +213,6 @@ class PtyFactory(t.Protocol):
         """Open a POSIX PTY subprocess session."""
 
 
-if t.TYPE_CHECKING:
-    import contextlib
-
-
 @pytest.fixture
 def vt_recorder() -> FlightRecorder:
     r"""Return a fresh 4 KiB :class:`~libvt.recorder.FlightRecorder`.
@@ -93,7 +237,9 @@ def vt_recorder() -> FlightRecorder:
 
 
 @pytest.fixture
-def vt_terminal(vt_recorder: FlightRecorder) -> Terminal:
+def vt_terminal(
+    vt_recorder: FlightRecorder, request: pytest.FixtureRequest
+) -> Terminal:
     r"""Return a fresh ``24x80`` :class:`~libvt.terminal.Terminal` with recorder.
 
     Returns
@@ -111,11 +257,13 @@ def vt_terminal(vt_recorder: FlightRecorder) -> Terminal:
     """
     from libvt.terminal import Terminal
 
-    return Terminal(rows=24, cols=80, recorder=vt_recorder)
+    return _enable_replay(
+        request, Terminal(rows=24, cols=80, recorder=vt_recorder), 2_000
+    )
 
 
 @pytest.fixture
-def vt_factory() -> TerminalFactory:
+def vt_factory(request: pytest.FixtureRequest) -> TerminalFactory:
     r"""Return a typed factory creating :class:`~libvt.terminal.Terminal` instances.
 
     Returns
@@ -148,7 +296,7 @@ def vt_factory() -> TerminalFactory:
         record_events: bool = False,
         recorder: TerminalRecorder | None = None,
     ) -> Terminal:
-        return Terminal(
+        term = Terminal(
             rows=rows,
             cols=cols,
             scrollback=scrollback,
@@ -159,6 +307,17 @@ def vt_factory() -> TerminalFactory:
             encoding=encoding,
             record_events=record_events,
             recorder=recorder,
+        )
+        return _enable_replay(
+            request,
+            term,
+            scrollback,
+            supported=(
+                profile == DEFAULT_PROFILE
+                and policy == DEFAULT_POLICY
+                and limits == DEFAULT_LIMITS
+                and on_event is None
+            ),
         )
 
     return _make
@@ -185,7 +344,7 @@ def vt_parser() -> Parser:
 
 
 @pytest.fixture
-def vt_pty() -> PtyFactory:
+def vt_pty(request: pytest.FixtureRequest) -> PtyFactory:
     """Return a POSIX :func:`~libvt.aio.open_pty` factory (skips on Windows).
 
     Returns
@@ -197,10 +356,13 @@ def vt_pty() -> PtyFactory:
     if sys.platform == "win32":
         pytest.skip("vt_pty requires POSIX pty.openpty()")
 
+    import contextlib
+
     from libvt.aio import open_pty
     from libvt.config import DEFAULT_LIMITS, DEFAULT_POLICY, DEFAULT_PROFILE
 
-    def _spawn(
+    @contextlib.asynccontextmanager
+    async def _spawn(
         argv: collections.abc.Sequence[str],
         *,
         rows: int = 24,
@@ -218,8 +380,8 @@ def vt_pty() -> PtyFactory:
         sync_timeout: float = 1.0,
         write_high_water: int | None = None,
         max_write_buffer: int = 16_777_216,
-    ) -> contextlib.AbstractAsyncContextManager[PtySession]:
-        return open_pty(
+    ) -> collections.abc.AsyncGenerator[PtySession]:
+        async with open_pty(
             argv,
             rows=rows,
             cols=cols,
@@ -236,7 +398,19 @@ def vt_pty() -> PtyFactory:
             sync_timeout=sync_timeout,
             write_high_water=write_high_water,
             max_write_buffer=max_write_buffer,
-        )
+        ) as session:
+            # The reader is registered; its first callback runs at the next yield.
+            _enable_replay(
+                request,
+                session.terminal,
+                scrollback,
+                supported=(
+                    profile == DEFAULT_PROFILE
+                    and policy == DEFAULT_POLICY
+                    and limits == DEFAULT_LIMITS
+                ),
+            )
+            yield session
 
     return _spawn
 
