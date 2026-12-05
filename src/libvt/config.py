@@ -205,6 +205,9 @@ class ScreenBehavior:
     rep_wraps : bool
         When ``True``, ``REP`` (``CSI Ps b``) autowraps across the right
         margin; when ``False``, ``REP`` halts at phantom column ``cols``.
+    rep_uses_last_graphic : bool
+        Repeat the last spacing character across intervening controls, until a
+        hard reset. When false, an intervening control clears the REP source.
     default_g1_charset : Charset
         Initial ``G1`` character-set designation on startup and ``RIS``.
     decstr_enabled : bool
@@ -264,6 +267,7 @@ class ScreenBehavior:
     hpr_vpr_enabled: bool = True
     il_dl_resets_col: bool = True
     rep_wraps: bool = True
+    rep_uses_last_graphic: bool = False
     default_g1_charset: Charset = "B"
     decstr_enabled: bool = True
     declrmm_enabled: bool = True
