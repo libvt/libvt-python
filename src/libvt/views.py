@@ -29,6 +29,7 @@ if t.TYPE_CHECKING:
     from libvt.screen import Screen
 
 _ITEM0 = operator.itemgetter(0)
+_EMPTY_ROW = FrozenRow(text="", cols=0)
 
 
 class CursorShape(enum.StrEnum):
@@ -212,7 +213,44 @@ def _slice_indices(s: slice, length: int) -> range:
     if step != 1:
         msg = "grid slices only support step=1"
         raise ValueError(msg)
+    return range(start, max(start, stop))
+
+
+def _normalize_range(span: range, *, axis: str) -> range:
+    if span.step != 1:
+        msg = f"{axis} range only supports step=1"
+        raise ValueError(msg)
+    if span.start < 0 or span.stop < 0:
+        msg = f"{axis} range bounds must be non-negative, got {span!r}"
+        raise ValueError(msg)
+    if span.stop < span.start:
+        return range(span.start, span.start)
+    return span
+
+
+def _clip_range(span: range, limit: int) -> range:
+    start = min(span.start, limit)
+    stop = max(start, min(span.stop, limit))
+    if start == span.start and stop == span.stop:
+        return span
     return range(start, stop)
+
+
+def _validate_region_binding(
+    *,
+    screen: Screen | None,
+    live: bool | None,
+    row_range: range | None,
+) -> None:
+    if screen is not None and live is False:
+        msg = "live=False cannot be combined with screen"
+        raise ValueError(msg)
+    if screen is None and live is True:
+        msg = "live=True requires screen"
+        raise ValueError(msg)
+    if screen is None and row_range is not None:
+        msg = "row_range requires screen"
+        raise ValueError(msg)
 
 
 def _frozen_row_runs(
@@ -519,9 +557,10 @@ def _format_display_row(row: RowLike, start_c: int, stop_c: int) -> str:
 class RowView(collections.abc.Sequence[Cell]):
     r"""Read-only sequence view over one live viewport or scrollback row.
 
-    A whole live row follows its backing row's width. A slice retains its
-    selected columns and clips them to the live width. Frozen rows keep their
-    captured width.
+    A live row resolves its viewport row index on each read and clips to the
+    live screen dimensions, appearing empty while the screen is shorter than
+    its row index. A slice retains its selected columns and clips them to the
+    live width. Frozen rows keep their captured width.
 
     Examples
     --------
@@ -542,22 +581,30 @@ class RowView(collections.abc.Sequence[Cell]):
         screen: Screen | None = None,
         row_idx: int = -1,
     ) -> None:
-        self._row = row
+        if screen is not None and row_idx < 0:
+            msg = f"row_idx must be non-negative when screen is provided, got {row_idx}"
+            raise ValueError(msg)
+        self._row: RowLike = _EMPTY_ROW if screen is not None else row
         self._screen = screen
         self._row_idx = row_idx
-        self._col_range = col_range
+        self._col_range = (
+            None if col_range is None else _normalize_range(col_range, axis="col")
+        )
 
     def _current_row(self) -> RowLike:
-        if self._screen is not None and 0 <= self._row_idx < len(self._screen._rows):
-            return self._screen._rows[self._row_idx]
+        if self._screen is not None:
+            rows = self._screen._rows
+            if 0 <= self._row_idx < len(rows):
+                return rows[self._row_idx]
+            return _EMPTY_ROW
         return self._row
 
     def _columns_for(self, row: RowLike) -> range:
         cols = self._col_range
         if cols is None:
             return range(row.cols)
-        if isinstance(row, _Row) and cols.stop > row.cols:
-            return range(cols.start, row.cols, cols.step)
+        if self._screen is not None or isinstance(row, _Row):
+            return _clip_range(cols, row.cols)
         return cols
 
     @property
@@ -894,8 +941,11 @@ class _HistoryView(collections.abc.Sequence[RowView]):
 class RegionView(collections.abc.Sequence[RowView]):
     r"""Read-only 2D rectangular slice view over ``(rows, cols)``.
 
-    A live region follows the width of its retained rows. Regions from a
-    snapshot or its viewport use the geometry captured with the frame.
+    A live region resolves its selected viewport coordinates from the live
+    :class:`~libvt.screen.Screen` on each read, staying aligned across scrolls,
+    reflows, and resizes while clipping to the current dimensions. Regions from
+    a snapshot or its viewport keep the rows and geometry captured with the
+    frame.
 
     Examples
     --------
@@ -913,7 +963,13 @@ class RegionView(collections.abc.Sequence[RowView]):
       r0[0..6]: bold
     """
 
-    __slots__ = ("_col_range", "_live_rows", "_parent_cols", "_rows")
+    __slots__ = (
+        "_col_range",
+        "_parent_cols",
+        "_row_range",
+        "_rows",
+        "_screen",
+    )
 
     def __init__(
         self,
@@ -921,36 +977,93 @@ class RegionView(collections.abc.Sequence[RowView]):
         col_range: range,
         *,
         parent_cols: int | None = None,
-        live: bool = True,
+        live: bool | None = None,
+        screen: Screen | None = None,
+        row_range: range | None = None,
     ) -> None:
+        """Create a rectangular view over live screen coordinates or frozen rows.
+
+        Parameters
+        ----------
+        rows : collections.abc.Sequence[RowLike]
+            Captured rows backing a frozen region. Ignored when *screen* is
+            provided.
+        col_range : range
+            Contiguous (``step == 1``), non-negative source column range.
+            Empty ranges with ``stop < start`` canonicalize to
+            ``range(start, start)``.
+        parent_cols : int | None, optional
+            Source grid width for a frozen region; defaults to the widest row
+            in *rows* or ``col_range.stop``. Ignored when *screen* is provided.
+        live : bool | None, optional
+            Whether the region tracks a live :class:`~libvt.screen.Screen`.
+            Defaults to ``screen is not None``. Passing ``live=False`` with
+            *screen* or ``live=True`` without *screen* raises
+            :exc:`ValueError`.
+        screen : Screen | None, optional
+            Live :class:`~libvt.screen.Screen` queried on each read.
+        row_range : range | None, optional
+            Contiguous (``step == 1``), non-negative source row range on
+            *screen*. Defaults to ``range(screen.rows)`` when *screen* is
+            provided. Passing *row_range* without *screen* raises
+            :exc:`ValueError`.
+
+        Raises
+        ------
+        ValueError
+            If *col_range* or *row_range* has ``step != 1`` or negative
+            bounds, if *live* contradicts *screen*, or if *row_range* is
+            supplied without *screen*.
+        """
+        _validate_region_binding(screen=screen, live=live, row_range=row_range)
+        norm_cols = _normalize_range(col_range, axis="col")
+        self._screen = screen
+        self._col_range = norm_cols
+        if screen is not None:
+            self._row_range: range | None = (
+                range(len(screen._rows))
+                if row_range is None
+                else _normalize_range(row_range, axis="row")
+            )
+            self._rows: tuple[RowLike, ...] = ()
+            self._parent_cols = 0
+            return
+        self._row_range = None
         self._rows = tuple(rows)
-        self._live_rows = (
-            tuple(row for row in self._rows if isinstance(row, _Row)) if live else ()
-        )
-        self._col_range = col_range
         self._parent_cols = (
-            max((row.cols for row in self._rows), default=col_range.stop)
+            max((row.cols for row in self._rows), default=norm_cols.stop)
             if parent_cols is None
             else parent_cols
         )
 
+    def _current_row_range(self) -> range:
+        if self._screen is not None and self._row_range is not None:
+            return _clip_range(self._row_range, len(self._screen._rows))
+        return range(len(self._rows))
+
+    def _current_rows(self) -> collections.abc.Sequence[RowLike]:
+        if self._screen is not None and self._row_range is not None:
+            span = _clip_range(self._row_range, len(self._screen._rows))
+            return self._screen._rows[span.start : span.stop]
+        return self._rows
+
     def _source_width(self) -> int:
-        if self._live_rows:
-            return min(row.cols for row in self._live_rows)
+        if self._screen is not None:
+            return self._screen.cols
         return self._parent_cols
 
     @property
     def columns(self) -> range:
         """Return the selected column coordinates in the source grid."""
         columns = self._col_range
-        if self._live_rows and (width := self._source_width()) < columns.stop:
-            return range(columns.start, width, columns.step)
+        if self._screen is not None:
+            return _clip_range(columns, self._screen.cols)
         return columns
 
     @property
     def rows(self) -> int:
         """Return height of this region in rows."""
-        return len(self._rows)
+        return len(self._current_row_range())
 
     @property
     def cols(self) -> int:
@@ -995,22 +1108,27 @@ class RegionView(collections.abc.Sequence[RowView]):
         ('hello world', 'hell\nrld')
         """
         columns = self.columns
-        if (
-            columns.start == 0
-            and columns.step == 1
-            and columns.stop >= self._source_width()
-        ):
-            return _unwrapped_text(self._rows, visible_cols=len(columns))
+        if not columns:
+            return ""
+        if columns.start == 0 and columns.stop >= self._source_width():
+            return _unwrapped_text(self._current_rows(), visible_cols=len(columns))
         return self.text
 
     def __iter__(self) -> collections.abc.Iterator[RowView]:
         """Iterate over rows using the current rectangular extent."""
         columns = self.columns
+        if self._screen is not None:
+            screen = self._screen
+            span = self._current_row_range()
+            return (
+                RowView(_EMPTY_ROW, columns, screen=screen, row_idx=r_idx)
+                for r_idx in span
+            )
         return (RowView(row, columns) for row in self._rows)
 
     def __len__(self) -> int:
         """Return number of rows in this region."""
-        return len(self._rows)
+        return len(self._current_row_range())
 
     @t.overload
     def __getitem__(self, key: int) -> RowView: ...
@@ -1035,12 +1153,22 @@ class RegionView(collections.abc.Sequence[RowView]):
         key: int | slice | tuple[slice | int, slice | int],
     ) -> RowView | Cell | RegionView:
         """Index a row, single ``(row, col)`` cell, or 2D region view."""
+        if self._screen is not None:
+            span = self._current_row_range()
+            rows = self._screen._rows[span.start : span.stop]
+            return slice_grid(
+                rows,
+                self._screen.cols,
+                key,
+                screen=self._screen,
+                columns=self.columns,
+                row_range=span,
+            )
         return slice_grid(
             self._rows,
-            self._source_width(),
+            self._parent_cols,
             key,
             columns=self.columns,
-            live=bool(self._live_rows),
         )
 
 
@@ -1149,14 +1277,23 @@ def slice_grid(
     *,
     screen: Screen | None = None,
     columns: range | None = None,
-    live: bool = False,
+    row_range: range | None = None,
+    live: bool | None = None,
 ) -> RowView | Cell | RegionView:
     """Index a grid or a rectangular view in its own coordinates."""
+    _validate_region_binding(screen=screen, live=live, row_range=row_range)
     height = len(rows)
+    visible_rows = (
+        range(height) if row_range is None else _normalize_range(row_range, axis="row")
+    )
+    if row_range is not None and len(visible_rows) != height:
+        msg = f"row_range length {len(visible_rows)} does not match {height} rows"
+        raise ValueError(msg)
     if isinstance(key, int):
         nr = _normalize_index(key, height, axis="row")
-        return RowView(rows[nr], columns, screen=screen, row_idx=nr)
-    visible = range(cols) if columns is None else columns
+        row_idx = visible_rows[nr] if screen is not None else -1
+        return RowView(rows[nr], columns, screen=screen, row_idx=row_idx)
+    visible = range(cols) if columns is None else _normalize_range(columns, axis="col")
     r_key, c_key = (key, slice(None)) if isinstance(key, slice) else key
     if isinstance(r_key, int) and isinstance(c_key, int):
         nr = _normalize_index(r_key, height, axis="row")
@@ -1165,10 +1302,12 @@ def slice_grid(
     row_span = _grid_span(r_key, height, axis="row")
     col_span = _grid_span(c_key, len(visible), axis="col")
     return RegionView(
-        rows[row_span],
+        () if screen is not None else rows[row_span],
         visible[col_span],
-        parent_cols=cols,
-        live=screen is not None or live,
+        parent_cols=None if screen is not None else cols,
+        live=live,
+        screen=screen,
+        row_range=visible_rows[row_span] if screen is not None else None,
     )
 
 

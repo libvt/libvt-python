@@ -21,7 +21,7 @@ from libvt.config import DEFAULT_PROFILE, Profile, ScreenBehavior, UnicodeBehavi
 from libvt.events import InBandResize
 from libvt.modes import Mode
 from libvt.profiles import GHOSTTY_PROFILE, XTERM_PROFILE
-from libvt.screen import Cursor, RowView, Screen
+from libvt.screen import Cursor, Screen
 from libvt.style import (
     AnsiColor,
     Color,
@@ -33,6 +33,7 @@ from libvt.style import (
 )
 from libvt.terminal import ResyncReason
 from libvt.testing import serialize_vt_snapshot
+from libvt.views import RegionView, RowView, slice_grid
 
 
 def _assert_grid_invariants(term: libvt.Terminal) -> None:
@@ -1038,6 +1039,627 @@ def test_snapshot_region_shape_uses_frame_geometry(
         for region in (snapshot[:, :], snapshot.viewport(), snapshot.viewport(1)):
             assert region.columns == range(6)
             assert region[:, 1:4].cols == 3
+
+
+@pytest.mark.parametrize("chunk_size", [0, 1])
+def test_retained_live_region_and_nested_crops_track_scroll(chunk_size: int) -> None:
+    """Retained live regions and nested crops follow viewport rows across scrolls."""
+
+    def feed(term: libvt.Terminal, data: bytes) -> None:
+        if chunk_size == 0:
+            term.feed(data)
+            return
+        for idx in range(0, len(data), chunk_size):
+            term.feed(data[idx : idx + chunk_size])
+
+    # Scroll up across retained full region, direct row, and frozen snapshot.
+    repro = libvt.Terminal(rows=3, cols=5)
+    feed(repro, b"A\r\nB\r\nC")
+    region, row, region_row, frozen = (
+        repro[:],
+        repro[0],
+        repro[:][0],
+        repro.committed[:],
+    )
+    feed(repro, b"\r\nD")
+    assert region.lines == repro[:].lines == ("B", "C", "D")
+    assert region.display_lines == repro[:].display_lines == ("B    ", "C    ", "D    ")
+    assert region.text == repro[:].text == "B\nC\nD"
+    assert row.text == region_row.text == "B"
+    assert (repro.cursor.row, repro.cursor.col) == (2, 1)
+    assert frozen.lines == ("A", "B", "C")
+
+    # Styled rows with cropped outer region, nested live crop, scroll up/down, and blit.
+    term = libvt.Terminal(rows=3, cols=6)
+    feed(
+        term,
+        b"0\x1b[31mABCD\x1b[0m5\r\n1\x1b[1;32mEFGH\x1b[0m5\r\n2\x1b[34mIJKL\x1b[0m5",
+    )
+    outer = term[:, 1:5]
+    outer_iter = list(outer)
+    inner = outer[1:3, 1:-1]
+    outer_row1 = outer[1]
+    inner_row0 = inner[0]
+    inner_full = inner_row0.full_row
+    snap = term.committed
+    frozen_outer = snap[:, 1:5]
+    frozen_inner = frozen_outer[1:3, 1:-1]
+
+    # Scroll up by 1 row with a styled new line.
+    feed(term, b"\r\n3\x1b[35mMNOP\x1b[0m5")
+    snap_with_hist = term.committed
+    vp_offset = snap_with_hist.viewport(offset=1)
+    vp_offset_crop = vp_offset[:, 1:5]
+    assert len(snap_with_hist.history) == 1
+    assert outer.lines == term[:, 1:5].lines == ("EFGH", "IJKL", "MNOP")
+    assert [r.text for r in outer_iter] == ["EFGH", "IJKL", "MNOP"]
+    assert inner.lines == term[1:3, 2:4].lines == ("JK", "NO")
+    assert inner.display_lines == ("JK", "NO")
+    assert outer.columns == range(1, 5)
+    assert inner.columns == inner[0].columns == range(2, 4)
+    assert outer_row1.text == "IJKL"
+    assert outer_row1 == term[1][1:5]
+    assert inner_row0.text == "JK"
+    assert inner_row0 == term[1][2:4]
+    assert inner_full.text == "2IJKL5"
+    assert inner_full == term[1]
+    assert [(r.start_col, r.end_col, r.style.fg) for r in outer[2].runs] == [
+        (1, 5, AnsiColor.MAGENTA),
+    ]
+    assert [(r.start_col, r.end_col, r.style.fg) for r in inner[1].runs] == [
+        (2, 4, AnsiColor.MAGENTA),
+    ]
+    assert inner[1, 0].text == "N"
+    assert inner[1, 0].style.fg == AnsiColor.MAGENTA
+    assert [r.text for r in reversed(inner)] == ["NO", "JK"]
+
+    blitted = Screen(rows=3, cols=6)
+    blitted.blit(outer)
+    assert blitted.lines == ("EFGH", "IJKL", "MNOP")
+
+    # Overlapping self-blit from a retained live RegionView after scrolling.
+    self_term = libvt.Terminal(rows=3, cols=6)
+    feed(self_term, b"ABCD12\r\nEFGH34\r\nIJKL56")
+    self_src = self_term.screen[0:2, 0:4]
+    feed(self_term, b"\r\nMNOP78")
+    assert self_src.lines == ("EFGH", "IJKL")
+    self_term.screen.blit(self_src, top=1, left=1)
+    assert self_term.screen.lines == ("EFGH34", "IEFGH6", "MIJKL8")
+    assert self_src.lines == ("EFGH", "IEFG")
+
+    # Scroll down via SD (CSI 1 T) recycles bottom rows to top.
+    feed(term, b"\x1b[1T")
+    assert outer.lines == term[:, 1:5].lines == ("", "EFGH", "IJKL")
+    assert [r.text for r in outer_iter] == ["", "EFGH", "IJKL"]
+    assert inner.lines == term[1:3, 2:4].lines == ("FG", "JK")
+    assert outer_row1.text == "EFGH"
+    assert inner_row0.text == "FG"
+    assert inner_full.text == "1EFGH5"
+    assert [
+        (r.start_col, r.end_col, r.style.bold, r.style.fg) for r in inner[0].runs
+    ] == [(2, 4, True, AnsiColor.GREEN)]
+
+    # Partial DECSTBM scroll region (rows 1..2) recycles inside margins.
+    feed(term, b"\x1b[2;3r\x1b[1S")
+    assert outer.lines == term[:, 1:5].lines == ("", "IJKL", "")
+    assert inner.lines == term[1:3, 2:4].lines == ("JK", "")
+
+    # Frozen snapshots and scrolled viewport(offset>0) stay isolated across all scrolls.
+    vp0 = snap.viewport(offset=0)
+    assert frozen_outer.lines == ("ABCD", "EFGH", "IJKL")
+    assert frozen_inner.lines == ("FG", "JK")
+    assert vp0.lines == ("0ABCD5", "1EFGH5", "2IJKL5")
+    assert vp_offset.lines == ("0ABCD5", "1EFGH5", "2IJKL5")
+    assert vp_offset_crop.lines == ("ABCD", "EFGH", "IJKL")
+    assert vp_offset_crop[0, 0].style.fg == AnsiColor.RED
+    assert vp_offset_crop[1, 0].style.bold is True
+    assert vp_offset_crop[1, 0].style.fg == AnsiColor.GREEN
+    assert frozen_outer[0, 0].style.fg == AnsiColor.RED
+    assert frozen_inner[0, 0].style.bold is True
+    assert frozen_inner[0, 0].style.fg == AnsiColor.GREEN
+
+
+def test_retained_live_region_follows_reflow_and_resize_bounds() -> None:
+    """Retained live regions follow reflow row replacement and clip on resize."""
+    term = libvt.Terminal(rows=3, cols=6)
+    term.feed(b"\x1b[32mhello world\x1b[0m\r\nnext")
+    full = term[:]
+    crop = term[:, 1:5]
+    nested = crop[:2, 1:-1]
+    bottom = term[2:3, 2:5]
+    row0 = full[0]
+    nested_row = nested[0]
+    frozen = term.committed[:]
+    frozen_nested = frozen[:, 1:5][:2, 1:-1]
+
+    # Reflow narrower replaces every _Row in screen._rows.
+    term.resize(rows=3, cols=4, reflow=True)
+    assert full.rows == len(full) == 3
+    assert full.cols == 4
+    assert full.columns == range(4)
+    assert full.lines == term[:].lines == ("o wo", "rld", "next")
+    assert (
+        [r.wrapped for r in full]
+        == [r.wrapped for r in term[:]]
+        == [
+            True,
+            False,
+            False,
+        ]
+    )
+    assert full.unwrapped_text == term.unwrapped_text == "o world\nnext"
+    assert [(r.start_col, r.end_col, r.style.fg) for r in full[0].runs] == [
+        (0, 4, AnsiColor.GREEN),
+    ]
+    assert crop.columns == range(1, 4)
+    assert crop.lines == term[:, 1:5].lines == (" wo", "ld", "ext")
+    assert crop.unwrapped_text == crop.text == " wo\nld\next"
+    assert term.committed[:, 1:4].unwrapped_text == " wo\nld\next"
+    assert nested.columns == range(2, 4)
+    assert nested.lines == ("wo", "d")
+    assert row0 == term[0]
+    assert nested_row == term[0][2:4]
+    assert nested_row.full_row == term[0]
+    assert (term.cursor.row, term.cursor.col) == (2, 3)
+
+    blitted = Screen(rows=3, cols=4)
+    blitted.blit(full)
+    assert blitted.lines == ("o wo", "rld", "next")
+
+    # Reflow wider keeps selected rectangle bounds on the new rows.
+    term.resize(rows=4, cols=10, reflow=True)
+    assert full.rows == 3
+    assert full.cols == 6
+    assert full.columns == range(6)
+    assert full.lines == term[:3, :6].lines == ("hello", "d", "next")
+    assert full.display_lines == ("hello ", "d     ", "next  ")
+    assert full.unwrapped_text == full.text == "hello\nd\nnext"
+    assert crop.columns == range(1, 5)
+    assert nested.columns == range(2, 4)
+
+    # Non-reflow shrink below start coordinates (cols < start) clips cleanly to 0.
+    term.resize(rows=1, cols=1, reflow=False)
+    assert (bottom.rows, len(bottom), bottom.cols) == (0, 0, 0)
+    assert (bottom.columns.start, bottom.columns.stop, bottom.columns.step) == (
+        1,
+        1,
+        1,
+    )
+    assert bottom.lines == ()
+    assert bottom.display_lines == ()
+    assert bottom.text == ""
+    assert bottom.unwrapped_text == ""
+    assert list(bottom) == []
+    with pytest.raises(IndexError, match="row index 0 out of range for size 0"):
+        _ = bottom[0]
+    with pytest.raises(IndexError, match="row index 0 out of range for size 0"):
+        _ = bottom[0, 0]
+    assert (crop.rows, crop.cols) == (1, 0)
+    assert (crop.columns.start, crop.columns.stop, crop.columns.step) == (1, 1, 1)
+    assert (nested.rows, nested.cols) == (1, 0)
+    assert (nested.columns.start, nested.columns.stop, nested.columns.step) == (
+        1,
+        1,
+        1,
+    )
+    assert nested.lines == ("",)
+    assert nested.display_lines == ("",)
+    assert nested.unwrapped_text == ""
+    with pytest.raises(IndexError, match="col index 0 out of range for size 0"):
+        _ = nested[0, 0]
+
+    # Growing back restores selected coordinates on both outer and nested live crops.
+    term.resize(rows=4, cols=6, reflow=False)
+    term.feed(b"\x1b[1;1Habcdef\r\nABCDEF\r\n012345")
+    assert (bottom.rows, bottom.cols, bottom.columns) == (1, 3, range(2, 5))
+    assert bottom.lines == ("234",)
+    assert bottom[0].full_row.text == "012345"
+    assert (nested.rows, nested.cols, nested.columns) == (2, 2, range(2, 4))
+    assert nested.lines == ("cd", "CD")
+    assert nested.display_lines == ("cd", "CD")
+    assert nested[0].full_row.text == "abcdef"
+    assert nested[1].full_row.text == "ABCDEF"
+    assert (crop.rows, crop.cols, crop.columns) == (3, 4, range(1, 5))
+    assert crop.lines == ("bcde", "BCDE", "1234")
+
+    # Frozen captures preserve original 6-col pre-reflow state.
+    assert (frozen.rows, frozen.cols, frozen.columns) == (3, 6, range(6))
+    assert frozen.lines == ("hello ", "world", "next")
+    assert [r.wrapped for r in frozen] == [True, False, False]
+    assert frozen.unwrapped_text == "hello world\nnext"
+    assert frozen_nested.display_lines == ("ll", "rl")
+    assert frozen[0, 0].style.fg == AnsiColor.GREEN
+
+
+def test_retained_live_region_boundaries_1col_cjk_bce_alt_and_sync() -> None:
+    """Live regions hold invariants at 1-col, wide edge, BCE, alt-screen, and ?2026."""
+    # 1-column terminal scrolling and wrapping.
+    t1 = libvt.Terminal(rows=3, cols=1)
+    t1.feed(b"ABC")
+    reg1 = t1[:]
+    frozen1 = t1.committed[:]
+    t1.feed(b"D")
+    assert reg1.lines == t1[:].lines == ("B", "C", "D")
+    assert [r.wrapped for r in reg1] == [True, True, False]
+    assert reg1.unwrapped_text == "BCD"
+    assert (t1.cursor.row, t1.cursor.col, t1.cursor.pending_wrap) == (2, 0, True)
+    assert frozen1.lines == ("A", "B", "C")
+
+    # CJK wide glyph at cols - 1 (SPACER_HEAD) split across UTF-8 byte boundaries.
+    t_cjk = libvt.Terminal(rows=3, cols=5)
+    cjk_payload = "abcd日\r\nXY".encode()
+    for idx in range(len(cjk_payload)):
+        t_cjk.feed(cjk_payload[idx : idx + 1])
+    full_cjk = t_cjk[:]
+    right_cjk = t_cjk[:, 3:5]
+    frozen_cjk = t_cjk.committed[:]
+    assert frozen_cjk[0, 4].width_role == WidthRole.SPACER_HEAD
+    assert frozen_cjk[0].wrapped is True
+    t_cjk.feed("\r\nZ本".encode())
+    assert full_cjk.lines == t_cjk[:].lines == ("日", "XY", "Z本")
+    assert full_cjk.display_lines == ("日   ", "XY   ", "Z本  ")
+    assert right_cjk.display_lines == t_cjk[:, 3:5].display_lines == ("  ", "  ", "  ")
+    assert full_cjk[2, 1].text == "本"
+    assert frozen_cjk.lines == ("abcd", "日", "XY")
+    assert frozen_cjk.unwrapped_text == "abcd日\nXY"
+    assert frozen_cjk[0, 4].width_role == WidthRole.SPACER_HEAD
+
+    # Wide CJK glyphs straddling live crop edges (SPACER_TAIL at start, WIDE at stop).
+    t_edge = libvt.Terminal(rows=2, cols=6)
+    t_edge.feed("a日本b\r\nx漢y字".encode())
+    mid_edge = t_edge[:, 2:4]
+    frozen_edge = t_edge.committed[:, 2:4]
+    assert mid_edge.display_lines == ("  ", " y")
+    assert mid_edge[0, 0].width_role == WidthRole.SPACER_TAIL
+    assert mid_edge[0, 1].width_role == WidthRole.WIDE
+    assert mid_edge[0, 1].text == "本"
+    t_edge.feed("\r\n漢a本b".encode())
+    assert mid_edge.display_lines == t_edge[:, 2:4].display_lines == (" y", "a ")
+    assert mid_edge[0, 0].width_role == WidthRole.SPACER_TAIL
+    assert mid_edge[0, 1].text == "y"
+    assert mid_edge[1, 0].text == "a"
+    assert mid_edge[1, 1].width_role == WidthRole.WIDE
+    assert frozen_edge.display_lines == ("  ", " y")
+
+    # Combining grapheme clusters (e\u0301) and ZWJ emoji under ?2027h across scrolls.
+    t_graph = libvt.Terminal(rows=2, cols=6)
+    t_graph.feed(b"\x1b[?2027h" + "ae\u0301👩‍💻z\r\n012345".encode())
+    g_crop = t_graph[:, 1:4]
+    g_split = t_graph[:, 3:5]
+    g_frozen = t_graph.committed[:, 1:4]
+    assert g_crop[0, 0].text == "e\u0301"
+    assert g_crop[0, 1].text == "👩‍💻"
+    assert g_crop[0, 1].width == 2
+    assert g_split.display_lines == (" z", "34")
+    t_graph.feed("\r\nX👩‍💻e\u0301Y".encode())
+    assert g_crop[1, 0].text == "👩‍💻"
+    assert g_crop[1, 1].width_role == WidthRole.SPACER_TAIL
+    assert g_crop[1, 2].text == "e\u0301"
+    assert g_crop[1].text == "👩‍💻e\u0301"
+    assert g_crop[1].display_text == "👩‍💻e\u0301"
+    assert g_split[1].display_text == "e\u0301Y"
+    t_graph.feed("\r\nabc👩‍💻".encode())
+    assert g_crop[1].display_text == "bc "
+    assert g_crop[1, 2].text == "👩‍💻"
+    assert g_split[1].display_text == "👩‍💻"
+    assert g_frozen[0, 0].text == "e\u0301"
+    assert g_frozen[0, 1].text == "👩‍💻"
+
+    # BCE styled blank rows (used > 0, text_used == 0) scrolled through a live crop.
+    t_bce = libvt.Terminal(rows=3, cols=5)
+    t_bce.feed(b"\x1b[44m\x1b[2KA\r\n\x1b[42m\x1b[2KB\r\n\x1b[41m\x1b[2K")
+    bce_crop = t_bce[:, 1:4]
+    bce_row2 = bce_crop[2]
+    bce_frozen = t_bce.committed[:, 1:4]
+    t_bce.feed(b"\r\n\x1b[45m\x1b[2K")
+    assert (bce_crop[1].used, bce_crop[1].text_used) == (3, 0)
+    assert (bce_crop[2].used, bce_crop[2].text_used) == (3, 0)
+    assert bce_crop[1].runs[0].style.bg == AnsiColor.RED
+    assert bce_crop[2].runs[0].style.bg == AnsiColor.MAGENTA
+    assert (bce_row2.used, bce_row2.text_used) == (3, 0)
+    assert bce_row2.runs[0].style.bg == AnsiColor.MAGENTA
+    assert bce_frozen[2].runs[0].style.bg == AnsiColor.RED
+
+    # Synchronized output (?2026): live region tracks working screen; committed holds.
+    t_sync = libvt.Terminal(rows=3, cols=5)
+    t_sync.feed(b"A\r\nB\r\nC")
+    live_sync = t_sync[:]
+    held_frozen = t_sync.committed[:]
+    t_sync.feed(b"\x1b[?2026h\r\nD")
+    assert (
+        live_sync.lines
+        == t_sync[:].lines
+        == t_sync.snapshot()[:].lines
+        == (
+            "B",
+            "C",
+            "D",
+        )
+    )
+    assert t_sync.committed[:].lines == ("A", "B", "C")
+    assert held_frozen.lines == ("A", "B", "C")
+    t_sync.feed(b"\r\nE\x1b[?2026l")
+    assert live_sync.lines == t_sync.committed[:].lines == ("C", "D", "E")
+    assert held_frozen.lines == ("A", "B", "C")
+
+    # Alternate screen (?1049h / ?1049l): primary and alt regions track own Screen.
+    t_alt = libvt.Terminal(rows=2, cols=5)
+    t_alt.feed(b"P1\r\nP2")
+    prim_reg = t_alt[:]
+    t_alt.feed(b"\x1b[?1049hA1\r\nA2")
+    alt_reg = t_alt[:]
+    t_alt.feed(b"\r\nA3")
+    alt_frozen = t_alt.committed[:]
+    assert alt_reg.lines == t_alt[:].lines == ("A2", "A3")
+    assert prim_reg.lines == ("P1", "P2")
+    t_alt.feed(b"\x1b[?1049l\r\nP3")
+    assert prim_reg.lines == t_alt[:].lines == ("P2", "P3")
+    assert alt_reg.lines == t_alt.screens.alternate[:].lines == ("", "")
+    assert alt_frozen.lines == ("A2", "A3")
+
+
+def test_live_region_inverted_slices_validation_and_row_shrink_recovery() -> None:
+    """Empty slices, constructor validation, and vertically shrunk live rows."""
+    term = libvt.Terminal(rows=3, cols=6)
+    term.feed(b"0AAAAA\r\n1BBBBB\r\n2CCCCC")
+
+    # Inverted empty slices produce canonical empty ranges across shrink & grow-back.
+    inv_rows = term[3:1, :]
+    inv_cols = term[:, 5:2]
+    inv_both = term[3:1, 5:2]
+    frozen_inv_rows = term.committed[3:1, :]
+    frozen_inv_cols = term.committed[:, 5:2]
+
+    assert (inv_rows.rows, len(inv_rows), inv_rows.cols, inv_rows.columns) == (
+        0,
+        0,
+        6,
+        range(6),
+    )
+    assert inv_rows.lines == ()
+    assert inv_rows.text == ""
+    assert inv_rows.unwrapped_text == ""
+    assert list(inv_rows) == []
+
+    assert (inv_cols.rows, len(inv_cols), inv_cols.cols) == (3, 3, 0)
+    assert (inv_cols.columns.start, inv_cols.columns.stop, inv_cols.columns.step) == (
+        5,
+        5,
+        1,
+    )
+    assert inv_cols.lines == ("", "", "")
+    assert inv_cols.display_lines == ("", "", "")
+    assert inv_cols.text == ""
+    assert inv_cols.unwrapped_text == ""
+    assert [len(r) for r in inv_cols] == [0, 0, 0]
+    assert [(r.columns.start, r.columns.stop, r.columns.step) for r in inv_cols] == [
+        (5, 5, 1),
+    ] * 3
+
+    assert (inv_both.rows, inv_both.cols) == (0, 0)
+    assert (inv_both.columns.start, inv_both.columns.stop, inv_both.columns.step) == (
+        5,
+        5,
+        1,
+    )
+    assert list(inv_both) == []
+    assert (frozen_inv_rows.rows, frozen_inv_rows.cols) == (0, 6)
+    assert (frozen_inv_cols.rows, frozen_inv_cols.cols) == (3, 0)
+    assert (
+        frozen_inv_cols.columns.start,
+        frozen_inv_cols.columns.stop,
+        frozen_inv_cols.columns.step,
+    ) == (5, 5, 1)
+
+    term.resize(rows=1, cols=2, reflow=False)
+    assert (inv_rows.rows, inv_rows.cols, inv_rows.columns) == (0, 2, range(2))
+    assert list(inv_rows) == []
+    assert inv_rows.unwrapped_text == ""
+    assert (inv_cols.rows, inv_cols.cols) == (1, 0)
+    assert (inv_cols.columns.start, inv_cols.columns.stop, inv_cols.columns.step) == (
+        2,
+        2,
+        1,
+    )
+    assert inv_cols.display_lines == ("",)
+    assert [(r.columns.start, r.columns.stop, r.columns.step) for r in inv_cols] == [
+        (2, 2, 1),
+    ]
+    assert (inv_both.rows, inv_both.cols) == (0, 0)
+    assert (inv_both.columns.start, inv_both.columns.stop, inv_both.columns.step) == (
+        2,
+        2,
+        1,
+    )
+
+    term.resize(rows=4, cols=6, reflow=False)
+    assert (inv_rows.rows, inv_rows.cols, inv_rows.columns) == (0, 6, range(6))
+    assert list(inv_rows) == []
+    assert (inv_cols.rows, inv_cols.cols) == (3, 0)
+    assert (inv_cols.columns.start, inv_cols.columns.stop, inv_cols.columns.step) == (
+        5,
+        5,
+        1,
+    )
+    assert inv_cols.unwrapped_text == ""
+    assert (inv_both.rows, inv_both.cols) == (0, 0)
+    assert (inv_both.columns.start, inv_both.columns.stop, inv_both.columns.step) == (
+        5,
+        5,
+        1,
+    )
+
+    # RegionView, RowView, and slice_grid constructor validation.
+    with pytest.raises(ValueError, match="step=1"):
+        RegionView((), range(0, 4, 2))
+    with pytest.raises(ValueError, match="step=1"):
+        RegionView((), range(4), screen=term.screen, row_range=range(0, 2, 2))
+    with pytest.raises(ValueError, match="non-negative"):
+        RegionView((), range(-1, 2))
+    with pytest.raises(ValueError, match="non-negative"):
+        RegionView((), range(-1))
+    with pytest.raises(ValueError, match="non-negative"):
+        RegionView((), range(2), screen=term.screen, row_range=range(-1, 1))
+    with pytest.raises(ValueError, match="non-negative"):
+        RegionView((), range(2), screen=term.screen, row_range=range(1, -1))
+    with pytest.raises(ValueError, match="live=False"):
+        RegionView((), range(2), screen=term.screen, live=False)
+    with pytest.raises(ValueError, match="live=True"):
+        RegionView((), range(2), live=True)
+    with pytest.raises(ValueError, match="row_range"):
+        RegionView((), range(2), row_range=range(1))
+    for key in (slice(None), 0, (0, 0)):
+        with pytest.raises(ValueError, match="live=False"):
+            slice_grid(
+                term.screen._rows, term.cols, key, screen=term.screen, live=False
+            )
+        with pytest.raises(ValueError, match="live=True"):
+            slice_grid(term.committed._rows, term.cols, key, live=True)
+        with pytest.raises(ValueError, match="row_range"):
+            slice_grid(
+                term.committed._rows,
+                term.cols,
+                key,
+                row_range=range(len(term.committed._rows)),
+            )
+    with pytest.raises(ValueError, match="step=1"):
+        slice_grid(term.committed._rows, term.cols, (0, 0), columns=range(0, 4, 2))
+    with pytest.raises(ValueError, match="non-negative"):
+        slice_grid(term.committed._rows, term.cols, (0, 0), columns=range(-1, 2))
+    with pytest.raises(ValueError, match="step=1"):
+        slice_grid(
+            term.screen._rows[:2],
+            term.cols,
+            (0, 0),
+            screen=term.screen,
+            row_range=range(0, 4, 2),
+        )
+    with pytest.raises(ValueError, match="non-negative"):
+        slice_grid(
+            term.screen._rows[:2],
+            term.cols,
+            (0, 0),
+            screen=term.screen,
+            row_range=range(-1, 1),
+        )
+    with pytest.raises(ValueError, match="row_range length"):
+        slice_grid(
+            term.screen._rows,
+            term.cols,
+            (0, 0),
+            screen=term.screen,
+            row_range=range(1, 2),
+        )
+    with pytest.raises(ValueError, match="row_range length"):
+        slice_grid(
+            term.screen._rows,
+            term.cols,
+            2,
+            screen=term.screen,
+            row_range=range(1, 2),
+        )
+    with pytest.raises(ValueError, match="row_range length"):
+        slice_grid(
+            (),
+            term.cols,
+            slice(None),
+            screen=term.screen,
+            row_range=range(1, 3),
+        )
+    with pytest.raises(ValueError, match="row_idx"):
+        RowView(term.screen._rows[0], screen=term.screen, row_idx=-1)
+    with pytest.raises(ValueError, match="step=1"):
+        RowView(term.screen._rows[0], range(0, 4, 2))
+    with pytest.raises(ValueError, match="non-negative"):
+        RowView(term.screen._rows[0], range(-1, 2))
+
+    default_live = RegionView((), range(4), screen=term.screen)
+    assert (default_live.rows, default_live.cols) == (4, 4)
+    canon_empty = RegionView((), range(4, 1), screen=term.screen, row_range=range(3, 1))
+    assert (canon_empty.rows, canon_empty.cols) == (0, 0)
+    assert (
+        canon_empty.columns.start,
+        canon_empty.columns.stop,
+        canon_empty.columns.step,
+    ) == (4, 4, 1)
+    frozen_canon_region = RegionView((), range(4, 1))
+    assert (
+        frozen_canon_region.columns.start,
+        frozen_canon_region.columns.stop,
+        frozen_canon_region.columns.step,
+    ) == (4, 4, 1)
+    frozen_canon_row = RowView(term.committed._rows[0], range(4, 1))
+    assert (
+        frozen_canon_row.columns.start,
+        frozen_canon_row.columns.stop,
+        frozen_canon_row.columns.step,
+    ) == (4, 4, 1)
+    empty_col_region = RegionView(term.committed._rows, range(0), parent_cols=0)
+    assert empty_col_region.unwrapped_text == ""
+
+    # Retained live RowView across vertical shrink -> scroll -> grow-back never aliases
+    # a recycled _Row moved into screen._rows[0].
+    rt = libvt.Terminal(rows=3, cols=6)
+    rt.feed(b"0AAAAA\r\n1BBBBB\r\n2CCCCC")
+    row2 = rt[2]
+    row2_crop = rt[:, 1:5][2]
+    row2_iter = list(rt[:, 1:5])[2]
+    row2_full = row2_crop.full_row
+
+    # Three scrolls rotate the original _Row back to row 2 (the cursor row), so
+    # shrinking to 1 row moves that exact _Row into screen._rows[0].
+    rt.feed(b"\r\n3DDDDD\r\n4EEEEE\r\n5FFFFF")
+    assert row2.text == "5FFFFF"
+    assert row2_crop.text == "FFFF"
+    assert row2_iter.text == "FFFF"
+
+    # Shrink first to exact boundary rows=2 (row_idx == len(rows)), then rows=1.
+    rt.resize(rows=2, cols=6, reflow=False)
+    assert row2.text == ""
+    assert len(row2) == 0
+    rt.resize(rows=1, cols=6, reflow=False)
+    rt.feed(b"\r\x1b[2K\x1b[31mZ99999\x1b[0m")
+    assert rt[0].text == "Z99999"
+
+    for rv in (row2, row2_crop, row2_iter, row2_full):
+        assert rv.text == ""
+        assert rv.display_text == ""
+        assert list(rv) == []
+        assert rv.runs == ()
+        assert (rv.columns.start, rv.columns.stop, rv.columns.step) == (0, 0, 1)
+        assert rv.used == 0
+        assert rv.text_used == 0
+        assert rv.wrapped is False
+        assert len(rv) == 0
+        assert len(rv.full_row) == 0
+        assert rv.full_row.text == ""
+        with pytest.raises(IndexError, match="col index 0 out of range for size 0"):
+            _ = rv[0]
+        sub = rv[0:2]
+        assert len(sub) == 0
+        assert sub.text == ""
+    assert row2 == row2_crop
+
+    # Scroll while shrunk, then grow back to 3 rows: live RowViews resume row 2.
+    rt.feed(b"\r\nY88888")
+    rt.resize(rows=3, cols=6, reflow=False)
+    rt.feed(b"\x1b[3;1H\x1b[32mG12345\x1b[0m")
+    assert row2.text == "G12345"
+    assert row2.display_text == "G12345"
+    assert [c.text for c in row2] == list("G12345")
+    assert row2.columns == range(6)
+    assert (row2.used, row2.text_used) == (6, 6)
+    assert [(r.start_col, r.end_col, r.text, r.style.fg) for r in row2.runs] == [
+        (0, 6, "G12345", AnsiColor.GREEN),
+    ]
+    assert row2[0].text == "G"
+    assert row2_crop.text == "1234"
+    assert row2_crop.display_text == "1234"
+    assert row2_crop.columns == range(1, 5)
+    assert (row2_crop.used, row2_crop.text_used) == (4, 4)
+    assert row2_crop.full_row.text == "G12345"
+    assert row2_iter.text == "1234"
+    assert row2_full.text == "G12345"
 
 
 def test_row_wide_healing_decslrm_scroll_and_rle_history() -> None:

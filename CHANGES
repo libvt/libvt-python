@@ -35,6 +35,16 @@ combined graphemes.
 
 ### Fixes
 
+#### Keep retained live regions aligned across scroll and reflow (#197)
+
+A live {class}`~libvt.views.RegionView` and its nested crops resolve viewport
+coordinates from the live {class}`~libvt.screen.Screen` on each read, clipping
+to current dimensions after scrolls, reflows, and resizes. Live
+{class}`~libvt.views.RowView` instances track their viewport row coordinate and
+read as empty while out of bounds after a vertical shrink, while regions from a
+{class}`~libvt.snapshot.Snapshot` or {meth}`~libvt.snapshot.Snapshot.viewport`
+keep their captured rows.
+
 #### Include `examples/` in source distributions (#196)
 
 `pyproject.toml` source distribution builds include `examples/` files
