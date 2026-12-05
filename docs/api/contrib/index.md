@@ -12,6 +12,12 @@ Decoupled `tmux` profiles, `capture-pane` decoders, multi-pane window
 compositing, and `-C` / `-CC` control-mode synchronization.
 :::
 
+:::{grid-item-card} `libvt.contrib.subprocess`
+:link: subprocess
+:link-type: doc
+Synchronous child processes on POSIX PTYs and Windows ConPTY.
+:::
+
 :::{grid-item-card} `libvt.contrib.syrupy`
 :link: syrupy
 :link-type: doc
@@ -30,5 +36,6 @@ fixture (`libvt[syrupy]`).
 :maxdepth: 2
 
 tmux/index
+subprocess
 syrupy
 ```

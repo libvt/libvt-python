@@ -45,6 +45,9 @@ Import specialized types and helpers from their owning submodules:
   {mod}`~libvt.contrib.tmux.control`) — decoupled `tmux` inner-pane profiles,
   `capture-pane` decoders, multi-pane window compositing, and `-C` / `-CC`
   control-mode parser and pane sync
+- {mod}`libvt.contrib.subprocess` — synchronous child processes with
+  {func}`~libvt.contrib.subprocess.open_terminal` and
+  {func}`~libvt.contrib.subprocess.run_terminal` on POSIX PTYs and Windows ConPTY
 - {mod}`libvt.contrib.syrupy` — optional `syrupy` `.ambr` adapter
   (`libvt[syrupy]`): {class}`~libvt.contrib.syrupy.VtSnapshotExtension` and
   conditional {fixture}`vt_snapshot` `pytest11` fixture
