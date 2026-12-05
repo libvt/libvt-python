@@ -137,10 +137,13 @@ class KeyEvent:
         (``"enter"``, ``"tab"``, ``"escape"``, ``"backspace"``, ``"up"``,
         ``"down"``, ``"right"``, ``"left"``, ``"home"``, ``"end"``,
         ``"page_up"``, ``"page_down"``, ``"insert"``, ``"delete"``,
-        ``"f1"`` through ``"f12"``, and keypad ``"kp_0"`` through ``"kp_9"``,
-        ``"kp_decimal"``, ``"kp_divide"``, ``"kp_multiply"``,
-        ``"kp_subtract"``, ``"kp_add"``, ``"kp_enter"``, ``"kp_equal"``,
-        ``"kp_separator"``).
+        ``"f1"`` through ``"f35"``, modifier-only keys (``"shift_left"``,
+        ``"ctrl_left"``, ``"alt_left"``, ``"super_left"``, ``"hyper_left"``,
+        ``"meta_left"``, ``"shift_right"``, ``"ctrl_right"``, ``"alt_right"``,
+        ``"super_right"``, ``"hyper_right"``, ``"meta_right"``), and keypad
+        ``"kp_0"`` through ``"kp_9"``, ``"kp_decimal"``, ``"kp_divide"``,
+        ``"kp_multiply"``, ``"kp_subtract"``, ``"kp_add"``, ``"kp_enter"``,
+        ``"kp_equal"``, ``"kp_separator"``).
     modifiers : KeyMod
         Active modifier bitmask.
     action : KeyAction
@@ -366,6 +369,34 @@ _TILDE_CSI: dict[str, int] = {
     "f10": 21,
     "f11": 23,
     "f12": 24,
+}
+
+# (legacy_tilde_num, kitty_functional_cp)
+_EXT_FKEYS: dict[str, tuple[int, int]] = {
+    "f13": (25, 57376),
+    "f14": (26, 57377),
+    "f15": (28, 57378),
+    "f16": (29, 57379),
+    "f17": (31, 57380),
+    "f18": (32, 57381),
+    "f19": (33, 57382),
+    "f20": (34, 57383),
+    **{f"f{n}": (42 + (n - 21), 57376 + (n - 13)) for n in range(21, 36)},
+}
+
+_MODIFIER_KEY_CP: dict[str, int] = {
+    "shift_left": 57441,
+    "ctrl_left": 57442,
+    "alt_left": 57443,
+    "super_left": 57444,
+    "hyper_left": 57445,
+    "meta_left": 57446,
+    "shift_right": 57447,
+    "ctrl_right": 57448,
+    "alt_right": 57449,
+    "super_right": 57450,
+    "hyper_right": 57451,
+    "meta_right": 57452,
 }
 
 _SS3_FKEYS: dict[str, str] = {
@@ -811,6 +842,33 @@ def _encode_key(
             ev_suffix=ev_suffix,
             assoc_text=assoc,
             final="~",
+        )
+
+    # Extended function keys (F13-F35): Kitty CSI u when enhanced, xterm CSI ~ legacy.
+    if k_low in _EXT_FKEYS:
+        legacy_num, kitty_cp = _EXT_FKEYS[k_low]
+        if disambig or report_events:
+            assoc = (
+                event.text
+                if (report_assoc and event.action != KeyAction.RELEASE)
+                else ""
+            )
+            return _format_kitty_csi(
+                kitty_cp,
+                mod_param=mod_param,
+                ev_suffix=ev_suffix,
+                assoc_text=assoc,
+            )
+        return _format_kitty_csi(legacy_num, mod_param=mod_param, final="~")
+
+    # Modifier-only keys emit CSI u only under Kitty REPORT_ALL_KEYS.
+    if k_low in _MODIFIER_KEY_CP:
+        if not report_all:
+            return b""
+        return _format_kitty_csi(
+            _MODIFIER_KEY_CP[k_low],
+            mod_param=mod_param,
+            ev_suffix=ev_suffix,
         )
 
     use_xtmod = kitty_flags == KittyKeyboardFlags.NONE and modify_other_keys in (1, 2)

@@ -156,6 +156,30 @@ b'\x1b[97;;97u'
 b'\x1b[97;1:3u'
 ```
 
+Extended function keys (`f13`–`f35`) emit xterm tilde sequences (`CSI 25 ~`,
+`26 ~`, `28 ~`, `29 ~`, `31 ~`–`34 ~` — skipping `27` and `30` — for
+`f13`–`f20`, and `CSI 42 ~`–`56 ~` for `f21`–`f35`) in legacy mode, and Kitty
+functional `CSI u` codepoints (`57376`–`57398`) when
+{attr}`~libvt.input.KittyKeyboardFlags.DISAMBIGUATE`, `REPORT_EVENT_TYPES`, or
+`REPORT_ALL_KEYS` is active. Left and right modifier-only keys (`shift_left`,
+`ctrl_left`, `alt_left`, `super_left`, `hyper_left`, `meta_left`, and their
+`*_right` counterparts) return `b""` unless `REPORT_ALL_KEYS` is active, in
+which case they emit Kitty functional `CSI u` codepoints (`57441`–`57452`):
+
+```python
+>>> from libvt import Terminal
+>>> from libvt.input import KeyAction, KeyEvent
+>>> term = Terminal()
+>>> term.encode(KeyEvent("f13")), term.encode(KeyEvent("shift_left"))
+(b'\x1b[25~', b'')
+>>> term.feed(b"\x1b[>10u")
+>>> (
+...     term.encode(KeyEvent("f13")),
+...     term.encode(KeyEvent("shift_left", action=KeyAction.RELEASE)),
+... )
+(b'\x1b[57376u', b'\x1b[57441;1:3u')
+```
+
 ### Mouse coordinates and wheel input
 
 `MouseEvent.row` and `MouseEvent.col` start at zero. Libvt clamps each
