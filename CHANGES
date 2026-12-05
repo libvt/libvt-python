@@ -644,7 +644,7 @@ when `syrupy` is uninstalled or disabled (`-p no:syrupy`).
 
 ### Development
 
-CI runs ty on the terminal package, test suite and development scripts at the supported Python targets. ([#70](https://github.com/tmux-python/libvt/pull/70))
+CI runs ty on the terminal package, test suite and development scripts at the supported Python targets. ([#70](https://github.com/libvt/libvt-python/pull/70))
 
 ## libvt 0.0.1a3 (2026-11-29)
 

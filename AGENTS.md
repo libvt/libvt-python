@@ -94,7 +94,7 @@ or suppress a diagnostic solely to make the checker pass.
 
 ## References
 
-- Repository: https://github.com/tmux-python/libvt
+- Repository: https://github.com/libvt/libvt-python
 - Documentation: https://libvt.git-pull.com/
 - libtmux: https://libtmux.git-pull.com/
 - DEC ANSI Parser state machine: https://vt100.net/emu/dec_ansi_parser

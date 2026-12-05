@@ -2,7 +2,7 @@
 Open an issue before sending behavioral or API pull requests. Read REVIEW.md,
 .github/CONTRIBUTING.md, and:
 - https://github.com/tmux-python/.github/blob/HEAD/AI_POLICY.md
-- https://github.com/tmux-python/.github/blob/HEAD/WRITING.md
+- https://github.com/libvt/libvt-python/blob/HEAD/.github/WRITING.md
 Use N/A where a prompt does not apply (docs-only, lockfile bump, pure refactor).
 -->
 
