@@ -13,6 +13,7 @@ import typing as t
 from libvt import Limits, Snapshot, Terminal
 from libvt.aio import open_pty
 from libvt.style import AnsiColor
+from libvt.terminal import FlightRecorder
 from libvt.testing import serialize_vt_snapshot
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -57,9 +58,9 @@ async def play(destination: pathlib.Path | None) -> Snapshot:
         limits=Limits(max_recorder_bytes=16 * 1024),
     ) as player:
         recorder = player.terminal.recorder
-        if recorder is None:
-            msg = "Recording requires a nonzero byte limit"
-            raise RuntimeError(msg)
+        if not isinstance(recorder, FlightRecorder):
+            msg = "Recording requires a FlightRecorder"
+            raise TypeError(msg)
 
         async def capture(
             name: str, room: str, message: str, rows: int, cols: int
