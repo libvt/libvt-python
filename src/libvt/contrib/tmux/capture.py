@@ -28,9 +28,11 @@ from libvt.contrib.tmux.profile import (
 from libvt.events import PromptKind, PromptZone
 from libvt.modes import DEC_PRIVATE_MASK, Mode
 from libvt.parser import CsiParams, Parser
-from libvt.screen import CursorShape, Screen, ScrollRegion
+from libvt.screen import Screen
+from libvt.snapshot import Snapshot
 from libvt.style import DEFAULT_STYLE
-from libvt.terminal import Snapshot, Terminal, strip
+from libvt.terminal import Terminal, strip
+from libvt.views import CursorShape, ScrollRegion
 
 #: Accepted input payload shapes for ``tmux capture-pane`` decoders.
 type CaptureInput = str | bytes | bytearray | collections.abc.Sequence[str]
@@ -501,7 +503,7 @@ class TmuxCaptureResult:
         ``profile`` and ready for subsequent :meth:`~libvt.terminal.Terminal.feed`
         bytes.
     snapshot : Snapshot
-        Immutable :class:`~libvt.terminal.Snapshot` of *terminal*.
+        Immutable :class:`~libvt.snapshot.Snapshot` of *terminal*.
     completeness : CaptureCompleteness
         Fidelity flags and terminal fields not exposed by ``tmux``.
     line_flags : tuple[TmuxLineFlags, ...]

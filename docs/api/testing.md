@@ -20,7 +20,7 @@ styles:
 ```
 
 See {doc}`../topics/snapshots` and {doc}`../topics/testing` for choosing between
-immutable {class}`~libvt.terminal.Snapshot` objects, inline
+immutable {class}`~libvt.snapshot.Snapshot` objects, inline
 {func}`~libvt.testing.assert_screen_box` checks, and
 {func}`~libvt.testing.serialize_vt_snapshot` strings.
 

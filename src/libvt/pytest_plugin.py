@@ -71,7 +71,7 @@ if t.TYPE_CHECKING:
 
 @pytest.fixture
 def vt_recorder() -> FlightRecorder:
-    r"""Return a fresh 4 KiB :class:`~libvt.terminal.FlightRecorder`.
+    r"""Return a fresh 4 KiB :class:`~libvt.recorder.FlightRecorder`.
 
     Returns
     -------

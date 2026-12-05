@@ -70,7 +70,7 @@ class TerminalTimeoutError(LibVtError, TimeoutError):
     screen_text : str
         Visible screen text at failure time.
     recent_bytes : collections.abc.Buffer
-        Trailing raw bytes from :class:`~libvt.terminal.FlightRecorder`.
+        Trailing raw bytes from :class:`~libvt.recorder.FlightRecorder`.
     eof : bool
         ``True`` when the stream closed before the predicate matched.
     diagnostics : str

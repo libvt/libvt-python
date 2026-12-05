@@ -3,7 +3,7 @@
 # Testing Terminal Programs
 
 `libvt`'s testing stack builds on top of {class}`~libvt.terminal.Terminal` and
-immutable {doc}`snapshots` ({class}`~libvt.terminal.Snapshot` /
+immutable {doc}`snapshots` ({class}`~libvt.snapshot.Snapshot` /
 {attr}`~libvt.terminal.Terminal.committed`), organized into three independent
 systems so test suites only install what they use:
 
@@ -29,7 +29,7 @@ Core {mod}`libvt.testing` requires neither `pytest` nor `syrupy`.
 When expected text fits in a few lines, check screens inline with
 {func}`~libvt.testing.assert_screen` or
 {func}`~libvt.testing.assert_screen_box`. Attaching a
-{class}`~libvt.terminal.FlightRecorder` appends a disassembled trace of recent
+{class}`~libvt.recorder.FlightRecorder` appends a disassembled trace of recent
 VT sequences to {exc}`~libvt.exc.ScreenAssertionError` when an assertion fails:
 
 ```python
@@ -96,7 +96,7 @@ styles:
 
 A boxed golden records the cell's color token, such as `fg=red`. To test
 a theme change, read the cell and its palette from the same committed
-{class}`~libvt.terminal.Snapshot`. {meth}`~libvt.style.Appearance.resolve_rgb`
+{class}`~libvt.snapshot.Snapshot`. {meth}`~libvt.style.Appearance.resolve_rgb`
 returns the color that the palette assigns to that token.
 
 ```python
@@ -148,7 +148,7 @@ size=16x2 cursor=(1,15,vis=True) alt=True modes=[]
 ```
 
 Pass the source frame with `region=` to measure replacement glyphs with its
-profile and grapheme mode. A standalone {class}`~libvt.screen.RegionView` uses
+profile and grapheme mode. A standalone {class}`~libvt.views.RegionView` uses
 the default profile and grapheme mode for new glyphs. Both forms keep the
 captured cell widths outside the edited text.
 
@@ -177,7 +177,7 @@ backslash separators and either case of a leading drive letter.
 
 The serializer uses captured soft wraps to recognize a URI that spans rows.
 Pass the original frame with `region=` when the crop omits its prefix. A
-standalone {class}`~libvt.screen.RegionView` can use backing columns in its
+standalone {class}`~libvt.views.RegionView` can use backing columns in its
 retained rows. If it starts after a wrapped URI's prefix, a visible
 continuation can match a literal path.
 

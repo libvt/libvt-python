@@ -10,7 +10,7 @@ Terminal applications wrap screen redraws in DEC private mode `?2026`
 During a synchronized redraw,
 {attr}`term.committed <libvt.terminal.Terminal.committed>` retains the previous
 frame (including
-{attr}`Snapshot.appearance <libvt.terminal.Snapshot.appearance>` across `OSC 4`
+{attr}`Snapshot.appearance <libvt.snapshot.Snapshot.appearance>` across `OSC 4`
 / `OSC 10`–`12` color updates and `?5` reverse video).
 {meth}`term.snapshot() <libvt.terminal.Terminal.snapshot>` exposes the screen
 as it changes:
@@ -89,8 +89,8 @@ and {meth}`PtySession.wait_for() <libvt.aio.PtySession.wait_for>` test a
 substring or callable predicate against the current committed snapshot,
 then at synchronized frame and read boundaries, expiring unclosed `?2026`
 holds after `sync_timeout` seconds. String predicates search
-{attr}`~libvt.terminal.Snapshot.unwrapped_text`. Hard linebreaks stay `"\n"`.
-Pass a callable using {attr}`~libvt.terminal.Snapshot.text` to match physical
+{attr}`~libvt.snapshot.Snapshot.unwrapped_text`. Hard linebreaks stay `"\n"`.
+Pass a callable using {attr}`~libvt.snapshot.Snapshot.text` to match physical
 rows. On timeout or premature EOF, both raise
 {exc}`~libvt.exc.TerminalTimeoutError` with the
 boxed screen and recent decoded input attached via `__notes__`:
@@ -296,5 +296,5 @@ instance (including capturing state via
 {meth}`~libvt.terminal.Terminal.snapshot` or
 {attr}`~libvt.terminal.Terminal.committed`) belongs to a single owning thread
 or {mod}`asyncio` event loop unless externally synchronized. Returned
-{class}`~libvt.terminal.Snapshot` values are immutable and safe to pass across
+{class}`~libvt.snapshot.Snapshot` values are immutable and safe to pass across
 threads without locking.

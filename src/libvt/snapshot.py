@@ -746,7 +746,7 @@ class Snapshot:
             Zero-based upward scroll offset in terminal rows. ``0`` returns the
             captured active viewport; positive values scroll into retained
             primary history (clamped to ``len(history)``). Alternate-screen
-            snapshots (:attr:`~libvt.terminal.Snapshot.active_is_alt` is
+            snapshots (:attr:`~libvt.snapshot.Snapshot.active_is_alt` is
             ``True``) always return their alternate viewport without blending
             primary scrollback.
 
@@ -754,8 +754,8 @@ class Snapshot:
         -------
         RegionView
             Immutable rectangular view with height
-            :attr:`~libvt.terminal.Snapshot.rows` and width
-            :attr:`~libvt.terminal.Snapshot.cols`.
+            :attr:`~libvt.snapshot.Snapshot.rows` and width
+            :attr:`~libvt.snapshot.Snapshot.cols`.
 
         Raises
         ------

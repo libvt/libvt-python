@@ -44,8 +44,8 @@ the next character matters.
 
 ### VT snapshot output retains the terminal pen
 
-{meth}`~libvt.terminal.Snapshot.format` with
-{attr}`~libvt.terminal.OutputFormat.VT` ends with the captured pen and
+{meth}`~libvt.snapshot.Snapshot.format` with
+{attr}`~libvt.format.OutputFormat.VT` ends with the captured pen and
 cursor state. When appending unrelated text, set its cursor position
 and rendition before writing. Close a captured OSC 8 hyperlink with
 `OSC 8 ; ; ST` and reset SGR and DECSCA with `CSI 0 m` and `CSI 0 " q`.
@@ -175,7 +175,7 @@ regenerate affected `.ambr` expectations with `pytest --snapshot-update`.
 
 {meth}`~libvt.aio.AsyncTerminalStream.wait_for` and
 {meth}`~libvt.aio.PtySession.wait_for` match strings against
-{attr}`~libvt.terminal.Snapshot.unwrapped_text`. Replace a string that includes
+{attr}`~libvt.snapshot.Snapshot.unwrapped_text`. Replace a string that includes
 a soft-wrap boundary with a callable that inspects the physical rows.
 
 ```python
@@ -191,11 +191,11 @@ await session.wait_for(lambda snap: "hello wo\nrld" in snap.text)
 ### Curated PEP 562 `libvt` root exports (#43)
 
 Top-level {mod}`libvt` now exports only {class}`~libvt.style.Appearance`,
-{class}`~libvt.screen.Cell`, {class}`~libvt.events.Event`,
+{class}`~libvt.views.Cell`, {class}`~libvt.events.Event`,
 {exc}`~libvt.exc.LibVtError`, {class}`~libvt.config.Limits`,
 {class}`~libvt.config.Policy`, {class}`~libvt.config.Profile`,
 {exc}`~libvt.exc.ProtocolError`, {class}`~libvt.screen.Screen`,
-{class}`~libvt.terminal.Snapshot`, {class}`~libvt.style.Style`,
+{class}`~libvt.snapshot.Snapshot`, {class}`~libvt.style.Style`,
 {class}`~libvt.terminal.Terminal`, `__version__`,
 {func}`~libvt.terminal.render`, and {func}`~libvt.terminal.strip` via lazy PEP
 562 attribute lookup. Import modes, styles, events, parsers, input encoders, and
@@ -241,7 +241,7 @@ pol = Policy(clipboard_read=ClipboardReadPolicy.IGNORE)
 live in decoupled {mod}`libvt.contrib.tmux.profile`,
 {mod}`libvt.contrib.tmux.capture`, and {mod}`libvt.contrib.tmux.control`
 submodules (re-exported lazily on {mod}`libvt.contrib.tmux`), and core
-{class}`~libvt.terminal.Terminal` / {class}`~libvt.terminal.Snapshot` no longer
+{class}`~libvt.terminal.Terminal` / {class}`~libvt.snapshot.Snapshot` no longer
 carry `from_tmux_capture` constructors:
 
 ```python
@@ -361,11 +361,11 @@ cap_term = Terminal.from_tmux_capture(["\x1b[5:3moverline\x1b[0m"])
 
 ### Opaque `SyncToken` watermarks (#22)
 
-{class}`~libvt.terminal.SyncToken` no longer exposes internal watermark fields
+{class}`~libvt.snapshot.SyncToken` no longer exposes internal watermark fields
 or direct construction; obtain tokens from
 {meth}`~libvt.terminal.Terminal.sync_token` or
-{attr}`~libvt.terminal.ScreenDelta.token` and inspect terminal state via
-{attr}`~libvt.terminal.ScreenDelta.snapshot`:
+{attr}`~libvt.snapshot.ScreenDelta.token` and inspect terminal state via
+{attr}`~libvt.snapshot.ScreenDelta.snapshot`:
 
 ```python
 # Before

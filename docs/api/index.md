@@ -19,13 +19,20 @@ core types.
 :::{grid-item-card} `libvt.terminal`
 :link: terminal
 :link-type: doc
-`Terminal`, `Snapshot`, `Formatter`, `FlightRecorder`, `render`, and `strip`.
+`Terminal`, `StopOn`, `StepResult`, `render`, and `strip`.
 :::
 
-:::{grid-item-card} `libvt.screen`
+:::{grid-item-card} `libvt.screen` & `libvt.views`
 :link: screen
 :link-type: doc
 `Screen`, `ScreenSet`, `Cell`, `RowView`, `RowRun`, `RegionView`, and `Cursor`.
+:::
+
+:::{grid-item-card} `libvt.snapshot`, `format`, & `recorder`
+:link: snapshot
+:link-type: doc
+`Snapshot`, `SyncToken`, `ScreenDelta`, `Formatter`, `TerminalRecorder`, and
+`FlightRecorder`.
 :::
 
 :::{grid-item-card} `libvt.parser`
@@ -54,9 +61,9 @@ Mode-aware `KeyEvent`, `MouseEvent`, `PasteEvent`, and VT sequence `explain`.
 :::
 
 :::{grid-item-card} `libvt.aio`
-:link: aio
+:link: aio/index
 :link-type: doc
-`AsyncTerminalStream` and POSIX `open_pty` subprocess sessions.
+`AsyncSession`, `AsyncTerminalStream`, and POSIX `open_pty` / `PtySession`.
 :::
 
 :::{grid-item-card} `libvt.testing`
@@ -80,14 +87,13 @@ Import-light `vt_terminal`, `vt_factory`, `vt_recorder`, `vt_parser`, and
 :::
 
 :::{grid-item-card} `libvt.contrib.tmux`
-:link: contrib_tmux
+:link: contrib/tmux/index
 :link-type: doc
-Decoupled `tmux_profile`, `decode_tmux_capture`, `TmuxControlParser`, and
-`TmuxPaneSync` submodules.
+Decoupled `tmux` `profile`, `capture`, `window`, and `control` submodules.
 :::
 
 :::{grid-item-card} `libvt.contrib.syrupy`
-:link: contrib_syrupy
+:link: contrib/syrupy
 :link-type: doc
 Optional `syrupy` `VtSnapshotExtension` and conditional `vt_snapshot` fixture for
 `.ambr` golden files (`libvt[syrupy]`).
@@ -127,6 +133,10 @@ Active deprecations and migration guidance.
 libvt
 terminal
 screen
+views
+snapshot
+format
+recorder
 parser
 style
 modes
@@ -137,9 +147,8 @@ status
 input
 codec
 graphics
-contrib_tmux
-contrib_syrupy
-aio
+aio/index
+contrib/index
 testing
 pytest_plugin
 exc

@@ -6,11 +6,11 @@ Every module documented under [API Reference](../api/index.md) is public API.
 
 Top-level {mod}`libvt` resolves a focused quickstart surface lazily via
 [PEP 562](https://peps.python.org/pep-0562/)
-({class}`~libvt.style.Appearance`, {class}`~libvt.screen.Cell`,
+({class}`~libvt.style.Appearance`, {class}`~libvt.views.Cell`,
 {class}`~libvt.events.Event`, {exc}`~libvt.exc.LibVtError`,
 {class}`~libvt.config.Limits`, {class}`~libvt.config.Policy`,
 {class}`~libvt.config.Profile`, {exc}`~libvt.exc.ProtocolError`,
-{class}`~libvt.screen.Screen`, {class}`~libvt.terminal.Snapshot`,
+{class}`~libvt.screen.Screen`, {class}`~libvt.snapshot.Snapshot`,
 {class}`~libvt.style.Style`, {class}`~libvt.terminal.Terminal`, `__version__`,
 {func}`~libvt.terminal.render`, and {func}`~libvt.terminal.strip`) so
 `import libvt` and `pytest11` plugin discovery do not load emulator modules or
@@ -22,10 +22,12 @@ Import specialized types and helpers from their owning submodules:
   policies, resource ceilings, and host terminal presets
 - {mod}`libvt.events`, {mod}`libvt.modes`, and {mod}`libvt.style` — structured
   events, ANSI/DEC modes, colors, and hyperlinks
-- {mod}`libvt.parser`, {mod}`libvt.screen`, and {mod}`libvt.terminal` —
-  streaming VT500 parser, screen grid views, incremental
-  {class}`~libvt.terminal.SyncToken` / {class}`~libvt.terminal.ScreenDelta`
-  replicas, and {class}`~libvt.terminal.Formatter`
+- {mod}`libvt.parser`, {mod}`libvt.screen`, {mod}`libvt.views`,
+  {mod}`libvt.snapshot`, {mod}`libvt.format`, {mod}`libvt.recorder`, and
+  {mod}`libvt.terminal` — streaming VT500 parser, screen grids and views,
+  immutable snapshots and incremental {class}`~libvt.snapshot.SyncToken` /
+  {class}`~libvt.snapshot.ScreenDelta` replicas,
+  {class}`~libvt.format.Formatter`, and {class}`~libvt.recorder.TerminalRecorder`
 - {mod}`libvt.input`, {mod}`libvt.aio`, and {mod}`libvt.codec` — mode-aware
   input encoders, {class}`~libvt.aio.AsyncSession` transports, and sequence
   disassembly
@@ -37,8 +39,11 @@ Import specialized types and helpers from their owning submodules:
 - {mod}`libvt.pytest_plugin` — optional `pytest` fixtures (`libvt[pytest]`):
   {fixture}`vt_terminal`, {fixture}`vt_factory`, {fixture}`vt_recorder`,
   {fixture}`vt_parser`, and {fixture}`vt_pty`
-- {mod}`libvt.contrib.tmux` — decoupled `tmux` inner-pane profiles,
-  `capture-pane` decoders, and `-C` / `-CC` control-mode parser and pane sync
+- {mod}`libvt.contrib.tmux` ({mod}`~libvt.contrib.tmux.profile`,
+  {mod}`~libvt.contrib.tmux.capture`, {mod}`~libvt.contrib.tmux.window`,
+  {mod}`~libvt.contrib.tmux.control`) — decoupled `tmux` inner-pane profiles,
+  `capture-pane` decoders, multi-pane window compositing, and `-C` / `-CC`
+  control-mode parser and pane sync
 - {mod}`libvt.contrib.syrupy` — optional `syrupy` `.ambr` adapter
   (`libvt[syrupy]`): {class}`~libvt.contrib.syrupy.VtSnapshotExtension` and
   conditional {fixture}`vt_snapshot` `pytest11` fixture

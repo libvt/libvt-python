@@ -705,16 +705,16 @@ class _SessionCore:
         timeout: float = 2.0,
         attach_note: bool = True,
     ) -> Snapshot:
-        r"""Wait until *predicate* matches :class:`~libvt.terminal.Snapshot`.
+        r"""Wait until *predicate* matches :class:`~libvt.snapshot.Snapshot`.
 
         Parameters
         ----------
         predicate : collections.abc.Callable[[Snapshot], bool] | str
             Callable evaluated in the waiting task at read and synchronized
             frame boundaries, or a substring matched against
-            :attr:`~libvt.terminal.Snapshot.unwrapped_text` across soft-wrapped
+            :attr:`~libvt.snapshot.Snapshot.unwrapped_text` across soft-wrapped
             rows. Hard linebreaks remain ``"\n"``. Use a callable with
-            :attr:`~libvt.terminal.Snapshot.text` to match physical rows.
+            :attr:`~libvt.snapshot.Snapshot.text` to match physical rows.
         timeout : float
             Maximum wait duration in seconds before raising
             :exc:`~libvt.exc.TerminalTimeoutError`.
@@ -725,7 +725,7 @@ class _SessionCore:
         Returns
         -------
         Snapshot
-            First matching :class:`~libvt.terminal.Snapshot`.
+            First matching :class:`~libvt.snapshot.Snapshot`.
 
         Raises
         ------

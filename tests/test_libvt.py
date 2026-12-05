@@ -303,7 +303,7 @@ def test_documented_examples_include_explicit_imports(
         "docs/topics/testing.md",
         "docs/api/testing.md",
         "docs/api/pytest_plugin.md",
-        "docs/api/contrib_syrupy.md",
+        "docs/api/contrib/syrupy.md",
     )
     has_syrupy = importlib.util.find_spec(
         "syrupy"
@@ -413,3 +413,31 @@ def test_core_split_has_no_screen_to_terminal_cycle_and_keeps_reexports() -> Non
     assert callable(util_mod._byte_view)
     assert callable(util_mod._parse_ascii_uint)
     assert callable(util_mod._parse_ascii_int)
+
+
+def test_every_public_module_has_api_doc_page() -> None:
+    """Every public module and package has its own API reference page."""
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    src_root = repo_root / "src" / "libvt"
+    api_root = repo_root / "docs" / "api"
+
+    missing: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        rel = path.relative_to(src_root)
+        parts = rel.parts
+        if any(p.startswith("_") and p != "__init__.py" for p in parts):
+            continue
+        if parts == ("__init__.py",):
+            expected = api_root / "libvt.md"
+        elif parts[-1] == "__init__.py":
+            expected = api_root.joinpath(*parts[:-1], "index.md")
+        else:
+            expected = api_root.joinpath(*parts[:-1], f"{path.stem}.md")
+        if not expected.is_file():
+            missing.append(
+                f"{path.relative_to(repo_root)} -> {expected.relative_to(repo_root)}"
+            )
+    assert missing == []
+
+    for aio_page in ("index.md", "core.md", "stream.md", "pty.md"):
+        assert (api_root / "aio" / aio_page).is_file(), f"docs/api/aio/{aio_page}"

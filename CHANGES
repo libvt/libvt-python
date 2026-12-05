@@ -10,7 +10,7 @@ _Notes on the upcoming release will go here._
 
 #### Recorder protocol, target protocol, and state replacement (#203)
 
-Pass any {class}`~libvt.terminal.TerminalRecorder` implementation to
+Pass any {class}`~libvt.recorder.TerminalRecorder` implementation to
 {class}`~libvt.terminal.Terminal` to observe normalized input spans and
 external resizes without monkey-patching. Call
 {meth}`~libvt.terminal.Terminal.replace_from` to replace emulated screen, mode,
@@ -23,17 +23,27 @@ wrappers passed to {func}`~libvt.testing.vt_screen` and
 {class}`~libvt.aio.AsyncTerminalStream`, {class}`~libvt.aio.PtySession`, and
 {class}`~libvt.contrib.tmux.capture.TmuxCaptureResult` implement this protocol
 directly. {func}`~libvt.modes.is_private_mode_supported` exposes profile mode
-support queries, and {class}`~libvt.terminal.SnapshotDict` types the dictionary
-returned by {meth}`~libvt.terminal.Snapshot.to_dict`.
+support queries, and {class}`~libvt.snapshot.SnapshotDict` types the dictionary
+returned by {meth}`~libvt.snapshot.Snapshot.to_dict`.
+
+### Documentation
+
+#### Split API reference into per-module pages
+
+Add dedicated API reference pages for {mod}`libvt.views`,
+{mod}`libvt.snapshot`, {mod}`libvt.format`, and {mod}`libvt.recorder`, break
+{mod}`libvt.aio` and {mod}`libvt.contrib` (including `tmux` submodules and
+`syrupy`) into per-module directories, and add Sphinx `rediraffe` redirects for
+moved API URLs.
 
 ## libvt 0.0.1a6 (2026-12-05)
 
 `libvt` 0.0.1a6 adds soft-wrapped logical-line reading and `wait_for()`
-matching ({attr}`~libvt.terminal.Snapshot.unwrapped_text`), `os.PathLike`
+matching ({attr}`~libvt.snapshot.Snapshot.unwrapped_text`), `os.PathLike`
 snapshot scrubbers, prepared VT diff baselines and nested container diffs,
 initial PTY encoding and event recording, `StopOn.PROGRAM_STATUS` stepping,
 tmux process replacement and session-scope tracking, paired untrimmed tmux
-capture bundles, exact {class}`~libvt.terminal.FlightRecorder` byte bounds,
+capture bundles, exact {class}`~libvt.recorder.FlightRecorder` byte bounds,
 strided buffer support across parser, PTY, and tmux control helpers, and
 fixes for async stream teardown, PTY process-group cleanup, VT replay
 checkpoints, Kitty key releases, mouse mode selection, and nested region
@@ -71,12 +81,12 @@ of a drive letter. Use an explicit regex for paths inside URIs. When using
 
 #### Read soft-wrapped rows as logical lines (#152)
 
-Use {attr}`~libvt.terminal.Snapshot.unwrapped_text`,
+Use {attr}`~libvt.snapshot.Snapshot.unwrapped_text`,
 {attr}`~libvt.terminal.Terminal.unwrapped_text`,
 {attr}`~libvt.screen.Screen.unwrapped_text`, or
-{attr}`~libvt.screen.RegionView.unwrapped_text` to join soft wraps while
+{attr}`~libvt.views.RegionView.unwrapped_text` to join soft wraps while
 retaining hard line breaks. Pass `unwrap=True` to
-{meth}`~libvt.terminal.Snapshot.format`, {class}`~libvt.terminal.Formatter`,
+{meth}`~libvt.snapshot.Snapshot.format`, {class}`~libvt.format.Formatter`,
 or {func}`libvt.render <libvt.terminal.render>` for plain text or HTML.
 
 ### Fixes
@@ -160,8 +170,8 @@ is false and `unexposed_fields` lists `grapheme_widths`. Pass
 
 #### Restore viewport state when replaying VT snapshots (#180)
 
-{meth}`~libvt.terminal.Snapshot.format` with
-{attr}`~libvt.terminal.OutputFormat.VT` restores scroll margins, cell
+{meth}`~libvt.snapshot.Snapshot.format` with
+{attr}`~libvt.format.OutputFormat.VT` restores scroll margins, cell
 protection, and the active SGR, OSC 8, and DECSCA pen. The formatter paints
 stored glyphs in their recorded widths and preserves pending wrap where it
 can reprint the captured margin glyph in place.
@@ -174,19 +184,19 @@ Each reads the logical bytes. Step offsets count those bytes.
 
 #### Keep retained live rows and nested regions in bounds (#183)
 
-{class}`~libvt.screen.RowView` uses the current width for a live row's
+{class}`~libvt.views.RowView` uses the current width for a live row's
 length, indexing, and rendering. Retained slices clip their selected columns
 to the current width. Frozen rows keep their captured dimensions.
 
-{class}`~libvt.screen.RegionView` accepts two-axis nested indexing in its own
+{class}`~libvt.views.RegionView` accepts two-axis nested indexing in its own
 coordinates, clipping live regions to their retained rows after a resize and
 preserving captured dimensions for snapshot regions. Public read-model
-properties now cover {attr}`~libvt.screen.RegionView.columns`,
-{attr}`~libvt.screen.RowView.columns`, {attr}`~libvt.screen.RowView.used`,
-{attr}`~libvt.screen.RowView.text_used`,
-{attr}`~libvt.screen.RowView.full_row`, {attr}`~libvt.screen.Screen.profile`,
+properties now cover {attr}`~libvt.views.RegionView.columns`,
+{attr}`~libvt.views.RowView.columns`, {attr}`~libvt.views.RowView.used`,
+{attr}`~libvt.views.RowView.text_used`,
+{attr}`~libvt.views.RowView.full_row`, {attr}`~libvt.screen.Screen.profile`,
 {attr}`~libvt.screen.Screen.is_alt`, and
-{attr}`~libvt.terminal.Snapshot.profile`.
+{attr}`~libvt.snapshot.Snapshot.profile`.
 
 #### Repeat the last printed character on the Ghostty profile (#185)
 
@@ -503,7 +513,7 @@ CI runs ty on the terminal package, test suite and development scripts at the su
 ({class}`~libvt.config.DeccolmBehavior`), `IBM PC` / `CP437` (`'U'`) graphic
 charset designations, and opt-in ISO-2022 `DOCS` wire-encoding transitions for
 legacy terminal streams. It also adds column-padded `display_lines` export and
-stateless {meth}`Snapshot.viewport <libvt.terminal.Snapshot.viewport>`
+stateless {meth}`Snapshot.viewport <libvt.snapshot.Snapshot.viewport>`
 scrollback paging, and expands {mod}`libvt.contrib.tmux` with
 cursor/keypad/key-mode metadata, bounded `history_lines` capture,
 `%layout-change` resizing, and in-place
@@ -541,14 +551,14 @@ for ISO-2022 `DOCS` (`ESC % G` / `ESC % @`) transitions,
 
 #### Full-width display export and stateless snapshot history viewports (#59)
 
-{class}`~libvt.terminal.Terminal`, {class}`~libvt.terminal.Snapshot`,
-{class}`~libvt.screen.Screen`, and {class}`~libvt.screen.RegionView` add
+{class}`~libvt.terminal.Terminal`, {class}`~libvt.snapshot.Snapshot`,
+{class}`~libvt.screen.Screen`, and {class}`~libvt.views.RegionView` add
 `display_lines` (paired with
-{attr}`RowView.display_text <libvt.screen.RowView.display_text>`) returning
+{attr}`RowView.display_text <libvt.views.RowView.display_text>`) returning
 visible rows padded with trailing spaces to exact terminal-column width while
 replacing wide glyphs clipped at slice boundaries with `" "`.
-{meth}`Snapshot.viewport <libvt.terminal.Snapshot.viewport>` returns an
-immutable `(rows, cols)` {class}`~libvt.screen.RegionView` shifted upward into
+{meth}`Snapshot.viewport <libvt.snapshot.Snapshot.viewport>` returns an
+immutable `(rows, cols)` {class}`~libvt.views.RegionView` shifted upward into
 retained primary scrollback by `offset` rows without mutating live terminal
 state or blending primary history into alternate-screen snapshots. See
 {ref}`topics-migrating-from-pyte` for details.
@@ -568,13 +578,13 @@ state or blending primary history into alternate-screen snapshots. See
 `%layout-change` notifications and adds
 {meth}`~libvt.contrib.tmux.control.TmuxPaneSync.resync` (also triggered on
 `%pause` / `%continue` recovery) updating `sync.terminal` in place while
-advancing its epoch for {class}`~libvt.terminal.SyncToken` consumers.
+advancing its epoch for {class}`~libvt.snapshot.SyncToken` consumers.
 
 ### Documentation
 
 - Expand {ref}`topics-migrating-from-pyte` with a `pyte` compatibility matrix,
   documented omissions, and runnable doctests for coordinate indexing, legacy
-  encodings, `display_lines`, {meth}`~libvt.terminal.Snapshot.viewport` paging,
+  encodings, `display_lines`, {meth}`~libvt.snapshot.Snapshot.viewport` paging,
   dirty-row deltas, query replies, and `tmux` observation (#59).
 
 ## libvt 0.0.1a2 (2026-11-28)
@@ -587,7 +597,7 @@ with {mod}`libvt.profiles` host presets, moves `tmux` support into decoupled
 {mod}`libvt` behind lazy PEP 562 imports. It also converts
 {class}`~libvt.events.Event` to an open base class with `OSC 633` shell
 integration and `OSC 9`/`99`/`777` {class}`~libvt.events.Notification` events,
-holds {attr}`Snapshot.appearance <libvt.terminal.Snapshot.appearance>` across
+holds {attr}`Snapshot.appearance <libvt.snapshot.Snapshot.appearance>` across
 `?2026` redraws, adds stateful `XTSMGRAPHICS`, `XTSAVE`/`XTRESTORE`, Kitty
 alternate-key and associated-text encoding, and bidirectional
 {class}`~libvt.aio.AsyncSession` writes, and certifies `PyPy 3.12` in CI. See
@@ -599,11 +609,11 @@ alternate-key and associated-text encoding, and bidirectional
 #### Curated PEP 562 `libvt` root namespace (#43)
 
 Top-level {mod}`libvt` narrows `libvt.__all__` to a curated quickstart surface
-({class}`~libvt.style.Appearance`, {class}`~libvt.screen.Cell`,
+({class}`~libvt.style.Appearance`, {class}`~libvt.views.Cell`,
 {class}`~libvt.events.Event`, {exc}`~libvt.exc.LibVtError`,
 {class}`~libvt.config.Limits`, {class}`~libvt.config.Policy`,
 {class}`~libvt.config.Profile`, {exc}`~libvt.exc.ProtocolError`,
-{class}`~libvt.screen.Screen`, {class}`~libvt.terminal.Snapshot`,
+{class}`~libvt.screen.Screen`, {class}`~libvt.snapshot.Snapshot`,
 {class}`~libvt.style.Style`, {class}`~libvt.terminal.Terminal`, `__version__`,
 {func}`~libvt.terminal.render`, and {func}`~libvt.terminal.strip`) resolved
 lazily via PEP 562 so `import libvt` and `pytest11` plugin discovery do not load
@@ -814,9 +824,9 @@ outside stateless {meth}`~libvt.terminal.Terminal.encode`, and
 {class}`~libvt.style.Appearance` captures active color scheme, default
 foreground/background/cursor RGBs, `OSC 4` palette overrides, and DEC mode `?5`
 ({attr}`~libvt.modes.Mode.DECSCNM`) reverse video on
-{attr}`~libvt.terminal.Snapshot.appearance` and
-{attr}`~libvt.terminal.ScreenDelta.appearance_changed`, held atomically across
-`?2026` synchronized updates and rendered in {class}`~libvt.terminal.Formatter`
+{attr}`~libvt.snapshot.Snapshot.appearance` and
+{attr}`~libvt.snapshot.ScreenDelta.appearance_changed`, held atomically across
+`?2026` synchronized updates and rendered in {class}`~libvt.format.Formatter`
 HTML and VT output. {meth}`~libvt.terminal.Terminal.set_theme` updates host
 theme defaults without clobbering guest `OSC 4` / `OSC 10`–`12` overrides and
 emits `CSI ? 997 ; Ps n` when `?2031`
@@ -861,7 +871,7 @@ cell-calibrated `?1016` pixel mouse coordinates, and chained `tmux` capture
 bundles (`-N -T -F`). It also buffers outbound POSIX PTY writes above kernel
 `TTYHOG` limits, expires stalled `?2026` holds on `EOF` and close, retains
 `SIXEL` and Kitty graphics across `DECSTBM` scrolls and resize reflow, and
-isolates per-terminal {class}`~libvt.terminal.SyncToken` watermarks. See
+isolates per-terminal {class}`~libvt.snapshot.SyncToken` watermarks. See
 {doc}`topics/protocols-and-input`, {doc}`topics/sync-and-asyncio`, and
 {doc}`migration` for upgrade details.
 
@@ -905,9 +915,9 @@ res = decode_tmux_capture(["\x1b[5:3mOV\x1b[0m"], rows=1, cols=4)
 
 #### Opaque per-terminal sync watermarks (#22)
 
-{class}`~libvt.terminal.SyncToken` keeps its watermark state private, disallows
+{class}`~libvt.snapshot.SyncToken` keeps its watermark state private, disallows
 direct instantiation, and renders a compact `repr()`. Read snapshot state from
-{attr}`~libvt.terminal.ScreenDelta.snapshot` rather than inspecting token
+{attr}`~libvt.snapshot.ScreenDelta.snapshot` rather than inspecting token
 attributes directly:
 
 ```python
@@ -952,7 +962,7 @@ command chains bracketing `capture-pane -S - -E - -e -p -N -T -F` (`-e -p -N
 mid-capture and trailing blank viewport lines survive line-splitting wrappers.
 {func}`~libvt.tmux.decode_tmux_capture`,
 {meth}`~libvt.terminal.Terminal.from_tmux_capture`, and
-{meth}`~libvt.terminal.Snapshot.from_tmux_capture` accept `trim_trailing=True`
+{meth}`~libvt.snapshot.Snapshot.from_tmux_capture` accept `trim_trailing=True`
 to preserve explicit trailing spaces and disambiguate `GRID_FLAG_PADDING`
 wide-wrap spacers in a single pass.
 
@@ -967,7 +977,7 @@ subparameters while restricting {func}`~libvt.parser.parse_sgr` colons to
 well-formed `4`/`38`/`48`/`58` groups, and flushes incomplete multi-byte UTF-8
 sequences on `0x7F` (`DEL`) in {class}`~libvt.parser.Parser`. `DECSLRM` partial
 scrolls preserve wide glyphs wholly inside `[left, right]`, and
-{class}`~libvt.terminal.Formatter` restores `IRM`, `DECOM`, `DECLRMM`, and
+{class}`~libvt.format.Formatter` restores `IRM`, `DECOM`, `DECLRMM`, and
 `DECSCUSR` after rendering cells while padding `wrapped=True` rows to `cols`.
 {class}`~libvt.config.Profile` splits {data}`~libvt.config.DEFAULT_PROFILE` and
 {data}`~libvt.profiles.XTERM_PROFILE` (VT510 `DECSTR` mode set, shared primary
@@ -1011,7 +1021,7 @@ in {mod}`libvt.events` under {attr}`~libvt.config.Limits.max_event_bytes`.
 {meth}`~libvt.terminal.Terminal.changes_since` isolate row-mutation watermarks
 per {class}`~libvt.terminal.Terminal` instance and report every cell,
 soft-wrap, and direct {attr}`~libvt.terminal.Terminal.screen` mutation in
-{attr}`~libvt.terminal.ScreenDelta.dirty_rows`, while `ICH` and `DCH` outside
+{attr}`~libvt.snapshot.ScreenDelta.dirty_rows`, while `ICH` and `DCH` outside
 `DECLRMM` horizontal margins leave soft-wrapped rows intact.
 
 #### Graphics retention, `DECSTBM` `SIXEL` masking, and streaming reflow (#21)
@@ -1022,7 +1032,7 @@ margins advance scrollback history. {meth}`~libvt.terminal.Terminal.resize`
 and {meth}`~libvt.screen.Screen.resize` retain stored images and placements
 across reflow and non-reflow resizes, stream unwrapped scrollback lines that
 fit within `cols` in `O(1)` per row without reallocating history blocks,
-preserve monotonic {attr}`~libvt.terminal.Snapshot.scrolled_total`
+preserve monotonic {attr}`~libvt.snapshot.Snapshot.scrolled_total`
 continuity, and remap {class}`~libvt.events.PromptZone` and cell-anchored
 Kitty {class}`~libvt.graphics.ImagePlacement` `(abs_row, col)` pins.
 
@@ -1047,7 +1057,7 @@ terminal emulator, streaming VT500 byte parser, mode-aware input encoder,
 #### Sans-I/O terminal core, two-tier RLE grid, and Unicode 17 width (#2)
 
 {class}`~libvt.terminal.Terminal`, {class}`~libvt.screen.Screen`, and
-{class}`~libvt.terminal.Snapshot` emulate primary and `?1049` alternate
+{class}`~libvt.snapshot.Snapshot` emulate primary and `?1049` alternate
 screens with zero-based `(row, col)` coordinates, lazy 64-bit inline
 viewport attributes, run-length-encoded scrollback history, and
 primary-screen soft-wrap resize reflow. Top-level
@@ -1075,7 +1085,7 @@ emoji variation sequences. See {doc}`topics/architecture` for details.
 {meth}`~libvt.terminal.Terminal.expire_synchronized_output` provide
 lazy copy-on-write frame holds and generation-tagged timeout recovery
 for DEC mode `?2026` synchronized updates.
-{class}`~libvt.terminal.Formatter` exports snapshots to plain text, VT
+{class}`~libvt.format.Formatter` exports snapshots to plain text, VT
 escape sequences, and span-coalesced HTML with URI scheme allowlisting.
 
 {class}`~libvt.status.ProgramStatusStore` and
@@ -1111,23 +1121,23 @@ protocol-typed `vt_terminal`, `vt_factory`, `vt_parser`, `vt_recorder`,
 and `vt_pty` fixtures alongside {func}`~libvt.testing.assert_screen`,
 {func}`~libvt.testing.assert_screen_box`,
 {exc}`~libvt.exc.TerminalTimeoutError` stream diagnostics, and
-{class}`~libvt.terminal.FlightRecorder` ring buffers. See
+{class}`~libvt.recorder.FlightRecorder` ring buffers. See
 {doc}`topics/sync-and-asyncio` for details.
 
 #### Incremental sync deltas, `tmux` capture reconstruction, and graphics (#13–#20)
 
 {meth}`~libvt.terminal.Terminal.sync_token` and
 {meth}`~libvt.terminal.Terminal.changes_since` emit non-destructive
-multi-consumer {class}`~libvt.terminal.ScreenDelta` updates across both
+multi-consumer {class}`~libvt.snapshot.ScreenDelta` updates across both
 `"committed"` (`?2026`-held) and `"working"` views, paired with
-{meth}`~libvt.terminal.ScreenDelta.apply_lines`,
-{meth}`~libvt.terminal.ScreenDelta.apply_rows`, and `O(1)` copy-on-write
-{attr}`~libvt.terminal.Snapshot.history` sequence views.
+{meth}`~libvt.snapshot.ScreenDelta.apply_lines`,
+{meth}`~libvt.snapshot.ScreenDelta.apply_rows`, and `O(1)` copy-on-write
+{attr}`~libvt.snapshot.Snapshot.history` sequence views.
 
 {func}`~libvt.tmux.decode_tmux_capture`,
 {class}`~libvt.tmux.TmuxPaneMetadata`, and
 {func}`~libvt.tmux.unescape_tmux_control_output` reconstruct live
-{class}`~libvt.terminal.Terminal` and {class}`~libvt.terminal.Snapshot`
+{class}`~libvt.terminal.Terminal` and {class}`~libvt.snapshot.Snapshot`
 state from `tmux capture-pane` (handling bare `SO`/`SI` ACS borders,
 `GRID_FLAG_TAB` tabstops, `-F` / `-J` soft wraps, phantom-column
 `pending_wrap`, and `-a` saved primary screens).
@@ -1136,8 +1146,8 @@ image metadata ({class}`~libvt.graphics.ImageMeta`) and monotonic
 `abs_row` grid placements ({class}`~libvt.graphics.ImagePlacement` and
 {meth}`~libvt.graphics.ImagePlacement.occupies_abs`) resolved alongside
 {class}`~libvt.events.PromptZone` anchors via
-{meth}`~libvt.terminal.Snapshot.at_abs` and
-{meth}`~libvt.terminal.Snapshot.viewport_row`.
+{meth}`~libvt.snapshot.Snapshot.at_abs` and
+{meth}`~libvt.snapshot.Snapshot.viewport_row`.
 {exc}`~libvt.exc.TerminalTimeoutError` attaches multi-line viewport and
 flight-recorder diagnostics via PEP 678 `__notes__` while keeping
 `str(exc)` single-line.

@@ -36,7 +36,8 @@ from libvt.contrib.tmux.profile import (
     tmux_profile,
 )
 from libvt.modes import Mode
-from libvt.screen import Cursor, Screen
+from libvt.screen import Screen
+from libvt.snapshot import Snapshot
 from libvt.style import (
     DEFAULT_STYLE,
     AnsiColor,
@@ -47,7 +48,8 @@ from libvt.style import (
     Style,
     UnderlineStyle,
 )
-from libvt.terminal import _DEC_SPECIAL_GRAPHICS, Snapshot, Terminal
+from libvt.terminal import _DEC_SPECIAL_GRAPHICS, Terminal
+from libvt.views import Cursor
 
 _THEME_SLOTS: tuple[tuple[str, str, AnsiColor], ...] = (
     ("themeblack", "black", AnsiColor.BLACK),
@@ -1992,7 +1994,7 @@ def composite_tmux_window(
         Window dimensions, border options, and pane geometry descriptors.
     panes : Mapping[str, TmuxPaneSource]
         Mapping from ``pane_id`` (e.g. ``"%0"``) to each pane's
-        :class:`~libvt.terminal.Snapshot`, :class:`~libvt.screen.Screen`,
+        :class:`~libvt.snapshot.Snapshot`, :class:`~libvt.screen.Screen`,
         :class:`~libvt.terminal.Terminal`, :class:`TmuxCaptureResult`, or live
         :class:`~libvt.contrib.tmux.control.TmuxPaneSync` handle.
     tmux_version : tuple[int, int] | str, default "3.8a"
@@ -2002,7 +2004,7 @@ def composite_tmux_window(
         ``tmux <= 3.6`` keeps it visible at ``cols - 1``).
     profile : Profile | None, default None
         Terminal compatibility profile for width calculations and the returned
-        :class:`~libvt.terminal.Snapshot`.
+        :class:`~libvt.snapshot.Snapshot`.
 
     Returns
     -------
@@ -2798,7 +2800,7 @@ class TmuxWindowCaptureResult:
     Attributes
     ----------
     snapshot : Snapshot
-        Composited application-screen :class:`~libvt.terminal.Snapshot`,
+        Composited application-screen :class:`~libvt.snapshot.Snapshot`,
         excluding copy-mode overlays (use :func:`~libvt.aio.open_pty` for client
         views) and inheriting ``capture-pane`` erased-bg and emoji-width limits.
     panes : collections.abc.Mapping[str, TmuxCaptureResult]
