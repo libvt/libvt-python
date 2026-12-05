@@ -1330,13 +1330,25 @@ def _parse_ascii_uint(raw: str, *, max_val: int) -> int | None:
 
 
 def _byte_view(data: collections.abc.Buffer) -> memoryview:
-    """Return flat bytes in logical order, copying only strided data."""
+    """Return a fresh flat byte view in logical order, copying only strided data."""
     view = memoryview(data)
-    if not view.c_contiguous:
-        return memoryview(view.tobytes())
-    if view.ndim == 1 and view.format == "B":
-        return view
-    return view.cast("B")
+    if view.nbytes == 0:
+        view.release()
+        return memoryview(b"")
+    if view.c_contiguous:
+        if view.ndim == 1 and view.format == "B":
+            return view
+        strides = view.strides
+        if strides is None or 0 not in strides:
+            try:
+                return view.cast("B")
+            finally:
+                view.release()
+    try:
+        raw = view.tobytes()
+    finally:
+        view.release()
+    return memoryview(raw)
 
 
 def _parse_ascii_int(raw: str, *, min_val: int, max_val: int) -> int | None:

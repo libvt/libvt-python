@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import base64
 import typing as t
 
@@ -21,6 +22,7 @@ from libvt.parser import (
     Parser,
     ParserState,
     Print,
+    _byte_view,
 )
 from libvt.style import AnsiColor, IndexedColor, RgbColor, UnderlineStyle
 from libvt.terminal import StopOn
@@ -413,3 +415,74 @@ def test_implicit_osc_callback_failure_recovers_before_next_escape(split: bool) 
     accepting = libvt.Terminal(rows=2, cols=8, policy=policy)
     accepting.feed(b"ab" + wire + b"Z")
     assert (accepting.lines, accepting.cursor.col) == (("Z", ""), 1)
+
+
+def test_byte_view_and_parser_handle_strided_and_empty_multidim_views() -> None:
+    """``_byte_view`` and ``Parser`` accept strided, empty multi-D, and typed views."""
+    payload = b"\x1b[32mhi\x1b[0m"
+    backing = bytearray(len(payload) * 2)
+    backing[::2] = payload
+    strided = memoryview(backing)[::2]
+    rev_backing = bytearray(len(payload) * 2)
+    rev_backing[::2] = payload[::-1]
+    reversed_view = memoryview(rev_backing)[::2][::-1]
+
+    expected = Parser().feed(payload)
+    assert Parser().feed(strided) == expected
+    assert Parser().feed(reversed_view) == expected
+
+    empty_2d = memoryview(b"abcd").cast("B", shape=(2, 2))[:0]
+    empty_2d_u16 = memoryview(b"12345678").cast("H", shape=(2, 2))[:0]
+    empty_strided = memoryview(b"a_b_")[::2][:0]
+    for empty_view in (empty_2d, empty_2d_u16, empty_strided):
+        assert Parser().feed(empty_view) == []
+        # Each empty call returns a fresh view so releasing it never breaks reuse.
+        with _byte_view(empty_view) as first:
+            assert (len(first), first.tobytes()) == (0, b"")
+        with _byte_view(empty_view) as second:
+            assert (len(second), second.tobytes()) == (0, b"")
+
+    # Intermediate views release deterministically so backing buffers can resize.
+    ba_2d = bytearray(b"abcd")
+    with (
+        memoryview(ba_2d) as raw_2d,
+        raw_2d.cast("B", shape=(2, 2)) as view_2d,
+        _byte_view(view_2d) as flat_2d,
+    ):
+        assert flat_2d.tobytes() == b"abcd"
+    ba_2d.append(0x21)
+    assert ba_2d == bytearray(b"abcd!")
+
+    ba_empty = bytearray(b"abcd")
+    with (
+        memoryview(ba_empty) as raw_empty,
+        raw_empty.cast("B", shape=(2, 2)) as cast_empty,
+        cast_empty[:0] as view_empty,
+        _byte_view(view_empty) as flat_empty,
+    ):
+        assert flat_empty.tobytes() == b""
+    ba_empty.append(0x21)
+    assert ba_empty == bytearray(b"abcd!")
+
+    ba_strided = bytearray(b"a_b_c_d_")
+    with (
+        memoryview(ba_strided) as raw_strided,
+        raw_strided[::2] as view_strided,
+        _byte_view(view_strided) as flat_strided,
+    ):
+        assert flat_strided.tobytes() == b"abcd"
+    ba_strided.append(0x21)
+    assert ba_strided == bytearray(b"a_b_c_d_!")
+
+    arr = array.array("H", [0x4142, 0x4344])
+    expected_arr_bytes = bytes(arr)
+    with _byte_view(arr) as flat_arr:
+        assert flat_arr.tobytes() == expected_arr_bytes
+    arr.append(0)
+    assert len(arr) == 3
+
+    strided.release()
+    reversed_view.release()
+    empty_2d.release()
+    empty_2d_u16.release()
+    empty_strided.release()

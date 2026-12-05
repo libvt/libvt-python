@@ -102,8 +102,9 @@ can reprint the captured margin glyph in place.
 
 #### Read strided terminal input (#186)
 
-Pass a sliced or reversed memoryview to the parser, terminal, recorder or
-explainer. Each reads the logical bytes. Step offsets count those bytes.
+Pass a sliced, reversed, or multidimensional `memoryview` to the parser,
+terminal, recorder, explainer, PTY writes, or `tmux` control-mode helpers.
+Each reads the logical bytes. Step offsets count those bytes.
 
 ### Documentation
 

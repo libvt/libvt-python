@@ -504,3 +504,85 @@ async def test_pty_rejects_bare_argv_before_allocating(
     with pytest.raises(ValueError, match="empty"):
         async with open_pty([]):
             pytest.fail("empty argv started a process")
+
+
+async def test_stream_send_accepts_strided_and_empty_multidim_memoryviews() -> None:
+    """``AsyncTerminalStream.send`` writes logical bytes for strided and empty views."""
+    writer = _MemoryWriter()
+    strided_buf = bytearray(b"A_B_C_D_")
+    two_d_buf = bytearray(b"IJKL")
+
+    async with AsyncTerminalStream(asyncio.StreamReader(), writer) as stream:
+        with (
+            memoryview(b"abcd") as empty_raw,
+            empty_raw.cast("B", shape=(2, 2)) as empty_cast,
+            empty_cast[:0] as empty_2d,
+            memoryview(strided_buf) as strided_raw,
+            strided_raw[::2] as strided,
+            memoryview(b"HGFE") as rev_raw,
+            rev_raw[::-1] as rev,
+            memoryview(two_d_buf) as two_d_raw,
+            two_d_raw.cast("B", shape=(2, 2)) as two_d,
+        ):
+            stream.send(empty_2d)
+            stream.send(empty_2d)
+            stream.send(strided)
+            stream.send(rev)
+            stream.send(two_d)
+            await stream.drain()
+
+    strided_buf.append(0)
+    two_d_buf.append(0)
+    assert bytes(writer.buffer) == b"ABCDEFGHIJKL"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_pty_session_send_accepts_strided_and_empty_multidim_memoryviews() -> (
+    None
+):
+    """``PtySession.send`` writes logical bytes and releases intermediate views."""
+    child_code = (
+        "import sys\n"
+        "sys.stdout.write('READY\\n')\n"
+        "sys.stdout.flush()\n"
+        "buf = bytearray()\n"
+        "while len(buf) < 12:\n"
+        "    chunk = sys.stdin.buffer.read(12 - len(buf))\n"
+        "    if not chunk:\n"
+        "        break\n"
+        "    buf.extend(chunk)\n"
+        "sys.stdout.write('GOT=' + buf.decode('ascii') + '\\n')\n"
+        "sys.stdout.flush()\n"
+    )
+    strided_buf = bytearray(b"A_B_C_D_")
+    two_d_buf = bytearray(b"IJKL")
+
+    async with open_pty(
+        (sys.executable, "-u", "-c", child_code),
+        rows=4,
+        cols=40,
+        tty_mode="raw",
+    ) as sess:
+        await sess.wait_for("READY", timeout=3.0)
+        # Empty multi-D view twice verifies no shared singleton is released.
+        with (
+            memoryview(b"abcd") as empty_raw,
+            empty_raw.cast("B", shape=(2, 2)) as empty_cast,
+            empty_cast[:0] as empty_2d,
+        ):
+            sess.send(empty_2d)
+            sess.send(empty_2d)
+        with memoryview(strided_buf) as strided_raw, strided_raw[::2] as strided:
+            sess.send(strided)
+        strided_buf.append(0)
+        with memoryview(b"HGFE") as rev_raw, rev_raw[::-1] as rev:
+            sess.send(rev)
+        with (
+            memoryview(two_d_buf) as two_d_raw,
+            two_d_raw.cast("B", shape=(2, 2)) as two_d,
+        ):
+            sess.send(two_d)
+        two_d_buf.append(0)
+        await sess.drain()
+        snap = await sess.wait_for("GOT=ABCDEFGHIJKL", timeout=3.0)
+        assert "GOT=ABCDEFGHIJKL" in snap.text

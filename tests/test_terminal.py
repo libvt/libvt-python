@@ -28,7 +28,7 @@ from libvt.config import (
 )
 from libvt.contrib.tmux.capture import decode_tmux_capture
 from libvt.contrib.tmux.profile import TMUX_PROFILE, tmux_profile
-from libvt.events import RenderHoldChanged, ScreenErased
+from libvt.events import Bell, Event, RenderHoldChanged, ScreenErased
 from libvt.exc import ProtocolError
 from libvt.modes import Mode
 from libvt.profiles import (
@@ -40,6 +40,7 @@ from libvt.profiles import (
 from libvt.screen import CursorShape, RowView, ScrollRegion
 from libvt.style import AnsiColor, Hyperlink
 from libvt.terminal import (
+    FlightRecorder,
     OutputFormat,
     ResyncReason,
     ScreenDelta,
@@ -1509,3 +1510,59 @@ def test_concealed_html_keeps_the_cell_background(sgr: bytes) -> None:
     )
     assert "".join(hidden.itertext()) == "B"
     assert any(a.get("href") == "https://example.org/" for a in hidden.iter("a"))
+
+
+def test_terminal_and_recorder_handle_strided_and_empty_multidim_views() -> None:
+    """``Terminal`` and ``FlightRecorder`` accept strided and empty multi-D views."""
+    empty_2d = memoryview(b"abcd").cast("B", shape=(2, 2))[:0]
+    empty_2d_u16 = memoryview(b"12345678").cast("H", shape=(2, 2))[:0]
+
+    recorder = FlightRecorder()
+    term = libvt.Terminal(rows=1, cols=10, recorder=recorder)
+    for empty_view in (empty_2d, empty_2d_u16):
+        term.feed(empty_view)
+        step = term.feed_until(empty_view)
+        recorder.record(empty_view)
+        assert (step.offset, step.stopped_on) == (0, StopOn.EOF)
+        assert libvt.render(empty_view, rows=1, cols=8) == ""
+        assert libvt.strip(empty_view) == ""
+    assert (
+        term.committed_generation,
+        term.lines,
+        recorder.total_bytes,
+        recorder.tail(),
+    ) == (
+        0,
+        ("",),
+        0,
+        b"",
+    )
+
+    payload = b"\x1b[?2026h\x1b[32mOK\x1b[?2026l!"
+    backing = bytearray(len(payload) * 2)
+    backing[::2] = payload[::-1]
+    rev_strided = memoryview(backing)[::2][::-1]
+    step = term.feed_until(rev_strided, stop=StopOn.SYNC_END)
+    assert step.stopped_on == StopOn.SYNC_END
+    assert step.offset == len(payload) - 1
+    assert term.committed.lines == ("OK",)
+    assert term.committed[0, 0].style.fg == AnsiColor.GREEN
+    term.feed(rev_strided[step.offset :])
+    assert (term.lines, recorder.tail()) == (("OK!",), payload)
+
+    # Releasing a caller's 2-D input view during a callback still finishes parsing.
+    view_2d = memoryview(b"\x07DONE").cast("B", shape=(5, 1))
+    seen: list[type[Event]] = []
+
+    def _release_on_bell(event: Event) -> None:
+        seen.append(type(event))
+        view_2d.release()
+
+    cb_term = libvt.Terminal(rows=1, cols=8, on_event=_release_on_bell)
+    cb_term.feed(view_2d)
+    assert seen == [Bell]
+    assert cb_term.lines == ("DONE",)
+
+    rev_strided.release()
+    empty_2d.release()
+    empty_2d_u16.release()
