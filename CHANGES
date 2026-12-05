@@ -26,6 +26,13 @@ directly. {func}`~libvt.modes.is_private_mode_supported` exposes profile mode
 support queries, and {class}`~libvt.snapshot.SnapshotDict` types the dictionary
 returned by {meth}`~libvt.snapshot.Snapshot.to_dict`.
 
+#### Find snapshot text by cell coordinates (#133)
+
+{meth}`~libvt.snapshot.Snapshot.find_cells` returns each visible match as a
+{class}`~libvt.snapshot.CellSpan` with a row and a half-open column range.
+Use the coordinates to click or inspect labels that include wide or
+combined graphemes.
+
 ### Documentation
 
 #### Split API reference into per-module pages
