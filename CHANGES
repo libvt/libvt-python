@@ -62,6 +62,13 @@ Both errors exit with status 2.
 `vt_snapshot`. The fixture is also available when the project explicitly
 loads the Syrupy and libvt plugin modules in `conftest.py`.
 
+### Documentation
+
+#### Assert effective colors alongside screen goldens (#190)
+
+The {doc}`/topics/testing` guide shows how to resolve a cell's color
+against the palette in its committed snapshot.
+
 ### Development
 
 #### Design review and issue skills (#155)
