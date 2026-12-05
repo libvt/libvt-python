@@ -182,7 +182,7 @@ styles: ['  r0[0..10]: fg=green'] -> ['  r0[0..10]: fg=red']
 ## Direct FIRE tests
 
 Run the Fidelity, Isolation, Recovery, and Evidence (FIRE) cases from a
-libvt checkout.
+libvt checkout. [Executable cases][fire-cases]
 
 ```console
 $ uv run pytest tests/test_fire.py
@@ -191,6 +191,9 @@ $ uv run pytest tests/test_fire.py
 These cases drive `Terminal.feed()` in memory with fresh terminals. Pytest
 runs each case twice, feeding one action at a time and one byte at a time.
 Both runs read state after the same bytes, without a timer or PTY.
+The cases use `DEFAULT_PROFILE` and UTF-8. The profile gives the
+East Asian Ambiguous character `è` (U+00E8) one cell.
+[Unicode East Asian Width][fire-width]
 
 CUP places the cursor at wire position (2, 4). CUD moves it two rows down.
 Subtract one from each wire coordinate to get libvt's zero-based position.
@@ -213,18 +216,44 @@ reply is pending. The saved snapshot and the second terminal retain their
 original rows. [Synchronized output][fire-sync]
 [ECMA-48, §§8.3.14, 8.3.15, 8.3.35 and 8.3.41][fire-ecma48]
 
-The recovery case rebuilds a replica when a token belongs to another terminal
-and again after an alternate-screen cycle. Start from the new token to apply
-the next change to the replica. [XTerm alternate-screen mode][fire-xterm]
+The recovery case rebuilds a replica when a token belongs to another terminal.
+It then leaves the replica on the alternate screen while the terminal returns
+to the primary screen. A full resync replaces the alternate rows, and the new
+token identifies the starting point for the next incremental update.
+[XTerm alternate-screen mode][fire-xterm]
 {meth}`~libvt.terminal.Terminal.changes_since`
 
 Changing the CUD count to one reports only `cursor_after_move`. Omitting the
 release reports only `committed_after_release`. Pytest prints expected and
-observed values under the failing case and feed schedule. The test file
-contains the input bytes and expected values.
+observed values under the failing case and feed schedule.
 
+Each case writes `fire.json` to its pytest temporary directory, including
+successful runs and the two fault controls. The file records the profile,
+partition, terminal dimensions, bytes passed to each feed call,
+and expected and actual values for each evaluated check.
+Use a fresh pytest base directory to keep earlier runs.
+
+```console
+$ uv run pytest \
+    --basetemp .pytest_cache/fire-example \
+    tests/test_fire.py
+$ rg --files --hidden --no-ignore \
+    --glob fire.json \
+    .pytest_cache/fire-example
+```
+
+Pass the quoted `pytest_node` value to pytest to replay one case and
+partition from the same checkout.
+
+```console
+$ uv run pytest \
+    'tests/test_fire.py::test_fire_working_and_committed_frames[one-byte]'
+```
+
+[fire-cases]: https://github.com/tmux-python/libvt/blob/HEAD/tests/test_fire.py
 [fire-ecma48]: https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf
 [fire-sync]: https://contour-terminal.org/vt-extensions/synchronized-output/
+[fire-width]: https://www.unicode.org/reports/tr11/tr11-44.html
 [fire-xterm]: https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-The-Alternate-Screen-Buffer
 
 ---
