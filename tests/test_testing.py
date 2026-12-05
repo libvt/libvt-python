@@ -266,6 +266,14 @@ def test_vt_screen_styles_region_sync_hold_cjk_and_errors() -> None:
     assert "region=True" in region_str
     assert "│LINK  │" in region_str
 
+    t_crop = Terminal(rows=2, cols=6)
+    t_crop.feed(b"ABCDEF\r\nghijkl")
+    live_outer = t_crop[:, 1:5]
+    t_crop.resize(rows=2, cols=3, reflow=False)
+    nested_str = serialize_vt_snapshot(vt_screen(live_outer, region=(0, 2, 1, 3)))
+    assert "size=1x2 region=True" in nested_str
+    assert "│C│\n│i│" in nested_str
+
     t_prev = Terminal(rows=2, cols=14)
     t_prev.feed(b"Menu: [A]  B")
     t_next = Terminal(rows=2, cols=14)

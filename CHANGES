@@ -112,6 +112,22 @@ Each reads the logical bytes. Step offsets count those bytes.
 length, indexing, and rendering. Retained slices clip their selected columns
 to the current width. Frozen rows keep their captured dimensions.
 
+#### Keep retained live rows and nested regions in bounds (#183)
+
+{class}`~libvt.screen.RowView` uses the current width for a live row's
+length, indexing, and rendering. Retained slices clip their selected columns
+to the current width. Frozen rows keep their captured dimensions.
+
+{class}`~libvt.screen.RegionView` accepts two-axis nested indexing in its own
+coordinates, clipping live regions to their retained rows after a resize and
+preserving captured dimensions for snapshot regions. Public read-model
+properties now cover {attr}`~libvt.screen.RegionView.columns`,
+{attr}`~libvt.screen.RowView.columns`, {attr}`~libvt.screen.RowView.used`,
+{attr}`~libvt.screen.RowView.text_used`,
+{attr}`~libvt.screen.RowView.full_row`, {attr}`~libvt.screen.Screen.profile`,
+{attr}`~libvt.screen.Screen.is_alt`, and
+{attr}`~libvt.terminal.Snapshot.profile`.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)

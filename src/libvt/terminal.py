@@ -810,6 +810,11 @@ class Snapshot:
         object.__setattr__(self, name, value)
 
     @property
+    def profile(self) -> Profile:
+        """Return the profile captured with this frame."""
+        return self._profile
+
+    @property
     def rows(self) -> int:
         """Return snapshot height in rows.
 
@@ -997,7 +1002,7 @@ class Snapshot:
             raise ValueError(msg)
         cols = self._cols
         if self.active_is_alt or offset == 0 or not self._history:
-            return RegionView(self._rows, range(cols))
+            return RegionView(self._rows, range(cols), parent_cols=cols, live=False)
         h_len = len(self._history)
         v_rows = len(self._rows)
         eff_offset = min(offset, h_len)
@@ -1017,7 +1022,7 @@ class Snapshot:
                 out_rows.append(fr)
         if win_stop > h_len:
             out_rows.extend(self._rows[: win_stop - h_len])
-        return RegionView(out_rows, range(cols))
+        return RegionView(out_rows, range(cols), parent_cols=cols, live=False)
 
     @property
     def lines(self) -> tuple[str, ...]:
