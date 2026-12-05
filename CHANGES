@@ -79,6 +79,13 @@ Deleting an attribute on {class}`~libvt.snapshot.Snapshot` now raises
 
 ### Documentation
 
+#### Observe a pane and its attached tmux client (#141)
+
+The {ref}`tmux screen guide <topics-tmux-screens>` compares pane captures,
+composited layouts, control streams, and attached-client copy-mode views,
+and demonstrates pane-local click translation and explicit focus checks after
+resize.
+
 #### Drive a Python child from the README (#131)
 
 The README quickstart uses {func}`~libvt.aio.open_pty` and

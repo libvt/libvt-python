@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import os
 import pathlib
 import selectors
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -24,6 +27,7 @@ from libvt.contrib.tmux import (
     build_tmux_capture_command,
     decode_tmux_capture,
     parse_flagged_line,
+    parse_tmux_version,
     tmux_profile,
     unescape_tmux_control_output,
 )
@@ -2078,3 +2082,122 @@ def test_tmux_process_watch_rechecks_a_capture_once() -> None:
 
     with pytest.raises(ProtocolError, match=r"3\.2"):
         TmuxPaneSync("%0", tmux_version="3.1c").watch_process()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.name != "posix", reason="attached tmux requires a POSIX PTY")
+@pytest.mark.parametrize(
+    ("stale", "optimized", "no_focus"),
+    [
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+        (False, False, True),
+    ],
+)
+def test_attached_tmux_screen_example(
+    stale: bool, optimized: bool, no_focus: bool
+) -> None:
+    """Exercise the guide against a real attached client and focus policies."""
+    binary = shutil.which(os.environ.get("TMUX_BIN", "tmux"))
+    if binary is None:
+        pytest.skip("tmux binary not installed")
+    version = subprocess.check_output([binary, "-V"], text=True, timeout=5).strip()
+    if parse_tmux_version(version) < (3, 1):
+        pytest.skip("The example requires tmux 3.1 or newer")
+    probe_env = dict(os.environ)
+    probe_env.pop("TMUX", None)
+    probe_env.pop("TMUX_PANE", None)
+    probe_env.pop("TMUX_TMPDIR", None)
+    probe_socket = new_tmux_socket_name()
+    try:
+        commands = subprocess.check_output(
+            [
+                binary,
+                "-L",
+                probe_socket,
+                "-f",
+                "/dev/null",
+                "list-commands",
+                "capture-pane",
+            ],
+            env=probe_env,
+            text=True,
+            timeout=5,
+        )
+    finally:
+        subprocess.run(
+            [binary, "-L", probe_socket, "-f", "/dev/null", "kill-server"],
+            env=probe_env,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    flags = commands.partition("[")[2].partition("]")[0]
+    if "N" not in flags:
+        pytest.skip("tmux capture-pane -N is unavailable")
+    script = pathlib.Path(__file__).resolve().parents[1] / "examples/tmux_screens.py"
+    args = [sys.executable, str(script), "--tmux", binary]
+    if optimized:
+        args.insert(1, "-O")
+    if stale:
+        args.append("--stale-origin")
+    if no_focus:
+        args.append("--no-focus-on-click")
+    result = subprocess.run(
+        args, capture_output=True, text=True, timeout=30, check=False
+    )
+    if stale:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "Picker reported release row=2 col=11" in result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "app pane: ARCHIVE LIVE" in result.stdout
+        assert "attached copy mode: Ledger entry 00" in result.stdout
+        assert "Picker received press, release and key at (2, 3)" in result.stdout
+        assert ("mode capture at scroll offset: Ledger entry 00" in result.stdout) == (
+            "M" in flags
+        )
+        assert (
+            "focus after click: stayed on archive; transferred via select-pane"
+            in result.stdout
+        ) == no_focus
+
+
+async def test_tmux_example_reaps_cancelled_command(tmp_path: pathlib.Path) -> None:
+    """Drain full command pipes and reap the child when the caller cancels."""
+    if sys.platform == "win32":
+        pytest.skip("the tmux guide runs on a POSIX terminal")
+    script_path = (
+        pathlib.Path(__file__).resolve().parents[1] / "examples/tmux_screens.py"
+    )
+    spec = importlib.util.spec_from_file_location("_tmux_screens_example", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    run_cmd = module._run
+
+    ready = tmp_path / "ready"
+    script = (
+        "import os, pathlib, sys, time\n"
+        "sys.stdout.buffer.write(b'O' * 262144)\n"
+        "sys.stderr.buffer.write(b'E' * 262144)\n"
+        "ready = pathlib.Path(sys.argv[1])\n"
+        "pending = ready.with_suffix('.tmp')\n"
+        "pending.write_text(str(os.getpid()))\n"
+        "pending.rename(ready)\n"
+        "time.sleep(30)\n"
+    )
+    task = asyncio.create_task(
+        run_cmd(sys.executable, "-c", script, str(ready), env=dict(os.environ))
+    )
+    try:
+        async with asyncio.timeout(4):
+            while not ready.exists():
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(ready.read_text()), 0)

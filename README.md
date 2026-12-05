@@ -244,8 +244,10 @@ styles:
   Escape, and Ctrl-C outcomes).
 
 Read `tmux` captures as screen cells and decode control-mode output with
-[`libvt.contrib.tmux`](https://libvt.git-pull.com/api/contrib/tmux/). Full
-guides and API reference are at [libvt.git-pull.com](https://libvt.git-pull.com/).
+[`libvt.contrib.tmux`][contrib_tmux]. See
+[Which screen am I testing?][tmux_screens] for attached-client and copy-mode
+checks. Full guides and API reference are at
+[libvt.git-pull.com](https://libvt.git-pull.com/).
 
 ## License
 
@@ -268,3 +270,5 @@ MIT License. See [LICENSE](LICENSE).
 [strip]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.strip
 [explain]: https://libvt.git-pull.com/api/codec/#libvt.codec.explain
 [fzf_cookbook]: https://libvt.git-pull.com/topics/testing/#topics-testing-fzf
+[contrib_tmux]: https://libvt.git-pull.com/api/contrib/tmux/
+[tmux_screens]: https://libvt.git-pull.com/topics/tmux-screens/
