@@ -248,9 +248,10 @@ styles:
 
 Read `tmux` captures as screen cells and decode control-mode output with
 [`libvt.contrib.tmux`](https://libvt.git-pull.com/api/contrib/tmux/). See
-[Which screen am I testing?](docs/topics/tmux-screens.md) and its
-[runnable example](examples/tmux_screens.py) for attached-client checks.
-Full guides and API reference are at
+[Which screen am I testing?](https://libvt.git-pull.com/topics/tmux-screens/)
+and its
+[runnable example](https://github.com/tmux-python/libvt/blob/master/examples/tmux_screens.py)
+for attached-client checks. Full guides and API reference are at
 [libvt.git-pull.com](https://libvt.git-pull.com/).
 
 ## License
