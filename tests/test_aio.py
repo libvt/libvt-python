@@ -1113,36 +1113,42 @@ async def test_pty_concurrent_close_finishes_buffered_frames(
     import pty
     import tty
 
+    # Cross a frame-batch boundary with a small unread PTY write.
     data = b"".join(
-        f"\x1b[?2026h\rF{index:03}\x1b[?2026l".encode() for index in range(130)
+        f"\x1b[?2026h\rF{index:03}\x1b[?2026l".encode() for index in range(34)
     )
+    last = "F033"
     master, slave = pty.openpty()
     process: asyncio.subprocess.Process | None = None
     session: PtySession | None = None
+    slave_open = True
     try:
-        try:
-            tty.setraw(slave)
-            os.set_blocking(master, False)
-            process = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-c",
-                f"import os; assert os.write(1, {data!r}) == {len(data)}",
-                stdin=slave,
-                stdout=slave,
-                stderr=slave,
-                start_new_session=True,
-            )
-        finally:
-            os.close(slave)
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            f"import os; assert os.write(1, {data!r}) == {len(data)}",
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
+        )
         assert await asyncio.wait_for(process.wait(), 3) == 0
         terminal = libvt.Terminal(rows=2, cols=8)
         session = PtySession(master_fd=master, process=process, terminal=terminal)
         closers: list[asyncio.Task[int]] = []
 
         def last_frame(snapshot: libvt.Snapshot) -> bool:
+            nonlocal slave_open
             if cancel_first and snapshot[0].text == "F000":
                 closers[0].cancel()
-            return snapshot[0].text == "F129"
+            if snapshot[0].text != last:
+                return False
+            # Darwin can discard unread output when the last slave fd closes.
+            slave_open = False
+            os.close(slave)
+            return True
 
         observer = asyncio.create_task(session.wait_for(last_frame, timeout=2))
         await asyncio.sleep(0)
@@ -1154,9 +1160,11 @@ async def test_pty_concurrent_close_finishes_buffered_frames(
         else:
             assert ended[:2] == [0, 0]
         assert isinstance(ended[2], libvt.Snapshot)
-        assert ended[2].lines == terminal.committed.lines == ("F129", "")
+        assert ended[2].lines == terminal.committed.lines == (last, "")
         assert session.eof
     finally:
+        if slave_open:
+            os.close(slave)
         if session is None:
             os.close(master)
         else:
