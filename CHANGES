@@ -114,6 +114,13 @@ Deleting an attribute on {class}`~libvt.snapshot.Snapshot` now raises
 
 ### Documentation
 
+#### Per-profile control-function conformance matrix (#12)
+
+{ref}`project-conformance` maps every control function and mode in
+{mod}`libvt.codec` and {mod}`libvt.modes` across host profiles, guarded by a
+CI drift check and backed by a recorded `.jsonl` differential corpus verified
+against compiled `libghostty-vt` (`LIBGHOSTTY_VT_PATH`).
+
 #### Play and replay The Last Beacon (#140)
 
 The {ref}`game walkthrough <topics-interactive-game>` drives a playable

@@ -56,6 +56,12 @@ Public boundaries, stability policy, and deprecation process.
 Python runtime and platform support.
 :::
 
+:::{grid-item-card} Conformance
+:link: conformance
+:link-type: doc
+Per-profile control-function and mode conformance matrix.
+:::
+
 :::{grid-item-card} Deprecations
 :link: deprecations
 :link-type: doc
@@ -74,6 +80,7 @@ benchmark
 adr/index
 public-api
 compatibility
+conformance
 deprecations
 ```
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import pathlib
+import re
 import sys
 
 import pytest
@@ -195,3 +196,82 @@ def test_event_callback_can_release_its_input_view() -> None:
     terminal.feed(view)
     assert seen == [Bell]
     assert (terminal.lines, terminal.cursor.col) == (("READY",), 5)
+
+
+def test_conformance_doc_covers_codec_and_modes() -> None:
+    """Fail if ``codec.py`` or ``modes.py`` drifts from ``conformance.md`` tables."""
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    doc = (repo_root / "docs" / "project" / "conformance.md").read_text(
+        encoding="utf-8"
+    )
+    valid_statuses = {"Supported", "Partial", "Ignored", "Divergent"}
+
+    sections: dict[str, list[list[str]]] = {}
+    current_section: str | None = None
+    for raw_line in doc.splitlines():
+        line = raw_line.strip()
+        if line.startswith("## "):
+            current_section = line.removeprefix("## ").strip()
+            sections[current_section] = []
+            continue
+        if current_section is None or not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip("|"))]
+        # Skip Markdown header and separator rows.
+        if (len(cells) >= 3 and cells[2] == "Status") or all(
+            set(cell) <= {"-", ":"} for cell in cells
+        ):
+            continue
+        assert len(cells) == 4, (
+            f"{current_section}: expected 4 table columns, got {len(cells)}: {line!r}"
+        )
+        sections[current_section].append(cells)
+
+    def _extract_keys(section_name: str, key_col: int) -> set[str]:
+        rows = sections.get(section_name, [])
+        assert rows, f"missing table rows in section {section_name!r}"
+        keys: set[str] = set()
+        for row in rows:
+            raw_key = row[key_col].strip("`")
+            status = row[2]
+            notes = row[3]
+            assert status in valid_statuses, (
+                f"{section_name} {raw_key!r}: invalid status {status!r}"
+            )
+            test_refs = re.findall(r"`(tests/test_[a-zA-Z0-9_]+\.py)`", notes)
+            assert test_refs, (
+                f"{section_name} {raw_key!r}: missing test module citation in notes"
+            )
+            for test_ref in test_refs:
+                assert (repo_root / test_ref).is_file(), (
+                    f"{section_name} {raw_key!r}: cited test {test_ref} does not exist"
+                )
+            assert raw_key not in keys, f"{section_name}: duplicate row {raw_key!r}"
+            keys.add(raw_key)
+        return keys
+
+    assert _extract_keys("C0 Controls", 0) == {
+        mnemonic for mnemonic, _desc in _C0_NAMES.values()
+    }
+    assert _extract_keys("ESC, DCS, and APC Sequences", 1) == {
+        "SCS",
+        "DOCS",
+        "SIXEL",
+        "DECRQSS",
+        "XTGETTCAP",
+        "KITTY_GFX",
+    }
+    assert _extract_keys("CSI Control Functions", 1) == set(_CSI_NAMES.values()) | {
+        "DECSET",
+        "DECRST",
+        "DECRQM",
+        "XTVERSION",
+        "DECSCA",
+        "DECSED",
+        "DECSEL",
+        "XTSAVE",
+        "XTRESTORE",
+        "XTSMGRAPHICS",
+    }
+    assert _extract_keys("OSC Sequences", 1) == set(_OSC_NAMES.values())
+    assert _extract_keys("ANSI and DEC Modes", 0) == {mode.name for mode in Mode}
