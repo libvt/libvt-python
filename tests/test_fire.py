@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import dataclasses
 import json
 import pathlib
 import sys
@@ -11,16 +12,24 @@ import typing as t
 import pytest
 
 import libvt
-from libvt.config import DEFAULT_PROFILE, Policy
+from libvt.config import DEFAULT_PROFILE, Limits, Policy
+from libvt.exc import UnsafePasteError
 from libvt.screen import Cell, RowView
 from libvt.style import AnsiColor, Color, IndexedColor, RgbColor
 from libvt.terminal import ResyncReason, ScreenDelta, Snapshot
+from tests.fire_interaction_vectors import (
+    INPUT_CASES,
+    RESIZE_CASES,
+    InputCase,
+    ResizeCase,
+)
 from tests.fire_protocol_vectors import RENDITION_CASES, REPLY_CASES
 from tests.fire_state_vectors import DELTA_CASES, PUBLICATION_CASES, DeltaCase
 from tests.fire_vectors import (
     CURSOR_CASES,
     GRID_CASES,
     PARSING_CASES,
+    CellCheck,
     FrameCase,
     Value as _Value,
 )
@@ -49,6 +58,8 @@ _PUBLICATION_EXPECTED: dict[str, _Value] = {
     "peer_committed": ("peer", ""),
 }
 
+type _OperationValue = _Value | dict[str, str | int | bool | None] | None
+
 
 class _Attempt:
     def __init__(self, *, bytewise: bool) -> None:
@@ -56,6 +67,7 @@ class _Attempt:
         self.settings: dict[str, _Value] = {}
         self.viewports: dict[str, dict[str, int]] = {}
         self.feeds: list[dict[str, str]] = []
+        self.operations: list[dict[str, _OperationValue]] = []
         self.checks: dict[str, dict[str, _Value | None]] = {}
 
     def feed(
@@ -92,6 +104,11 @@ class _Attempt:
     def expect(self, name: str, *, expected: _Value, actual: _Value) -> None:
         assert self.differences({name: expected}, {name: actual}) == {}
 
+    def record_operation(self, action: str, **fields: _OperationValue) -> None:
+        self.operations.append(
+            {"action": action, "after_feeds": len(self.feeds), **fields}
+        )
+
 
 def _encode_bytes(value: bytes) -> dict[str, str]:
     return {"bytes_hex": value.hex()}
@@ -104,10 +121,13 @@ def attempt(
     """Write each case's feed calls and named observations for inspection."""
     trace = _Attempt(bytewise=request.param is True)
     yield trace
+    partition = "one-byte" if trace.bytewise else "whole-action"
+    if request.param is None:
+        partition = "semantic-only"
     evidence = {
         "pytest_node": request.node.nodeid,
         "attempt": tmp_path.name,
-        "partition": "one-byte" if trace.bytewise else "whole-action",
+        "partition": partition,
         "libvt_version": libvt.__version__,
         "python_version": sys.version.split()[0],
         "profile": "DEFAULT_PROFILE",
@@ -116,6 +136,7 @@ def attempt(
         "settings": trace.settings,
         "viewports": trace.viewports,
         "feeds": trace.feeds,
+        "operations": trace.operations,
         "checks": trace.checks,
     }
     (tmp_path / "fire.json").write_text(
@@ -127,6 +148,7 @@ def attempt(
 
 def _state(snapshot: Snapshot) -> dict[str, _Value]:
     return {
+        "geometry": (snapshot.rows, snapshot.cols),
         "rows": snapshot.lines,
         "cursor": (snapshot.cursor.row, snapshot.cursor.col),
         "pending_wrap": snapshot.cursor.pending_wrap,
@@ -179,6 +201,56 @@ def _cell_state(cell: Cell) -> dict[str, _Value]:
     }
 
 
+def _check_snapshot(
+    attempt: _Attempt,
+    name: str,
+    snapshot: Snapshot,
+    fields: dict[str, _Value],
+    cells: tuple[CellCheck, ...] = (),
+    additional: dict[str, _Value] | None = None,
+) -> None:
+    state = _state(snapshot)
+    if additional is not None:
+        state.update(additional)
+    expected = {f"{name}.{key}": value for key, value in fields.items()}
+    actual = {f"{name}.{key}": value for key, value in state.items()}
+    for check in cells:
+        prefix = f"{name}.cell[{check.row},{check.col}]"
+        expected.update(
+            {f"{prefix}.{key}": value for key, value in check.expected.items()}
+        )
+        actual.update(
+            {
+                f"{prefix}.{key}": value
+                for key, value in _cell_state(snapshot[check.row, check.col]).items()
+            }
+        )
+    assert attempt.differences(expected, actual) == {}
+
+
+def _check_terminal(
+    attempt: _Attempt,
+    name: str,
+    terminal: libvt.Terminal,
+    fields: dict[str, _Value],
+    cells: tuple[CellCheck, ...] = (),
+) -> None:
+    working = terminal.snapshot()
+    additional = {}
+    if any(key.startswith("committed_") for key in fields):
+        additional.update(
+            {
+                f"committed_{key}": value
+                for key, value in _state(terminal.committed).items()
+            }
+        )
+    if "replies" in fields:
+        additional["replies"] = terminal.drain_replies()
+    if "alternate_buffer_rows" in fields:
+        additional["alternate_buffer_rows"] = terminal.screens.alternate.lines
+    _check_snapshot(attempt, name, working, fields, cells, additional)
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -202,40 +274,128 @@ def test_fire_frame(attempt: _Attempt, case: FrameCase) -> None:
     for checkpoint in case.steps:
         if checkpoint.data:
             attempt.feed(terminal, checkpoint.name, checkpoint.data)
-        working = terminal.snapshot()
-        observed = _state(working)
-        if any(name.startswith("committed_") for name in checkpoint.expected):
-            observed.update(
+        _check_terminal(
+            attempt, checkpoint.name, terminal, checkpoint.expected, checkpoint.cells
+        )
+
+
+@pytest.mark.parametrize(
+    ("attempt", "case"),
+    [
+        pytest.param(bytewise, case, id=f"{schedule}-{case.name}")
+        for case in INPUT_CASES
+        for bytewise, schedule in (
+            ((False, "whole-action"), (True, "one-byte"))
+            if any(step.setup for step in case.steps)
+            else ((None, "semantic-only"),)
+        )
+    ],
+    indirect=["attempt"],
+)
+def test_fire_input(attempt: _Attempt, case: InputCase) -> None:
+    """Check encoded bytes at the application-facing boundary."""
+    terminal = libvt.Terminal(
+        rows=8,
+        cols=16,
+        profile=DEFAULT_PROFILE,
+        limits=Limits(max_keyboard_stack=case.keyboard_stack),
+    )
+    attempt.settings.update(
+        max_keyboard_stack=case.keyboard_stack,
+        cell_width_px=DEFAULT_PROFILE.screen.cell_width_px,
+        cell_height_px=DEFAULT_PROFILE.screen.cell_height_px,
+    )
+    attempt.viewports["main"] = {"rows": terminal.rows, "cols": terminal.cols}
+    for step in case.steps:
+        if step.setup:
+            attempt.feed(terminal, step.name, step.setup)
+        attempt.record_operation(
+            "encode",
+            checkpoint=step.name,
+            event_type=type(step.event).__name__,
+            event=dataclasses.asdict(step.event),
+        )
+        try:
+            observed: _Value = terminal.encode(step.event)
+        except UnsafePasteError:
+            observed = "UnsafePasteError"
+        attempt.expect(
+            f"{step.name}.encoded_input", expected=step.expected, actual=observed
+        )
+
+
+@pytest.mark.parametrize(
+    "case", [pytest.param(case, id=case.name) for case in RESIZE_CASES]
+)
+def test_fire_resize(attempt: _Attempt, case: ResizeCase) -> None:
+    """Check native geometry changes and the readability of the pre-resize view."""
+    rows, cols = case.size
+    profile = dataclasses.replace(
+        DEFAULT_PROFILE,
+        screen=dataclasses.replace(
+            DEFAULT_PROFILE.screen, reflow_on_resize=case.profile_reflow
+        ),
+    )
+    terminal = libvt.Terminal(
+        rows=rows, cols=cols, profile=profile, scrollback=case.scrollback
+    )
+    attempt.settings.update(
+        scrollback=case.scrollback,
+        reflow_on_resize=case.profile_reflow,
+        cell_width_px=profile.screen.cell_width_px,
+        cell_height_px=profile.screen.cell_height_px,
+    )
+    attempt.feed(terminal, "setup", case.setup)
+    saved = terminal.snapshot()
+    before = case.before | {"geometry": case.size}
+    _check_snapshot(attempt, "before", saved, before)
+    initial_delta = None
+    history: list[RowView] = []
+    viewport: list[RowView] = []
+    if case.replica_after is not None:
+        attempt.settings["replica_view"] = "working"
+        attempt.record_operation("initialize_replica")
+        initial_delta = terminal.changes_since(view="working")
+        initial_delta.apply_rows(history, viewport)
+    if "replies" in case.after:
+        # Isolate notifications caused by resize from any pending setup replies.
+        attempt.record_operation("drain_replies", reply_bytes=terminal.drain_replies())
+    resized_rows, resized_cols = case.size_after
+    attempt.record_operation(
+        "resize", rows=resized_rows, cols=resized_cols, reflow=case.reflow
+    )
+    terminal.resize(rows=resized_rows, cols=resized_cols, reflow=case.reflow)
+    _check_terminal(
+        attempt,
+        "after",
+        terminal,
+        case.after | {"geometry": case.size_after},
+        case.cells,
+    )
+    _check_snapshot(attempt, "saved_snapshot", saved, before)
+    if initial_delta is not None and case.replica_after is not None:
+        before_rows = tuple(row.text for row in viewport)
+        before_widths = tuple(len(row) for row in viewport)
+        attempt.record_operation("update_replica")
+        resized_delta = terminal.changes_since(initial_delta.token, view="working")
+        resized_delta.apply_rows(history, viewport)
+        assert (
+            attempt.differences(
+                {f"replica.{key}": value for key, value in case.replica_after.items()},
                 {
-                    f"committed_{name}": value
-                    for name, value in _state(terminal.committed).items()
-                }
+                    "replica.before_rows": before_rows,
+                    "replica.before_widths": before_widths,
+                    "replica.full_resync": resized_delta.full_resync,
+                    "replica.reason": resized_delta.resync_reason.value,
+                    "replica.rows": tuple(row.text for row in viewport),
+                    "replica.widths": tuple(len(row) for row in viewport),
+                },
             )
-        if "replies" in checkpoint.expected:
-            observed["replies"] = terminal.drain_replies()
-        if "alternate_buffer_rows" in checkpoint.expected:
-            observed["alternate_buffer_rows"] = terminal.screens.alternate.lines
-        expected = {
-            f"{checkpoint.name}.{name}": value
-            for name, value in checkpoint.expected.items()
-        }
-        actual = {
-            f"{checkpoint.name}.{name}": value for name, value in observed.items()
-        }
-        for check in checkpoint.cells:
-            prefix = f"{checkpoint.name}.cell[{check.row},{check.col}]"
-            expected.update(
-                {f"{prefix}.{name}": value for name, value in check.expected.items()}
-            )
-            actual.update(
-                {
-                    f"{prefix}.{name}": value
-                    for name, value in _cell_state(
-                        working[check.row, check.col]
-                    ).items()
-                }
-            )
-        assert attempt.differences(expected, actual) == {}
+            == {}
+        )
+    if case.final is not None:
+        attempt.feed(terminal, "finish", case.finish)
+        _check_terminal(attempt, "finish", terminal, case.final)
 
 
 def _replica_state(
