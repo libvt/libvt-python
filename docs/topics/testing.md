@@ -379,6 +379,15 @@ from `pytest --fixtures` when `syrupy` is uninstalled or disabled via
 >>> test_worker_row(_CheckAmbr())  # doctest: +HIDE
 ```
 
+With the Syrupy plugin active, `pytest -m syrupy_snapshot --snapshot-update`
+updates terminal goldens in tests that request only `vt_snapshot`.
+Projects that disable plugin autoload can select all three modules in
+`conftest.py`:
+
+```python
+>>> pytest_plugins = ["syrupy", "libvt.pytest_plugin", "libvt.contrib.syrupy"]
+```
+
 ### Project-wide `.ambr` scrubbers
 
 To share scrubbers across every `.ambr` test in a repository, build a memoized

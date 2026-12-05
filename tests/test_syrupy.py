@@ -440,3 +440,106 @@ def test_explicit_skip(vt_snapshot):
     )
     assert disabled.returncode == 0, disabled.stdout + disabled.stderr
     assert "1 skipped" in disabled.stdout
+
+
+@pytest.mark.parametrize("modules", [False, True], ids=["entry-points", "modules"])
+def test_snapshot_marker_updates_terminal_only_fixture(
+    modules: bool, tmp_path: pathlib.Path
+) -> None:
+    """A filtered downstream update selects both Syrupy and terminal fixtures."""
+    pytest.importorskip("syrupy")
+    env = _child_env()
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    if modules:
+        (tmp_path / "conftest.py").write_text(
+            "pytest_plugins = ['syrupy', 'libvt.pytest_plugin', "
+            "'libvt.contrib.syrupy']\n",
+            encoding="utf-8",
+        )
+    else:
+        args.extend(["-p", "syrupy", "-p", "libvt", "-p", "libvt_syrupy"])
+    case = tmp_path / "test_receipt.py"
+    first = (
+        "from libvt import Terminal\n"
+        "from libvt.testing import vt_screen\n"
+        "def test_receipt(vt_snapshot):\n"
+        "    t = Terminal(rows=1, cols=8)\n"
+        "    t.feed(b'RIGHT')\n"
+        "    assert vt_screen(t) == vt_snapshot\n"
+        "def test_control(snapshot):\n"
+        "    assert 'control' == snapshot\n"
+    )
+    case.write_text(first, encoding="utf-8")
+
+    def run(*options: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [*args, *options],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+
+    original = run("--snapshot-update")
+    assert original.returncode == 0, original.stdout + original.stderr
+    case.write_text(first.replace("RIGHT", "UPDATED"), encoding="utf-8")
+    direct = run("-k", "test_receipt")
+    assert direct.returncode == 1 and "UPDATED" in direct.stdout
+    filtered = run("-m", "syrupy_snapshot", "--snapshot-update")
+    assert filtered.returncode == 0 and "2 passed" in filtered.stdout, filtered.stdout
+    final = run()
+    assert final.returncode == 0 and "2 passed" in final.stdout, final.stdout
+
+
+def test_snapshot_marker_follows_the_effective_fixture(tmp_path: pathlib.Path) -> None:
+    """A local override can replace or delegate to the plugin's fixture."""
+    (tmp_path / "test_project.py").write_text(
+        "import pytest\n"
+        "@pytest.fixture\n"
+        "def vt_snapshot():\n"
+        "    return 'local'\n"
+        "def test_local(vt_snapshot):\n"
+        "    assert vt_snapshot == 'local'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_indirect.py").write_text(
+        "import pytest\n"
+        "from libvt import Terminal\n"
+        "from libvt.contrib.syrupy import vt_snapshot as golden\n"
+        "@pytest.fixture\n"
+        "def vt_snapshot(vt_snapshot):\n"
+        "    return vt_snapshot\n"
+        "def test_wrapped(vt_snapshot):\n"
+        "    assert Terminal(rows=1, cols=2) == vt_snapshot\n"
+        "def test_alias(golden):\n"
+        "    assert Terminal(rows=1, cols=2) == golden\n",
+        encoding="utf-8",
+    )
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "syrupy",
+            "-p",
+            "libvt_syrupy",
+            "-m",
+            "syrupy_snapshot",
+            "--snapshot-update",
+        ],
+        cwd=tmp_path,
+        env=_child_env() | {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "2 passed, 1 deselected" in run.stdout
+    assert "test_wrapped" in next(tmp_path.rglob("*.ambr")).read_text(encoding="utf-8")
