@@ -221,6 +221,18 @@ For this input `result.completeness.unexposed_fields` includes
 Use an attached-client screen to assert positions in a pane with
 uncertain widths.
 
+Before sending a paste to a late-attached pane, check
+{attr}`~libvt.contrib.tmux.capture.TmuxPaneMetadata.bracketed_paste_flag`.
+The value is `None` when the server omits both the direct flag and the
+private modes list. For example, tmux 3.6b omits the paste flag and
+3.7 supplies it.
+
+A capture restores the current tab stops for future input. If a row
+contains a stored tab, tmux omits the stops in effect when that row was
+written. Use an attached-client screen to assert the column following
+such a tab. The capture lists `historical_tabstops` in
+`completeness.unexposed_fields`.
+
 ## Concurrency and thread ownership
 
 Every method call and attribute read on a {class}`~libvt.terminal.Terminal`

@@ -22,6 +22,7 @@ from libvt.contrib.tmux import (
     unescape_tmux_control_output,
 )
 from libvt.exc import ProtocolError
+from libvt.input import PasteEvent
 from libvt.modes import Mode
 from libvt.style import AnsiColor, IndexedColor
 from tests import new_tmux_socket_name
@@ -156,7 +157,9 @@ def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
         ["a\tb"],
         metadata=TmuxPaneMetadata(cols=8, rows=1, pane_tabs=(4,)),
     )
-    assert calibrated_res.completeness.exact_cells is True
+    assert calibrated_res.snapshot.lines == ("a   b",)
+    assert calibrated_res.completeness.exact_cells is False
+    assert "historical_tabstops" in calibrated_res.completeness.unexposed_fields
     assert "pane_tabs" not in calibrated_res.completeness.unexposed_fields
 
     pz_snap = decode_tmux_capture(
@@ -1322,3 +1325,43 @@ def test_tmux_control_buffers_accept_strided_and_empty_multidim_memoryviews() ->
 
     empty_2d.release()
     empty_2d_u16.release()
+
+
+def test_capture_cleared_tabstops_and_missing_field() -> None:
+    """Resume from a cleared ruler and from metadata that omits the ruler."""
+    short = "18\t2\t0\t0"
+    for line, stops, col in ((short + "\t" * 17, (), 17), (short, None, 8)):
+        cap = decode_tmux_capture(["", ""], metadata=line)
+        assert cap.metadata.pane_tabs == stops
+        assert ("pane_tabs" in cap.completeness.unexposed_fields) == (stops is None)
+        assert cap.completeness.exact_cells
+        cap.terminal.feed(b"\tX")
+        assert cap.terminal[0, col].text == "X"
+        assert cap.snapshot[0, col].text == " "
+
+
+@pytest.mark.parametrize(
+    ("flag", "modes", "expected"),
+    [
+        ("", "", None),
+        ("0", "2004", False),
+        ("1", "", True),
+        ("", "1004,2004", True),
+        ("", "1004", False),
+        ("", "1", None),
+    ],
+)
+def test_capture_bracketed_paste_state(
+    flag: str, modes: str, expected: bool | None
+) -> None:
+    """Prefer an explicit flag and report when the server exposed no mode."""
+    fields = [""] * 21
+    fields[:4] = ["18", "2", "0", "0"]
+    fields[14], fields[19] = flag, modes
+    cap = decode_tmux_capture([""], metadata="\t".join(fields))
+    assert cap.metadata.bracketed_paste_flag is expected
+    assert ("bracketed_paste_flag" in cap.completeness.unexposed_fields) == (
+        expected is None
+    )
+    encoded = cap.terminal.encode(PasteEvent("edit"))
+    assert encoded == (b"\x1b[200~edit\x1b[201~" if expected else b"edit")
