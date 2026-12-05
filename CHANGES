@@ -208,6 +208,29 @@ The compiled Ghostty comparison preserves spaces printed by the
 application. An erase-to-end-of-line control still leaves unused cells
 out of the extracted text.
 
+### Breaking changes
+
+#### Report outbound writes interrupted by close (#162)
+
+{meth}`~libvt.aio.AsyncTerminalStream.drain` and
+{meth}`~libvt.aio.PtySession.drain` raise `OSError` with `errno.ECANCELED`
+when a local close aborts queued writes.
+
+For a stream, await `drain()` before closing to flush queued input. For a
+PTY, set `write_high_water=0` and await `drain()` to empty the outbound
+queue.
+
+```python
+# Before
+stream.send(b"done\r")
+await stream.aclose()
+
+# After
+stream.send(b"done\r")
+await stream.drain()
+await stream.aclose()
+```
+
 ## libvt 0.0.1a5 (2026-11-30)
 
 `libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and
