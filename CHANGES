@@ -36,6 +36,16 @@ and {meth}`~libvt.contrib.syrupy.VtSnapshotExtension.configure` accept
 of a drive letter. Use an explicit regex for paths inside URIs. When using
 `region=`, pass the source frame to account for cropped URI text.
 
+#### Read soft-wrapped rows as logical lines (#152)
+
+Use {attr}`~libvt.terminal.Snapshot.unwrapped_text`,
+{attr}`~libvt.terminal.Terminal.unwrapped_text`,
+{attr}`~libvt.screen.Screen.unwrapped_text`, or
+{attr}`~libvt.screen.RegionView.unwrapped_text` to join soft wraps while
+retaining hard line breaks. Pass `unwrap=True` to
+{meth}`~libvt.terminal.Snapshot.format`, {class}`~libvt.terminal.Formatter`,
+or {func}`libvt.render <libvt.terminal.render>` for plain text or HTML.
+
 ### Fixes
 
 #### Diagnose a bare PTY command (#165)
@@ -374,6 +384,20 @@ diffs by key path. Boxed snapshots record display columns when frame text
 admits more than one cell layout. Review the changed output and update
 affected expectations with
 `pytest --snapshot-update`.
+
+#### Match logical lines in terminal waits (#152)
+
+{meth}`~libvt.aio.AsyncTerminalStream.wait_for` and
+{meth}`~libvt.aio.PtySession.wait_for` match strings across soft wraps.
+To match physical rows, pass a callable that inspects the captured text.
+
+```python
+# Before
+await session.wait_for("hello wo\nrld")
+
+# After
+await session.wait_for(lambda snap: "hello wo\nrld" in snap.text)
+```
 
 ## libvt 0.0.1a5 (2026-11-30)
 

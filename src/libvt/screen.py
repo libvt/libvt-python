@@ -908,6 +908,34 @@ class RegionView(collections.abc.Sequence[RowView]):
             lines.pop()
         return "\n".join(lines)
 
+    @property
+    def unwrapped_text(self) -> str:
+        r"""Return newline-joined text, unwrapping full-width soft-wrapped rows.
+
+        Full-width row slices (such as ``snap[0:5]`` or
+        :meth:`~libvt.terminal.Snapshot.viewport`) join contiguous
+        ``row.wrapped`` rows without ``"\n"`` when their original right margin
+        is visible. The current frame determines
+        the slice width even when history contains rows sealed at a different
+        width. Column crops return :attr:`text`.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"hello world\r\nok")
+        >>> snap = term.committed
+        >>> snap[0:2].unwrapped_text, snap[0:2, 0:4].unwrapped_text
+        ('hello world', 'hell\nrld')
+        """
+        columns = self.columns
+        if (
+            columns.start == 0
+            and columns.step == 1
+            and columns.stop >= self._source_width()
+        ):
+            return _unwrapped_text(self._rows, visible_cols=len(columns))
+        return self.text
+
     def __iter__(self) -> collections.abc.Iterator[RowView]:
         """Iterate over rows using the current rectangular extent."""
         columns = self.columns
@@ -949,8 +977,87 @@ class RegionView(collections.abc.Sequence[RowView]):
         )
 
 
-def format_rows_text(rows: collections.abc.Sequence[RowLike]) -> str:
-    """Format *rows* as newline-joined text omitting trailing blank lines."""
+def _row_groups(
+    rows: collections.abc.Sequence[RowLike],
+    *,
+    unwrap: bool,
+    visible_cols: int | None = None,
+) -> collections.abc.Iterator[collections.abc.Sequence[RowLike]]:
+    start = 0
+    for end, row in enumerate(rows, 1):
+        if (
+            not unwrap
+            or not row.wrapped
+            or (visible_cols is not None and row.cols > visible_cols)
+        ):
+            yield rows[start:end]
+            start = end
+    if start < len(rows):
+        yield rows[start:]
+
+
+def _unwrapped_rows(
+    group: collections.abc.Sequence[RowLike], *, include_styles: bool
+) -> collections.abc.Iterator[tuple[RowLike, int]]:
+    end = len(group)
+    while end > 0:
+        last = group[end - 1]
+        used = last.used if include_styles else last.text_used
+        if used:
+            break
+        end -= 1
+
+    for index, row in enumerate(group[:end]):
+        padding = 0
+        if index + 1 < end:
+            used = row.used if include_styles else row.text_used
+            # The high-water marks count the wide-wrap spacer at the right edge.
+            padding = max(0, row.cols - used)
+        yield row, padding
+
+
+def _unwrapped_text(
+    rows: collections.abc.Sequence[RowLike], *, visible_cols: int | None = None
+) -> str:
+    lines = (
+        "".join(
+            row.rstrip_text() + " " * padding
+            for row, padding in _unwrapped_rows(group, include_styles=False)
+        )
+        for group in _row_groups(rows, unwrap=True, visible_cols=visible_cols)
+    )
+    return "\n".join(lines).rstrip("\n")
+
+
+def format_rows_text(
+    rows: collections.abc.Sequence[RowLike],
+    *,
+    unwrap: bool = False,
+) -> str:
+    r"""Format *rows* as newline-joined text omitting trailing blank lines.
+
+    Parameters
+    ----------
+    rows : collections.abc.Sequence[RowLike]
+        Viewport or scrollback rows to format.
+    unwrap : bool
+        When ``True``, join contiguous ``row.wrapped`` continuation rows onto
+        the same logical line without inserting ``"\n"``.
+
+    Returns
+    -------
+    str
+        Rendered text with trailing blank lines omitted.
+
+    Examples
+    --------
+    >>> term = Terminal(rows=2, cols=8)
+    >>> term.feed(b"hello world")
+    >>> term.screen.text, term.screen.unwrapped_text
+    ('hello wo\nrld', 'hello world')
+    """
+    if unwrap:
+        return _unwrapped_text(rows)
     lines = [r.rstrip_text() for r in rows]
     while lines and lines[-1] == "":
         lines.pop()
@@ -1337,6 +1444,22 @@ class Screen:
     def text(self) -> str:
         """Return visible screen text with trailing blank rows omitted."""
         return format_rows_text(self._rows)
+
+    @property
+    def unwrapped_text(self) -> str:
+        r"""Return visible screen text with soft-wrapped rows joined.
+
+        Contiguous ``row.wrapped`` rows join without ``"\n"`` while hard
+        linebreaks stay ``"\n"`` and trailing blank rows are omitted.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"hello world\r\nok")
+        >>> term.screen.unwrapped_text
+        'hello world\nok'
+        """
+        return format_rows_text(self._rows, unwrap=True)
 
     @t.overload
     def __getitem__(self, key: int) -> RowView: ...

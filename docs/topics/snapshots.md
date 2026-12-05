@@ -117,9 +117,11 @@ A `Snapshot` supports the same zero-based `(row, col)` indexing and slicing as
 - `snap[r0:r1, c0:c1]` returns a rectangular {class}`~libvt.screen.RegionView`
   that also serializes directly as a sub-grid box.
 - {attr}`~libvt.terminal.Snapshot.lines` omits unwritten trailing blank cells,
-  whereas {attr}`~libvt.terminal.Snapshot.display_lines` pads every row to full
-  column width with spaces (clipping split wide characters cleanly at slice
-  edges):
+  {attr}`~libvt.terminal.Snapshot.display_lines` pads every row to full column
+  width with spaces (clipping split wide characters cleanly at slice edges),
+  and {attr}`~libvt.terminal.Snapshot.unwrapped_text` (along with full-width
+  {attr}`~libvt.screen.RegionView.unwrapped_text` slices) joins soft-wrapped
+  continuation rows while preserving hard linebreaks (`"\n"`):
 
 ```python
 >>> import libvt
@@ -214,8 +216,10 @@ generation ({attr}`~libvt.terminal.Snapshot.cursor`,
 {attr}`~libvt.terminal.Snapshot.appearance`, and
 {attr}`~libvt.terminal.Snapshot.placements`), renders to plain text, VT escape
 sequences, or HTML via {meth}`~libvt.terminal.Snapshot.format` and
-{class}`~libvt.terminal.OutputFormat`, and exports a deterministic
-JSON-compatible dictionary via {meth}`~libvt.terminal.Snapshot.to_dict`:
+{class}`~libvt.terminal.OutputFormat` (passing `unwrap=True` to join
+soft-wrapped rows onto a single line in `PLAIN` and `HTML`), and exports a
+deterministic JSON-compatible dictionary via
+{meth}`~libvt.terminal.Snapshot.to_dict`:
 
 ```python
 >>> import libvt

@@ -24,6 +24,7 @@ from libvt._grid import (
     _PEN_BASE_MASK,
     _PEN_BG_MASK,
     FrozenRow,
+    RowLike,
     _CellExt,
     _FrozenHistory,
     _Row,
@@ -122,6 +123,8 @@ from libvt.screen import (
     ScrollRegion,
     _format_display_row,
     _HistoryView,
+    _row_groups,
+    _unwrapped_rows,
     format_rows_text,
     slice_grid,
 )
@@ -676,6 +679,7 @@ def _make_snapshot(
         if evicted_total is None
         else evicted_total
     )
+    snap._unwrapped_text_cache = None
     snap.cursor = cursor
     snap.title = title
     snap.cwd = cwd
@@ -768,6 +772,7 @@ class Snapshot:
         "_rows",
         "_scroll_region",
         "_scrolled_total",
+        "_unwrapped_text_cache",
         "_vt_pen",
         "active_is_alt",
         "appearance",
@@ -792,6 +797,7 @@ class Snapshot:
     _rows: tuple[_Row, ...]
     _scroll_region: ScrollRegion
     _scrolled_total: int
+    _unwrapped_text_cache: str | None
     _vt_pen: _VtPen
     active_is_alt: bool
     appearance: Appearance
@@ -1074,6 +1080,26 @@ class Snapshot:
         """
         return format_rows_text(self._rows)
 
+    @property
+    def unwrapped_text(self) -> str:
+        r"""Return visible snapshot text with soft-wrapped rows joined.
+
+        Contiguous ``row.wrapped`` rows join without ``"\n"`` while hard
+        linebreaks stay ``"\n"`` and trailing blank rows are omitted.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"hello world\r\nok")
+        >>> term.committed.unwrapped_text
+        'hello world\nok'
+        """
+        cached = self._unwrapped_text_cache
+        if cached is None:
+            cached = format_rows_text(self._rows, unwrap=True)
+            object.__setattr__(self, "_unwrapped_text_cache", cached)
+        return cached
+
     @t.overload
     def __getitem__(self, key: int) -> RowView: ...
 
@@ -1116,6 +1142,7 @@ class Snapshot:
         *,
         policy: Policy = DEFAULT_POLICY,
         profile: Profile = DEFAULT_PROFILE,
+        unwrap: bool = False,
     ) -> str:
         r"""Render this snapshot using :class:`Formatter`.
 
@@ -1133,6 +1160,9 @@ class Snapshot:
             URI and sequence policy applied when exporting hyperlinks or VT.
         profile : Profile, optional
             Terminal profile governing width rules during export.
+        unwrap : bool
+            When ``True``, join soft-wrapped continuation rows onto a single
+            line in ``PLAIN`` and ``HTML`` output.
 
         Returns
         -------
@@ -1142,11 +1172,11 @@ class Snapshot:
         Examples
         --------
         >>> from libvt.terminal import OutputFormat, Terminal
-        >>> term = Terminal(rows=1, cols=8)
-        >>> term.feed(b"\x1b[1;32mOK\x1b[0m")
+        >>> term = Terminal(rows=2, cols=8)
+        >>> term.feed(b"\x1b[1;32mhello world\x1b[0m")
         >>> snap = term.committed
-        >>> snap.format(OutputFormat.PLAIN)
-        'OK'
+        >>> snap.format(OutputFormat.PLAIN, unwrap=True)
+        'hello world'
         >>> "<span" in snap.format(OutputFormat.HTML)
         True
         """
@@ -1154,6 +1184,7 @@ class Snapshot:
             output_format,
             policy=policy,
             profile=profile,
+            unwrap=unwrap,
         ).format_snapshot(self)
 
     def to_dict(self) -> dict[str, t.Any]:
@@ -1377,23 +1408,54 @@ def _vt_wrap_position(
     return cur.row, col, col
 
 
+def _unwrapped_style_runs(
+    rows: collections.abc.Sequence[RowLike],
+) -> collections.abc.Iterator[tuple[str, Style, Hyperlink | None]]:
+    def runs() -> collections.abc.Iterator[tuple[str, Style, Hyperlink | None]]:
+        for row, padding in _unwrapped_rows(rows, include_styles=True):
+            yield from (
+                (run.text, run.style, run.hyperlink)
+                for run in RowView(row).runs
+                if run.text
+            )
+            if padding:
+                yield " " * padding, DEFAULT_STYLE, None
+
+    for (style, link), group in itertools.groupby(
+        runs(), key=lambda item: (item[1], item[2])
+    ):
+        yield "".join(text for text, _, _ in group), style, link
+
+
 class Formatter:
-    r"""Serialize a :class:`Snapshot` to text, VT, or HTML.
+    r"""Serialize a :class:`Snapshot` to plain text, VT sequences, or HTML.
 
     Replay VT output into a fresh :class:`Terminal` of the same size and
     profile.
     See :meth:`Snapshot.format` for the VT export contract.
 
+    Attributes
+    ----------
+    output_format : OutputFormat
+        Target export format (``PLAIN``, ``VT``, or ``HTML``).
+    policy : Policy
+        URI and sequence policy applied during export.
+    profile : Profile
+        Terminal profile governing width and appearance rules.
+    unwrap : bool
+        When ``True``, join soft-wrapped continuation rows onto a single line
+        in ``PLAIN`` and ``HTML`` output.
+
     Examples
     --------
     >>> from libvt.terminal import Formatter, OutputFormat, Terminal
-    >>> term = Terminal(rows=1, cols=8)
-    >>> term.feed(b"\x1b[31mERR\x1b[0m")
-    >>> Formatter(OutputFormat.PLAIN).format_snapshot(term.committed)
-    'ERR'
+    >>> term = Terminal(rows=2, cols=8)
+    >>> term.feed(b"\x1b[31mhello world\x1b[0m")
+    >>> Formatter(OutputFormat.PLAIN, unwrap=True).format_snapshot(term.committed)
+    'hello world'
     """
 
-    __slots__ = ("output_format", "policy", "profile")
+    __slots__ = ("output_format", "policy", "profile", "unwrap")
 
     def __init__(
         self,
@@ -1401,15 +1463,17 @@ class Formatter:
         *,
         policy: Policy = DEFAULT_POLICY,
         profile: Profile = DEFAULT_PROFILE,
+        unwrap: bool = False,
     ) -> None:
         self.output_format = output_format
         self.policy = policy
         self.profile = profile
+        self.unwrap = unwrap
 
     def format_snapshot(self, snapshot: Snapshot) -> str:
         """Render *snapshot* in :attr:`output_format`."""
         if self.output_format == OutputFormat.PLAIN:
-            return snapshot.text
+            return snapshot.unwrapped_text if self.unwrap else snapshot.text
         if self.output_format == OutputFormat.VT:
             return self._render_vt(snapshot)
         return self._render_html(snapshot)
@@ -1655,12 +1719,18 @@ class Formatter:
             UnderlineStyle.DOTTED: "dotted",
             UnderlineStyle.DASHED: "dashed",
         }
-        for row in snapshot._rows:
-            view = RowView(row)
+        for rows in _row_groups(snapshot._rows, unwrap=self.unwrap):
+            runs = (
+                _unwrapped_style_runs(rows)
+                if self.unwrap
+                else (
+                    (run.text, run.style, run.hyperlink)
+                    for run in RowView(rows[0]).runs
+                )
+            )
             chunks: list[str] = []
-            for run in view.runs:
-                escaped = html.escape(run.text)
-                style = run.style
+            for run_text, style, hyperlink in runs:
+                escaped = html.escape(run_text)
                 css: list[str] = []
                 background: str | None = None
                 if style.bold:
@@ -1718,10 +1788,10 @@ class Formatter:
                     if css
                     else escaped
                 )
-                if run.hyperlink is not None and (
-                    allow_unsafe or _is_safe_uri(run.hyperlink.uri)
+                if hyperlink is not None and (
+                    allow_unsafe or _is_safe_uri(hyperlink.uri)
                 ):
-                    href = html.escape(run.hyperlink.uri, quote=True)
+                    href = html.escape(hyperlink.uri, quote=True)
                     span = f'<a href="{href}">{span}</a>'
                 if style.hidden:
                     span = f'<span style="visibility:hidden">{span}</span>'
@@ -2838,6 +2908,19 @@ class Terminal:
     def text(self) -> str:
         """Return visible active-screen text with trailing blank rows omitted."""
         return self._screens.active.text
+
+    @property
+    def unwrapped_text(self) -> str:
+        r"""Return visible active-screen text with soft-wrapped rows joined.
+
+        Examples
+        --------
+        >>> term = Terminal(rows=3, cols=8)
+        >>> term.feed(b"hello world\r\nok")
+        >>> term.unwrapped_text
+        'hello world\nok'
+        """
+        return self._screens.active.unwrapped_text
 
     @property
     def committed(self) -> Snapshot:
@@ -7348,14 +7431,38 @@ def render(
     cols: int = 80,
     profile: Profile = DEFAULT_PROFILE,
     newline_mode: bool = False,
+    unwrap: bool = False,
 ) -> str:
-    r"""Emulate *data* on a fresh ``(rows, cols)`` terminal and return ``text``.
+    r"""Emulate *data* on a fresh ``(rows, cols)`` terminal and return screen text.
+
+    Parameters
+    ----------
+    data : collections.abc.Buffer | str
+        Raw VT byte stream or UTF-8 string to feed.
+    rows : int
+        Screen height in rows.
+    cols : int
+        Screen width in columns.
+    profile : Profile
+        Compatibility profile governing emulation quirks.
+    newline_mode : bool
+        When ``True``, enable ANSI ``LNM`` (``LF`` implies ``CR``).
+    unwrap : bool
+        When ``True``, return :attr:`Terminal.unwrapped_text` with soft-wrapped
+        rows joined instead of :attr:`Terminal.text`.
+
+    Returns
+    -------
+    str
+        Rendered visible text with trailing blank rows omitted.
 
     Examples
     --------
     >>> import libvt
     >>> libvt.render(b"loading 10%\r\x1b[2Kloading 100%", rows=1, cols=20)
     'loading 100%'
+    >>> libvt.render(b"hello world", rows=2, cols=8, unwrap=True)
+    'hello world'
     """
     term = Terminal(
         rows=rows,
@@ -7368,7 +7475,7 @@ def render(
         term.feed_str(data)
     else:
         term.feed(data)
-    return term.text
+    return term.unwrapped_text if unwrap else term.text
 
 
 class _StripSink:

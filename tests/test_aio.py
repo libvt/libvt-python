@@ -1645,3 +1645,119 @@ async def test_pty_validates_startup_options_before_openpty(
     with pytest.raises(ValueError, match="unsupported parser encoding: 'latin-2'"):
         async with open_pty([sys.executable, "-c", "pass"], **options):
             pytest.fail("opened a PTY with an unsupported encoding")
+
+
+async def test_async_terminal_stream_wait_for_soft_wrapped_substring() -> None:
+    """``AsyncTerminalStream.wait_for`` matches strings split across soft wraps."""
+    reader = asyncio.StreamReader()
+    reader.feed_data(
+        b"fatal: could not read Username for 'http://127.0.0.1:44765': "
+        b"terminal prompts disabled\r\n",
+    )
+    reader.feed_eof()
+    async with AsyncTerminalStream(
+        reader,
+        terminal=libvt.Terminal(rows=3, cols=80),
+    ) as stream:
+        snap = await stream.wait_for("terminal prompts disabled", timeout=0.2)
+        assert snap[0].wrapped is True
+        assert "terminal prompts di\nsabled" in snap.text
+        assert "terminal prompts disabled" in snap.unwrapped_text
+        with pytest.raises(TerminalTimeoutError):
+            await stream.wait_for(
+                "terminal prompts di\nsabled", timeout=0.05, attach_note=False
+            )
+
+    hard_reader = asyncio.StreamReader()
+    hard_reader.feed_data(b"alpha\r\nbeta\r\n")
+    hard_reader.feed_eof()
+    async with AsyncTerminalStream(
+        hard_reader,
+        terminal=libvt.Terminal(rows=3, cols=20),
+    ) as hard_stream:
+        hard_snap = await hard_stream.wait_for("alpha\nbeta", timeout=0.2)
+        assert hard_snap.unwrapped_text == "alpha\nbeta"
+        with pytest.raises(TerminalTimeoutError):
+            await hard_stream.wait_for("alphabeta", timeout=0.05, attach_note=False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_open_pty_wait_for_soft_wrapped_substring() -> None:
+    """``PtySession.wait_for`` matches strings split across soft-wrapped PTY rows."""
+    child_code = (
+        "import sys\n"
+        "sys.stdout.write("
+        "\"fatal: could not read Username for 'http://127.0.0.1:44765': "
+        'terminal prompts disabled\\nnext-line\\n"'
+        ")\n"
+        "sys.stdout.flush()\n"
+    )
+    async with open_pty(
+        (sys.executable, "-u", "-c", child_code),
+        rows=4,
+        cols=80,
+    ) as pty_sess:
+        snap = await pty_sess.wait_for("terminal prompts disabled", timeout=3.0)
+        await pty_sess.wait_for("next-line", timeout=3.0)
+        final_snap = pty_sess.terminal.committed
+        assert snap[0].wrapped is True
+        assert "terminal prompts disabled" in final_snap.unwrapped_text
+        assert "disablednext-line" not in final_snap.unwrapped_text
+
+
+async def test_async_terminal_stream_string_wait_uses_logical_rows() -> None:
+    """A physical newline can be inspected with a callable predicate."""
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"hello world\r\nnext")
+    reader.feed_eof()
+    async with AsyncTerminalStream(
+        reader, terminal=libvt.Terminal(rows=3, cols=8)
+    ) as stream:
+        snapshot = await stream.wait_for(lambda snap: "hello wo\nrld" in snap.text)
+        assert snapshot.text == "hello wo\nrld\nnext"
+        assert snapshot[0].wrapped
+        with pytest.raises(TerminalTimeoutError, match="EOF"):
+            await stream.wait_for("hello wo\nrld", attach_note=False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
+async def test_pty_string_wait_uses_logical_rows() -> None:
+    """A PTY wait exposes the same logical text contract as a stream wait."""
+    async with open_pty(
+        (sys.executable, "-u", "-c", "print('hello world'); print('next')"),
+        rows=4,
+        cols=8,
+    ) as session:
+        snapshot = await session.wait_for(lambda snap: "hello wo\nrld" in snap.text)
+        assert snapshot[0].wrapped
+        with pytest.raises(TerminalTimeoutError, match="EOF"):
+            await session.wait_for("hello wo\nrld", attach_note=False)
+
+
+async def test_async_terminal_stream_waits_for_wrapped_committed_frame() -> None:
+    """A held wrap becomes visible to a wait when its frame closes."""
+    reader = asyncio.StreamReader()
+    terminal = libvt.Terminal(rows=2, cols=3)
+    terminal.feed(b"old")
+    before = terminal.committed
+    baseline = before.text
+    stream = AsyncTerminalStream(reader, terminal=terminal)
+    try:
+        reader.feed_data(b"\x1b[?2026h\x1b[2J\x1b[HAB\xe7\x95")
+        await stream.pump_once()
+        reader.feed_data(b"\x8c")
+        await stream.pump_once()
+        assert terminal.text == "AB\n界"
+        assert terminal.committed.text == baseline
+        with pytest.raises(TerminalTimeoutError, match="waiting for terminal state"):
+            await stream.wait_for("AB界", timeout=0, attach_note=False)
+
+        reader.feed_data(b"\x1b[?2026l")
+        reader.feed_eof()
+        result = await stream.wait_for("AB界", timeout=0.2)
+        assert result.text == "AB\n界"
+        assert result[0].wrapped
+        assert result.cursor.row == 1 and result.cursor.col == 2
+        assert before.text == baseline == "old"
+    finally:
+        await stream.aclose()
