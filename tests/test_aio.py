@@ -52,6 +52,80 @@ class _MemoryWriter:
         await asyncio.sleep(0)
 
 
+@pytest.mark.parametrize("activate", ["start", "pump", "send"])
+async def test_prepared_successor_claims_reply_writer(activate: str) -> None:
+    """Deliver unsolicited replies to the successor ahead of user input."""
+    terminal = libvt.Terminal()
+    old_writer, new_writer = _MemoryWriter(), _MemoryWriter()
+    predecessor = AsyncTerminalStream(
+        asyncio.StreamReader(), old_writer, terminal=terminal
+    )
+    reader = asyncio.StreamReader()
+    successor = AsyncTerminalStream(reader, new_writer, terminal=terminal)
+    await predecessor.aclose()
+
+    try:
+        terminal.feed(b"\x1b[?2031h")
+        if activate == "start":
+            successor.start()
+        elif activate == "pump":
+            reader.feed_data(b"READY")
+            assert await successor.pump_once()
+        terminal.set_theme(scheme=ColorScheme.LIGHT)
+        if activate != "send":
+            assert bytes(new_writer.buffer) == b"\x1b[?997;2n"
+
+        await predecessor.aclose()
+        terminal.enqueue_reply(b"-")
+        successor.send(b"|")
+        await successor.drain()
+        assert bytes(new_writer.buffer) == b"\x1b[?997;2n-|"
+        assert old_writer.buffer == b""
+    finally:
+        await successor.aclose()
+
+
+async def test_read_only_stream_leaves_reply_writer_available() -> None:
+    """Attach a writer after constructing a read-only stream."""
+    terminal = libvt.Terminal()
+    read_only = AsyncTerminalStream(asyncio.StreamReader(), terminal=terminal)
+    writer = _MemoryWriter()
+    async with AsyncTerminalStream(
+        asyncio.StreamReader(), writer, terminal=terminal
+    ) as stream:
+        terminal.enqueue_reply(b"reply")
+        assert writer.buffer == b"reply"
+        await read_only.aclose()
+        terminal.enqueue_reply(b"!")
+        await stream.drain()
+        assert writer.buffer == b"reply!"
+
+
+async def test_successor_reports_reply_write_error_before_sending_input() -> None:
+    """Keep later input out of the writer if the earlier reply fails."""
+
+    class RejectFirstWrite(_MemoryWriter):
+        def write(self, data: bytes, /) -> None:
+            super().write(data)
+            if len(self.buffer) == len(data):
+                raise OSError(errno.EIO, "reply write failed")
+
+    terminal = libvt.Terminal()
+    predecessor = AsyncTerminalStream(
+        asyncio.StreamReader(), _MemoryWriter(), terminal=terminal
+    )
+    writer = RejectFirstWrite()
+    successor = AsyncTerminalStream(asyncio.StreamReader(), writer, terminal=terminal)
+    try:
+        await predecessor.aclose()
+        terminal.enqueue_reply(b"reply")
+        with pytest.raises(OSError, match="reply write failed"):
+            successor.send(b"input")
+        assert writer.buffer == b"reply"
+    finally:
+        await successor.aclose()
+
+
 async def test_async_terminal_stream_sync_coalescing_replies_and_timeout() -> None:
     """``AsyncTerminalStream`` coalesces ``?2026``, flushes DSR, and formats errors."""
     reader = asyncio.StreamReader()

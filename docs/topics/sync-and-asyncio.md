@@ -116,6 +116,11 @@ background flusher on {class}`~libvt.aio.AsyncTerminalStream`, paired with
 {meth}`~libvt.aio.PtySession.drain`) to flush or apply backpressure; exceeding
 `max_write_buffer` raises {exc}`BufferError`.
 
+You can prepare a replacement stream around the same terminal before
+closing the current stream. Close the current stream before starting the
+replacement. Pending terminal replies flow to the replacement before the
+next input it sends.
+
 ### Resizing
 
 {meth}`PtySession.resize() <libvt.aio.PtySession.resize>` updates the kernel
