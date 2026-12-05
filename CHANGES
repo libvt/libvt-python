@@ -139,6 +139,14 @@ A forward tab at the right margin keeps the last character in place and
 wraps the next printable character. The Ghostty and xterm profiles also
 retain a pending wrap across backward tabulation.
 
+#### Select mouse tracking and coordinates independently (#177)
+
+A new tracking or coordinate request replaces the selected mode in its
+group. {class}`~libvt.config.InputBehavior` controls whether resetting
+an inactive SGR encoding clears the selection, as in `GHOSTTY_PROFILE`.
+Classic releases retain modifier bits. X10 reports left, middle and
+right button presses without modifiers.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)
@@ -150,6 +158,11 @@ against the palette in its committed snapshot.
 
 The {doc}`/topics/protocols-and-input` guide shows how to request a key
 press with its generated text and report its release.
+
+#### Choose mouse coordinates and wheel reports (#177)
+
+The {doc}`/topics/protocols-and-input` guide shows classic coordinate
+limits, SGR cell and pixel coordinates, and wheel presses.
 
 ### Development
 

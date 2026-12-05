@@ -156,6 +156,59 @@ b'\x1b[97;;97u'
 b'\x1b[97;1:3u'
 ```
 
+### Mouse coordinates and wheel input
+
+`MouseEvent.row` and `MouseEvent.col` start at zero. Libvt clamps each
+one-based coordinate in classic reports at 223. XTerm 390 encodes overflow
+as a zero byte. Ghostty 1.0.2 suppresses the report. Request SGR coordinates
+with `?1006h` to represent larger positions.
+
+```python
+>>> from libvt import Terminal
+>>> from libvt.input import MouseAction, MouseButton, MouseEvent
+>>> wide = Terminal(rows=2, cols=240)
+>>> wide.feed(b"\x1b[?1000h")
+>>> left = MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 0, 222)
+>>> right = MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 0, 223)
+>>> wide.encode(left), wide.encode(right)
+(b'\x1b[M \xff!', b'\x1b[M \xff!')
+>>> wide.feed(b"\x1b[?1006h")
+>>> wide.encode(left), wide.encode(right)
+(b'\x1b[<0;223;1M', b'\x1b[<0;224;1M')
+```
+
+Report a wheel detent as one press with `?1000h`, `?1002h` or `?1003h`
+tracking. X10 tracking (`?9h`) reports left, middle and right button
+presses without modifiers, regardless of the coordinate format.
+
+In pixel mode (`?1016h`), libvt sends explicit pixel values as supplied.
+Ghostty counts the top-left pixel from zero and XTerm counts it from one.
+Omit the values to use the zero-based center of the cell in the configured
+geometry.
+
+```python
+>>> from libvt import Terminal
+>>> from libvt.input import MouseAction, MouseButton, MouseEvent
+>>> term = Terminal()
+>>> wheel = MouseEvent(MouseButton.WHEEL_UP, MouseAction.PRESS, 1, 2)
+>>> term.feed(b"\x1b[?9;1006h")
+>>> term.encode(wheel)
+b''
+>>> term.feed(b"\x1b[?1000h")
+>>> term.encode(wheel)
+b'\x1b[<64;3;2M'
+>>> term.feed(b"\x1b[?1016h")
+>>> term.encode(MouseEvent(
+...     MouseButton.LEFT, MouseAction.PRESS, 1, 7, pixel_x=60, pixel_y=24
+... ))
+b'\x1b[<0;60;24M'
+```
+
+Tracking and coordinates are selected independently. A new request
+replaces the previous selection in its group. A reset of the selected SGR
+encoding restores classic coordinates. `GHOSTTY_PROFILE` also restores
+classic coordinates when an inactive SGR encoding is reset.
+
 ## Paste encoding
 
 By default, {func}`~libvt.input.encode_paste` (and
