@@ -538,6 +538,10 @@ class TmuxCaptureResult:
     metadata: TmuxPaneMetadata = field(default_factory=TmuxPaneMetadata)
     post_metadata: TmuxPaneMetadata | None = None
 
+    def __vt_target__(self) -> tuple[Snapshot, frozenset[str]]:
+        """Return ``(snapshot, unexposed_fields)`` for :mod:`libvt.testing`."""
+        return self.snapshot, self.completeness.unexposed_fields
+
 
 def _rewrite_tmux_overline_sgr(params: CsiParams) -> CsiParams:
     """Rewrite ``tmux`` ``grid_string_cells_code`` ``5:3`` SGR groups to ``53``.

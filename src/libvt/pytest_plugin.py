@@ -15,7 +15,8 @@ if t.TYPE_CHECKING:
     from libvt.config import Limits, Policy, Profile
     from libvt.events import Event
     from libvt.parser import Parser, ParserEncoding
-    from libvt.terminal import FlightRecorder, Terminal
+    from libvt.recorder import FlightRecorder, TerminalRecorder
+    from libvt.terminal import Terminal
 
 
 class TerminalFactory(t.Protocol):
@@ -33,7 +34,7 @@ class TerminalFactory(t.Protocol):
         on_event: collections.abc.Callable[[Event], None] | None = None,
         encoding: ParserEncoding = "utf-8",
         record_events: bool = False,
-        recorder: FlightRecorder | None = None,
+        recorder: TerminalRecorder | None = None,
     ) -> Terminal:
         """Create a configured :class:`~libvt.terminal.Terminal` instance."""
 
@@ -145,7 +146,7 @@ def vt_factory() -> TerminalFactory:
         on_event: collections.abc.Callable[[Event], None] | None = None,
         encoding: ParserEncoding = "utf-8",
         record_events: bool = False,
-        recorder: FlightRecorder | None = None,
+        recorder: TerminalRecorder | None = None,
     ) -> Terminal:
         return Terminal(
             rows=rows,

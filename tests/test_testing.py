@@ -1204,7 +1204,7 @@ def test_live_tmux_server_vs_pure_terminal_snapshot_parity(
         cap_cmd = build_tmux_capture_command(
             "%0", tmux_version=ver_str, history_lines=0
         )
-        for _ in range(40):
+        for _ in range(100):
             proc = subprocess.run(
                 ["tmux", "-S", str(sock), *cap_cmd.argv],
                 capture_output=True,
@@ -1755,3 +1755,55 @@ def test_scrubber_pattern_validation() -> None:
         serialize_vt_snapshot(term, scrubbers=[(re.compile(b"raw"), "<B>")])  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError, match="scrubber"):
         serialize_vt_snapshot(term, scrubbers=[(123, "<X>")])  # ty: ignore[invalid-argument-type]
+
+
+def test_supports_vt_target_boundary_screen_profile_and_strided_buffers() -> None:
+    """``testing`` stays ``contrib``-free and handles ``Screen.profile`` + strides."""
+    import asyncio
+
+    from libvt.aio import AsyncTerminalStream
+    from libvt.contrib.tmux.control import (
+        TmuxControlParser,
+        unescape_tmux_control_output,
+    )
+    from libvt.testing import SupportsVtTarget, _extract_target
+
+    class _ObjWithRequiredArgSnapshot:
+        def snapshot(self, path: str) -> str:
+            return path
+
+    assert _extract_target(_ObjWithRequiredArgSnapshot()) is None
+    assert _extract_target(Terminal) is None
+    assert _extract_target(SupportsVtTarget) is None
+
+    async def _check_stream_target() -> None:
+        stream = AsyncTerminalStream(asyncio.StreamReader(), rows=1, cols=8)
+        assert isinstance(stream, SupportsVtTarget)
+        stream.terminal.feed(b"live")
+        assert "│live    │" in serialize_vt_snapshot(stream)
+
+    asyncio.run(_check_stream_target())
+
+    cjk = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+    term = Terminal(rows=1, cols=4, profile=cjk)
+    term.feed_str("A±B")
+    assert term.screen.profile == cjk
+    assert term.screen.is_alt is False
+    assert serialize_vt_snapshot(term.screen) == serialize_vt_snapshot(term)
+
+    strided = memoryview(b"hXeYlZlWo")[::2]
+    rec = FlightRecorder()
+    t_buf = Terminal(rows=1, cols=10, recorder=rec)
+    t_buf.feed(strided)
+    assert t_buf.text == "hello"
+    assert rec.tail() == b"hello"
+    t_step = Terminal(rows=1, cols=10)
+    step = t_step.feed_until(strided)
+    assert step.offset == 5 and t_step.text == "hello"
+    from libvt.parser import Print
+
+    act = Parser().feed(strided)[0]
+    assert isinstance(act, Print) and act.text == "hello"
+    assert unescape_tmux_control_output(strided) == b"hello"
+    ctrl_ev = TmuxControlParser().feed(memoryview(b"%XeYxZiWtW\n")[::2])
+    assert len(ctrl_ev) == 1

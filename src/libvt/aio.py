@@ -1374,6 +1374,10 @@ class AsyncTerminalStream:
                 self._last_committed_gen = self.terminal.committed_generation
                 self._frame_event.set()
 
+    def __vt_target__(self) -> tuple[Snapshot, frozenset[str]]:
+        """Return ``(committed_snapshot, empty_unexposed)`` for :mod:`libvt.testing`."""
+        return self.terminal.committed, frozenset()
+
     async def __aenter__(self) -> t.Self:
         """Start background pumping when entering an ``async with`` block."""
         self.start()
@@ -1667,6 +1671,10 @@ class PtySession:
             self._loop = loop
         loop.add_writer(self._master_fd, self._on_writable)
         self._writer_registered = True
+
+    def __vt_target__(self) -> tuple[Snapshot, frozenset[str]]:
+        """Return ``(committed_snapshot, empty_unexposed)`` for :mod:`libvt.testing`."""
+        return self.terminal.committed, frozenset()
 
     def _mark_eof(self) -> None:
         self._eof = True

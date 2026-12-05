@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections.abc
 import difflib
+import inspect
 import itertools
 import json
 import os
@@ -34,9 +35,6 @@ from libvt.style import (
     UnderlineStyle,
 )
 from libvt.terminal import Snapshot, Terminal
-
-if t.TYPE_CHECKING:
-    from libvt.contrib.tmux.capture import TmuxCaptureResult
 
 
 def _box_row_cells(row: RowView) -> list[str]:
@@ -389,6 +387,17 @@ def assert_screen_box(
     _raise_mismatch(target, snap, expected_box, actual_box, cursor)
 
 
+@t.runtime_checkable
+class SupportsVtTarget(t.Protocol):
+    """Protocol for objects projecting a snapshot target for :mod:`libvt.testing`."""
+
+    def __vt_target__(
+        self,
+    ) -> tuple[Snapshot | Screen | RegionView, frozenset[str]]:
+        """Return ``(view, unexposed_fields)`` for boxed snapshot serialization."""
+        ...
+
+
 class _SupportsTerminal(t.Protocol):
     @property
     def terminal(self) -> Terminal: ...
@@ -399,12 +408,8 @@ class _SupportsSnapshotProperty(t.Protocol):
     def snapshot(self) -> Snapshot: ...
 
 
-class _SupportsSnapshotMethod(t.Protocol):
-    def snapshot(self) -> Snapshot: ...
-
-
 class _SupportsCaptureVt(t.Protocol):
-    def capture_vt(self) -> TmuxCaptureResult: ...
+    def capture_vt(self) -> SupportsVtTarget | Snapshot | Screen | RegionView: ...
 
 
 type ScrubberSpec = tuple[str | re.Pattern[str] | os.PathLike[str], str]
@@ -458,10 +463,9 @@ type VtTarget = (
     | Snapshot
     | Screen
     | RegionView
-    | TmuxCaptureResult
+    | SupportsVtTarget
     | _SupportsTerminal
     | _SupportsSnapshotProperty
-    | _SupportsSnapshotMethod
     | _SupportsCaptureVt
 )
 
@@ -475,8 +479,8 @@ class VtScreenView:
     target : VtTarget
         :class:`~libvt.terminal.Terminal`, :class:`~libvt.terminal.Snapshot`,
         :class:`~libvt.screen.Screen`, :class:`~libvt.screen.RegionView`,
-        :class:`~libvt.contrib.tmux.capture.TmuxCaptureResult`, or duck-typed
-        pane handle exposing ``.terminal``, ``.snapshot()``, or ``.capture_vt()``.
+        :class:`SupportsVtTarget` provider, or pane handle exposing
+        ``.terminal``, ``.snapshot``, or ``.capture_vt()``.
     diff : VtTarget | VtScreenView | None
         Baseline frame for a contextual diff. A prepared view inherits this
         view's region and display options, with its own explicit values taking
@@ -1058,32 +1062,40 @@ def _render_fixed_rows(
     return "\n".join(box_lines), style_lines, out_col
 
 
+def _accepts_no_args(fn: collections.abc.Callable[..., object]) -> bool:
+    try:
+        inspect.signature(fn).bind()
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def _extract_target(
     data: object,
-) -> tuple[Snapshot | Screen | RegionView, set[str]] | None:
-    from libvt.contrib.tmux.capture import TmuxCaptureResult
-
-    if isinstance(data, TmuxCaptureResult):
-        return data.snapshot, set(data.completeness.unexposed_fields)
+) -> tuple[Snapshot | Screen | RegionView, frozenset[str]] | None:
     if isinstance(data, (Snapshot, RegionView, Screen)):
-        return data, set()
+        return data, frozenset()
     if isinstance(data, Terminal):
-        return data.committed, set()
+        return data.committed, frozenset()
+    if not isinstance(data, type) and isinstance(data, SupportsVtTarget):
+        view, unexposed = data.__vt_target__()
+        if isinstance(view, (Snapshot, Screen, RegionView)):
+            return view, frozenset(unexposed)
     term = getattr(data, "terminal", None)
     if isinstance(term, Terminal):
-        return term.committed, set()
+        return term.committed, frozenset()
     snap = getattr(data, "snapshot", None)
     if isinstance(snap, Snapshot):
-        return snap, set()
-    if callable(snap):
-        res = snap()
-        if isinstance(res, Snapshot):
-            return res, set()
+        return snap, frozenset()
     cap_vt = getattr(data, "capture_vt", None)
-    if callable(cap_vt):
+    if callable(cap_vt) and not isinstance(data, type) and _accepts_no_args(cap_vt):
         res = cap_vt()
-        if isinstance(res, TmuxCaptureResult):
-            return res.snapshot, set(res.completeness.unexposed_fields)
+        if isinstance(res, (Snapshot, RegionView, Screen)):
+            return res, frozenset()
+        if not isinstance(res, type) and isinstance(res, SupportsVtTarget):
+            view, unexposed = res.__vt_target__()
+            if isinstance(view, (Snapshot, Screen, RegionView)):
+                return view, frozenset(unexposed)
     return None
 
 
@@ -1140,9 +1152,8 @@ def serialize_vt_snapshot(
     target : VtTarget | VtScreenView
         :class:`~libvt.terminal.Terminal`, :class:`~libvt.terminal.Snapshot`,
         :class:`~libvt.screen.Screen`, :class:`~libvt.screen.RegionView`,
-        :class:`~libvt.contrib.tmux.capture.TmuxCaptureResult`, :class:`VtScreenView`,
-        or duck-typed pane wrapper exposing ``.terminal``, ``.snapshot()``, or
-        ``.capture_vt()``.
+        :class:`SupportsVtTarget` provider, :class:`VtScreenView`, or pane
+        wrapper exposing ``.terminal``, ``.snapshot``, or ``.capture_vt()``.
     scrubbers : Sequence[ScrubberSpec], optional
         Regex or literal path pairs applied to each visible row.
         See :type:`ScrubberSpec` for path matching rules.
@@ -1255,7 +1266,7 @@ def _serialize_view(
 
 
 def _serialize_extracted(
-    extracted: tuple[Snapshot | Screen | RegionView, set[str]],
+    extracted: tuple[Snapshot | Screen | RegionView, frozenset[str]],
     *,
     region: tuple[int, int, int, int] | None = None,
     scrubbers: _CompiledScrubbers = (),
@@ -1683,6 +1694,7 @@ def format_vt_diff_lines(
 
 __all__ = [
     "ScrubberSpec",
+    "SupportsVtTarget",
     "VtScreenView",
     "VtTarget",
     "assert_screen",
