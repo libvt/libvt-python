@@ -17,6 +17,37 @@
 
 ## `libvt.contrib.tmux.capture`
 
+Use {func}`~libvt.contrib.tmux.capture.build_tmux_capture_command` to
+capture the pane's written extent and trailing styles together on tmux 3.4
+and later. For raw captures, use the same pane, line range and line flags
+with `capture-pane -e -p -N -T` and `capture-pane -e -p -N`.
+
+```python
+>>> from libvt.contrib.tmux import decode_tmux_capture
+>>> capture = decode_tmux_capture(
+...     b"\n",
+...     rows=1, cols=3, trim_trailing=True,
+...     untrimmed_capture=b"\x1b[41m   \n",
+... )
+>>> capture.snapshot.lines
+('',)
+>>> capture.snapshot[0, 2].style.bg.name
+'RED'
+>>> capture.completeness.exact_cells
+True
+```
+
+An older tmux can return the same trailing spaces for a written blank row
+and an erased row. The decoder retains the available styles, and reports
+`trailing_cells` in `completeness.unexposed_fields` when it cannot establish
+which spaces were written. A `-T` capture without its untrimmed companion
+likewise reports uncertainty when a row stops short of the pane width.
+
+Preserve empty physical rows when passing a sequence of lines. A capture
+with missing viewport, requested history, or requested saved-primary rows
+reports `capture_rows` and clears `exact_cells` and `exact_wraps`. The
+generation bracket reports the metadata comparison independently.
+
 ### Continue after a capture
 
 {attr}`~libvt.contrib.tmux.capture.CaptureCompleteness.exact_cells`

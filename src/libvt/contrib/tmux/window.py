@@ -2904,6 +2904,9 @@ class TmuxWindowCaptureCommand:
         ...         "WCAP_NONCE_P0:CAPTURE",
         ...         "- ok",
         ...         "- ",
+        ...         "WCAP_NONCE_P0:UNTRIMMED",
+        ...         "- ok      ",
+        ...         "- ",
         ...         "WCAP_NONCE_P0:POST:8\t2\t2\t0",
         ...         "WCAP_NONCE:WIN_POST:@0\t8\t2\t0\t",
         ...     ]

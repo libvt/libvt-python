@@ -106,6 +106,23 @@ A known empty ruler is now `()`. A missing ruler remains `None`.
 Inspect `result.completeness.unexposed_fields` for
 `historical_tabstops` before relying on reconstructed cell coordinates.
 
+### Paired tmux capture bundle sections (#80)
+
+Generate the capture command and parse its stdout with the same
+{class}`~libvt.contrib.tmux.capture.TmuxCaptureCommand`. On tmux 3.4 and
+later, recorded bundle fixtures need the `UNTRIMMED` section after
+`CAPTURE` and the `SAVED_UNTRIMMED` section after `SAVED` when saved
+primary capture is enabled. Regenerate those fixtures with
+{func}`~libvt.contrib.tmux.capture.build_tmux_capture_command`.
+Preserve empty lines within each section or pass the command's raw
+stdout. The decoder reports `capture_rows` and clears `exact_cells` and
+`exact_wraps` if a capture is missing requested rows.
+
+Callers that retain only raw `capture-pane -N -T` rows can pass them to
+{func}`~libvt.contrib.tmux.capture.decode_tmux_capture` with
+`trim_trailing=True`. Supply the matching `-N` rows as
+`untrimmed_capture` to recover erased backgrounds.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)
