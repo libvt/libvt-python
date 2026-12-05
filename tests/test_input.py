@@ -639,3 +639,158 @@ def test_kitty_report_alternate_keys_and_associated_text() -> None:
 
     with pytest.raises(ValueError, match="single character"):
         KeyEvent(key="a", shifted_key="ab")
+
+
+def test_extended_function_keys_and_modifier_only_keys() -> None:
+    """Encode ``f13``-``f35`` and left/right modifier keys in Kitty and legacy modes."""
+    term = libvt.Terminal(rows=4, cols=20)
+
+    expected_legacy = {
+        "f13": 25,
+        "f14": 26,
+        "f15": 28,
+        "f16": 29,
+        "f17": 31,
+        "f18": 32,
+        "f19": 33,
+        "f20": 34,
+        **{f"f{n}": 42 + (n - 21) for n in range(21, 36)},
+    }
+    expected_kitty_fkeys = {f"f{n}": 57376 + (n - 13) for n in range(13, 36)}
+    expected_modifiers = {
+        "shift_left": 57441,
+        "ctrl_left": 57442,
+        "alt_left": 57443,
+        "super_left": 57444,
+        "hyper_left": 57445,
+        "meta_left": 57446,
+        "shift_right": 57447,
+        "ctrl_right": 57448,
+        "alt_right": 57449,
+        "super_right": 57450,
+        "hyper_right": 57451,
+        "meta_right": 57452,
+    }
+
+    # Legacy mode: F13-F35 emit xterm tilde CSI; modifiers emit b"".
+    for name, tilde in expected_legacy.items():
+        assert term.encode(KeyEvent(name)) == f"\x1b[{tilde}~".encode("ascii")
+        assert term.encode(KeyEvent.parse(f"ctrl+{name}")) == f"\x1b[{tilde};5~".encode(
+            "ascii"
+        )
+        assert term.encode(KeyEvent(name, action=KeyAction.RELEASE)) == b""
+
+    for name in expected_modifiers:
+        assert term.encode(KeyEvent(name)) == b""
+        assert term.encode(KeyEvent.parse(f"ctrl+{name}")) == b""
+        assert term.encode(KeyEvent(name, action=KeyAction.RELEASE)) == b""
+
+    # XTMODKEYS level 2 leaves legacy F13-F35 and silent modifier keys untouched.
+    term.feed(b"\x1b[>4;2m")
+    assert term.modify_other_keys == 2
+    assert term.encode(KeyEvent("f13")) == b"\x1b[25~"
+    assert term.encode(KeyEvent.parse("ctrl+f13")) == b"\x1b[25;5~"
+    assert term.encode(KeyEvent.parse("ctrl+f21")) == b"\x1b[42;5~"
+    assert term.encode(KeyEvent("shift_left")) == b""
+    assert term.encode(KeyEvent.parse("ctrl+shift_left")) == b""
+    term.feed(b"\x1b[>4m")
+
+    # Standalone flags 4/16 keep legacy F13-F35 (no assoc text) and silent modifiers.
+    for standalone in (b"\x1b[>4u", b"\x1b[>16u"):
+        term.feed(standalone)
+        assert term.encode(KeyEvent("f13")) == b"\x1b[25~"
+        assert term.encode(KeyEvent("f13", text="x")) == b"\x1b[25~"
+        assert term.encode(KeyEvent("shift_left")) == b""
+        term.feed(b"\x1b[<1u")
+
+    # DISAMBIGUATE (1) and REPORT_EVENT_TYPES (2) encode F13-F35 as Kitty CSI u
+    # while keeping modifier-only keys silent until REPORT_ALL_KEYS (8) is active.
+    term.feed(b"\x1b[>1u")
+    assert term.encode(KeyEvent("f13")) == b"\x1b[57376u"
+    assert term.encode(KeyEvent("F35")) == b"\x1b[57398u"
+    assert term.encode(KeyEvent.parse("ctrl+f13")) == b"\x1b[57376;5u"
+    assert term.encode(KeyEvent("shift_left")) == b""
+    term.feed(b"\x1b[<1u")
+
+    term.feed(b"\x1b[>2u")
+    assert term.encode(KeyEvent("f13")) == b"\x1b[57376u"
+    assert term.encode(KeyEvent("f13", action=KeyAction.REPEAT)) == b"\x1b[57376;1:2u"
+    assert term.encode(KeyEvent("f13", action=KeyAction.RELEASE)) == b"\x1b[57376;1:3u"
+    assert term.encode(KeyEvent("shift_left", action=KeyAction.RELEASE)) == b""
+    term.feed(b"\x1b[<1u")
+
+    # REPORT_ALL_KEYS (8): all 12 left/right modifiers and F13-F35 emit Kitty CSI u.
+    term.feed(b"\x1b[>8u")
+    for name, cp in expected_kitty_fkeys.items():
+        assert term.encode(KeyEvent(name)) == f"\x1b[{cp}u".encode("ascii")
+    for name, cp in expected_modifiers.items():
+        assert term.encode(KeyEvent(name)) == f"\x1b[{cp}u".encode("ascii")
+        assert term.encode(KeyEvent(name.upper())) == f"\x1b[{cp}u".encode("ascii")
+        assert term.encode(KeyEvent(name, action=KeyAction.RELEASE)) == b""
+    assert (
+        term.encode(KeyEvent("shift_left", modifiers=KeyMod.SHIFT)) == b"\x1b[57441;2u"
+    )
+    assert term.encode(KeyEvent.parse("ctrl+shift_left")) == b"\x1b[57441;5u"
+    # AUTO_REPEAT off suppresses modifier/F13 repeat when REPORT_EVENT_TYPES is off.
+    term.feed(b"\x1b[?8l")
+    assert term.encode(KeyEvent("shift_left", action=KeyAction.REPEAT)) == b""
+    assert term.encode(KeyEvent("f13", action=KeyAction.REPEAT)) == b""
+    term.feed(b"\x1b[?8h\x1b[<1u")
+
+    # All flags (31): event types on modifiers/F13; no associated text on modifiers.
+    term.feed(b"\x1b[>31u")
+    assert (
+        term.encode(KeyEvent("shift_left", action=KeyAction.PRESS, text="x"))
+        == b"\x1b[57441u"
+    )
+    assert (
+        term.encode(
+            KeyEvent(
+                "ctrl_right",
+                modifiers=KeyMod.CTRL | KeyMod.SHIFT,
+                action=KeyAction.RELEASE,
+            )
+        )
+        == b"\x1b[57448;6:3u"
+    )
+    assert (
+        term.encode(KeyEvent("alt_left", action=KeyAction.REPEAT)) == b"\x1b[57443;1:2u"
+    )
+    assert (
+        term.encode(KeyEvent("f13", action=KeyAction.PRESS, text="x"))
+        == b"\x1b[57376;;120u"
+    )
+    assert (
+        term.encode(KeyEvent("f13", action=KeyAction.RELEASE, text="x"))
+        == b"\x1b[57376;1:3u"
+    )
+    # Functional and modifier keys omit alternate-key subparameters under flag 4.
+    assert (
+        term.encode(
+            KeyEvent("f13", modifiers=KeyMod.SHIFT, shifted_key="X", base_key="x")
+        )
+        == b"\x1b[57376;2u"
+    )
+    assert (
+        term.encode(
+            KeyEvent(
+                "shift_left", modifiers=KeyMod.SHIFT, shifted_key="X", base_key="x"
+            )
+        )
+        == b"\x1b[57441;2u"
+    )
+
+    # Direct encode_input() matches Terminal.encode().
+    assert (
+        encode_input(
+            KeyEvent("meta_right"),
+            modes=term.modes,
+            kitty_flags=KittyKeyboardFlags.REPORT_ALL_KEYS,
+        )
+        == b"\x1b[57452u"
+    )
+
+    # Out-of-range function keys and non-canonical modifiers raise ValueError.
+    for invalid in ("f0", "f36", "shift", "ctrl", "left_shift", "shift_center"):
+        with pytest.raises(ValueError, match="unsupported key identifier"):
+            term.encode(KeyEvent(invalid))

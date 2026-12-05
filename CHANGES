@@ -8,6 +8,15 @@ _Notes on the upcoming release will go here._
 
 ### What's new
 
+#### Extended function keys and modifier-only keys (#129)
+
+{class}`~libvt.input.KeyEvent` and {func}`~libvt.input.encode_input` now accept
+`f13` through `f35` (encoding xterm tilde sequences in legacy mode and Kitty
+functional `CSI u` codepoints `57376`–`57398` when enhanced) and left/right
+modifier-only keys (`shift_left` through `meta_right`, encoding Kitty
+`57441`–`57452` under {attr}`~libvt.input.KittyKeyboardFlags.REPORT_ALL_KEYS`
+and returning `b""` otherwise).
+
 #### Drive terminal processes synchronously (#142)
 
 {func}`~libvt.contrib.subprocess.open_terminal` opens an interactive child on a
