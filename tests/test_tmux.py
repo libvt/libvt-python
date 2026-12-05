@@ -5,7 +5,6 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
-import zlib
 
 import pytest
 
@@ -22,6 +21,7 @@ from libvt.contrib.tmux import (
 )
 from libvt.modes import Mode
 from libvt.style import AnsiColor, IndexedColor
+from tests import new_tmux_socket_name
 
 
 def test_control_mode_unescape_and_metadata_format_parsing() -> None:
@@ -200,9 +200,29 @@ def test_capture_decoder_acs_tabs_joined_wraps_and_prompt_zones() -> None:
 
 @pytest.mark.integration
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux binary not installed")
+def test_live_tmux_teardown_leaves_other_server_running() -> None:
+    """One test can tear down its server while another still owns a live session."""
+    first = ["tmux", "-L", new_tmux_socket_name(), "-f", "/dev/null"]
+    other = ["tmux", "-L", new_tmux_socket_name(), "-f", "/dev/null"]
+    try:
+        subprocess.run(
+            [*first, "new-session", "-d", "-s", "first", "sleep 30"], check=True
+        )
+        subprocess.run(
+            [*other, "new-session", "-d", "-s", "other", "sleep 30"], check=True
+        )
+        subprocess.run([*first, "kill-server"], check=True)
+        subprocess.run([*other, "has-session", "-t", "other"], check=True)
+    finally:
+        for server in (first, other):
+            subprocess.run([*server, "kill-server"], capture_output=True, check=False)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux binary not installed")
 def test_live_tmux_capture_pane_roundtrip() -> None:
     """Live ``tmux capture-pane`` reconstructs ACS, wraps, tabs, and modes."""
-    sock = f"libvt-test-{zlib.crc32(b'tmux-capture')}"
+    sock = new_tmux_socket_name()
     try:
         subprocess.run(
             [
@@ -534,7 +554,7 @@ def test_capture_overline_scoping_ntf_wraps_and_command_bundle() -> None:
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux binary not installed")
 def test_live_tmux_chained_bundle_overline_wraps_and_alt_screen() -> None:
     """Live ``tmux`` chained command bundle preserves wraps, ``5:3``, and ``-a``."""
-    sock = f"libvt-test-{zlib.crc32(b'tmux-bundle')}"
+    sock = new_tmux_socket_name()
     try:
         ver_out = subprocess.run(
             ["tmux", "-V"],
@@ -710,7 +730,7 @@ def test_tmux_control_live_pane_sync_with_pending_escape() -> None:
         TmuxPaneSync,
     )
 
-    sock = f"libvt-test-{zlib.crc32(b'tmux-cc-sync')}"
+    sock = new_tmux_socket_name()
     proc: subprocess.Popen[bytes] | None = None
     try:
         ver_out = subprocess.run(
@@ -957,7 +977,7 @@ def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
         TmuxPaneSync,
     )
 
-    sock = f"libvt-test-{zlib.crc32(b'tmux-checkpoints')}"
+    sock = new_tmux_socket_name()
     proc: subprocess.Popen[bytes] | None = None
     try:
         ver_out = subprocess.run(
