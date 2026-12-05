@@ -379,6 +379,8 @@ class AsyncTerminalStream:
         self._sync_timer_gen: int | None = None
         self._last_committed_gen: int = self.terminal.committed_generation
         self._task: asyncio.Task[None] | None = None
+        self._read_task: asyncio.Task[bool] | None = None
+        self._read_waiters = 0
         self._writer_task: asyncio.Task[None] | None = None
         if self.terminal._on_reply_queued is None:
             self.terminal._on_reply_queued = self._flush_terminal_replies
@@ -982,9 +984,44 @@ class AsyncTerminalStream:
             self._frame_event.set()
 
     async def pump_once(self) -> bool:
-        """Read and feed one chunk; return ``False`` on EOF or after close."""
-        if self._closed:
-            return False
+        """Feed one chunk and return whether data arrived.
+
+        Concurrent callers share the pending read. EOF or close returns
+        ``False``. Cancelling the last caller releases the reader.
+        """
+        while not self._closed and not self._eof:
+            task = self._read_task
+            if task is not None and not task.done() and task.cancelling():
+                await asyncio.wait((task,))
+                continue
+            if task is None or task.done():
+                task = asyncio.create_task(self._read_chunk())
+                self._read_task = task
+                self._read_waiters = 0
+            self._read_waiters += 1
+            try:
+                # A cancelled observer must leave other observers' read running.
+                await asyncio.wait((task,))
+                return False if task.cancelled() else task.result()
+            finally:
+                if self._read_task is task:
+                    self._read_waiters -= 1
+                    if self._read_waiters == 0 and not task.done():
+                        if not task.cancelling():
+                            task.cancel()
+                        # Further cancellation of this caller must not interrupt
+                        # the reader while it is releasing transport resources.
+                        while not task.done():
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await asyncio.wait((task,))
+                    if self._read_task is task and task.done():
+                        if not task.cancelled():
+                            task.exception()
+                        self._read_task = None
+        return False
+
+    async def _read_chunk(self) -> bool:
+        """Feed the bytes from the stream-owned read."""
         chunk = await self.reader.read(self.chunk_size)
         if not chunk:
             self._mark_eof()
@@ -1023,6 +1060,10 @@ class AsyncTerminalStream:
         self._drain_event.set()
         self._cancel_sync_timer()
         try:
+            if self._read_task is not None:
+                if not self._read_task.cancelling():
+                    self._read_task.cancel()
+                await asyncio.gather(self._read_task, return_exceptions=True)
             if self._task is not None:
                 self._task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

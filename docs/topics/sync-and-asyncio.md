@@ -86,6 +86,14 @@ and recent decoded input attached via `__notes__`:
 'Prompt>'
 ```
 
+Concurrent {meth}`~libvt.aio.AsyncTerminalStream.wait_for` and
+{meth}`~libvt.aio.AsyncTerminalStream.pump_once` calls can share a stream
+before or after {meth}`~libvt.aio.AsyncTerminalStream.start`. Each chunk
+feeds the terminal once. Cancelling or timing out the last foreground
+caller releases the pending read. After
+{meth}`~libvt.aio.AsyncTerminalStream.aclose` returns, the next consumer
+can use the same reader.
+
 ### Write queues and backpressure
 
 Both {class}`~libvt.aio.AsyncTerminalStream` and {class}`~libvt.aio.PtySession`
