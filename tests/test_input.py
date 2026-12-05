@@ -48,6 +48,41 @@ def test_parse_rejects_ambiguous_plus_chords(chord: str) -> None:
         KeyEvent.parse(chord)
 
 
+@pytest.mark.parametrize("flags", [1, 2, 3, 8, 31])
+def test_kitty_f3_avoids_cursor_report(flags: int) -> None:
+    """Use the Kitty F3 tilde form for presses, repeats and releases."""
+    term = libvt.Terminal(rows=10, cols=40)
+    assert term.encode(KeyEvent("f3")) == b"\x1bOR"
+    assert term.encode(KeyEvent("f3", KeyMod.CTRL)) == b"\x1b[1;5R"
+    term.feed(b"\x1b[1;5H\x1b[6n")
+    assert term.drain_replies() == b"\x1b[1;5R"
+    term.feed(f"\x1b[>{flags}u".encode("ascii"))
+    assert term.encode(KeyEvent("f3")) == b"\x1b[13~"
+    assert term.encode(KeyEvent("f3", KeyMod.CTRL)) == b"\x1b[13;5~"
+    repeat = b"\x1b[13;5:2~" if flags & 2 else b"\x1b[13;5~"
+    release = b"\x1b[13;5:3~" if flags & 2 else b""
+    assert term.encode(KeyEvent("f3", KeyMod.CTRL, KeyAction.REPEAT)) == repeat
+    assert term.encode(KeyEvent("f3", KeyMod.CTRL, KeyAction.RELEASE)) == release
+
+
+@pytest.mark.parametrize(
+    ("key", "code"), [("enter", 13), ("tab", 9), ("backspace", 127)]
+)
+def test_kitty_special_key_release_requires_report_all(key: str, code: int) -> None:
+    """Enter, Tab and Backspace releases require report-all with any modifier."""
+    term = libvt.Terminal()
+    term.feed(b"\x1b[>3u")
+    assert term.encode(KeyEvent(key, action=KeyAction.RELEASE)) == b""
+    release = KeyEvent(key, KeyMod.CTRL, KeyAction.RELEASE)
+    assert term.encode(release) == b""
+    assert term.encode(KeyEvent(key, KeyMod.CTRL)) == f"\x1b[{code};5u".encode("ascii")
+    assert term.encode(KeyEvent("escape", action=KeyAction.RELEASE)) == b"\x1b[27;1:3u"
+    term.feed(b"\x1b[>31u")
+    assert term.encode(release) == f"\x1b[{code};5:3u".encode("ascii")
+    term.feed(b"\x1b[<u")
+    assert term.encode(release) == b""
+
+
 def test_kitty_keyboard_stack_mouse_sgr_and_focus_encoding() -> None:
     """``KittyKeyboardStack`` isolates ``CSI u`` from ``SCORC`` and encodes input."""
     term = libvt.Terminal(rows=4, cols=20)

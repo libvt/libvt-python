@@ -134,6 +134,28 @@ b'\x1b[49:33;6u'
 b'\x1b[43;5u'
 ```
 
+Combine `REPORT_ALL_KEYS` with `REPORT_ASSOCIATED_TEXT` to receive an encoded
+key press and its generated text together. Add `REPORT_EVENT_TYPES` to
+receive releases. Release packets carry the key and action.
+[Kitty keyboard flags](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement)
+
+```python
+>>> from libvt import Terminal
+>>> from libvt.input import KeyAction, KeyEvent, KittyKeyboardFlags
+>>> term = Terminal()
+>>> flags = (
+...     KittyKeyboardFlags.REPORT_ALL_KEYS
+...     | KittyKeyboardFlags.REPORT_ASSOCIATED_TEXT
+... )
+>>> term.feed(f"\x1b[>{int(flags)}u".encode("ascii"))
+>>> term.encode(KeyEvent("a", text="a"))
+b'\x1b[97;;97u'
+>>> flags |= KittyKeyboardFlags.REPORT_EVENT_TYPES
+>>> term.feed(f"\x1b[>{int(flags)}u".encode("ascii"))
+>>> term.encode(KeyEvent("a", action=KeyAction.RELEASE, text="a"))
+b'\x1b[97;1:3u'
+```
+
 ## Paste encoding
 
 By default, {func}`~libvt.input.encode_paste` (and
