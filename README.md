@@ -246,7 +246,8 @@ styles:
 Read `tmux` captures as screen cells and decode control-mode output with
 [`libvt.contrib.tmux`][contrib_tmux]. See
 [Which screen am I testing?][tmux_screens] for attached-client and copy-mode
-checks. Full guides and API reference are at
+checks, or [play, test, and replay The Last Beacon][interactive_game] for a
+complete PTY walkthrough. Full guides and API reference are at
 [libvt.git-pull.com](https://libvt.git-pull.com/).
 
 ## License
@@ -272,3 +273,4 @@ MIT License. See [LICENSE](LICENSE).
 [fzf_cookbook]: https://libvt.git-pull.com/topics/testing/#topics-testing-fzf
 [contrib_tmux]: https://libvt.git-pull.com/api/contrib/tmux/
 [tmux_screens]: https://libvt.git-pull.com/topics/tmux-screens/
+[interactive_game]: https://libvt.git-pull.com/topics/interactive-game/

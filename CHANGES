@@ -79,6 +79,12 @@ Deleting an attribute on {class}`~libvt.snapshot.Snapshot` now raises
 
 ### Documentation
 
+#### Play and replay The Last Beacon (#140)
+
+The {ref}`game walkthrough <topics-interactive-game>` drives a playable
+terminal game, checks its winning screen after resizing, and replays a
+saved run from the command line.
+
 #### Observe a pane and its attached tmux client (#141)
 
 The {ref}`tmux screen guide <topics-tmux-screens>` compares pane captures,
