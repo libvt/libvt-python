@@ -32,9 +32,10 @@ class AsyncTerminalStream(_SessionCore):
     Coalesces frame wakeups across DEC mode ``?2026`` synchronized-output
     batches (bounded by *sync_timeout* using generation-safe expiry), expires
     any active ``?2026`` hold on ``EOF`` and :meth:`aclose`, and queues outbound
-    :meth:`send`, :meth:`send_event`, :meth:`send_key`, :meth:`paste`, and
-    automatic query replies onto a non-blocking single-FIFO writer queue so
-    inbound reads never block on outbound backpressure.
+    :meth:`send`, :meth:`send_event`, :meth:`send_key`, :meth:`paste`,
+    :meth:`send_line`, and automatic query replies onto a non-blocking
+    single-FIFO writer queue so inbound reads never block on outbound
+    backpressure.
     """
 
     _eof_wait_reason: t.ClassVar[str] = "stream reached EOF before predicate matched"

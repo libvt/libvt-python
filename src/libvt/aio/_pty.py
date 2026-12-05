@@ -213,9 +213,9 @@ class PtySession(_SessionCore):
     """Async POSIX PTY subprocess session over :class:`~libvt.terminal.Terminal`.
 
     Outbound bytes from :meth:`send`, :meth:`send_event`, :meth:`send_key`,
-    :meth:`paste`, and synchronous terminal query auto-replies share a single
-    bounded FIFO queue drained via ``loop.add_writer``, paired with
-    :meth:`drain` for high-water backpressure.
+    :meth:`paste`, :meth:`send_line`, and synchronous terminal query
+    auto-replies share a single bounded FIFO queue drained via
+    ``loop.add_writer``, paired with :meth:`drain` for high-water backpressure.
 
     Attributes
     ----------

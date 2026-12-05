@@ -647,6 +647,27 @@ class TerminalProcess:
         """
         self._call(lambda: self._attachment.io.paste(text, sanitize=sanitize))
 
+    def send_line(self, text: str, /, *, sanitize: bool = False) -> None:
+        r"""Queue single-line *text* and Enter atomically for active terminal modes.
+
+        Respects DEC bracketed paste ``?2004`` and active keyboard modes while
+        rejecting embedded ``\r`` / ``\n`` and unsafe controls unless
+        *sanitize* is ``True``. Empty (or sanitized-empty) input sends only the
+        encoded Enter key.
+
+        Raises
+        ------
+        libvt.exc.UnsafePasteError
+            If *text* contains line breaks or unsafe controls and *sanitize* is
+            false.
+        BufferError
+            If the outbound write queue cannot fit the full line and Enter;
+            call :meth:`drain`. No partial bytes are queued.
+        ValueError
+            If the handle is closed.
+        """
+        self._call(lambda: self._attachment.io.send_line(text, sanitize=sanitize))
+
     def drain(self, timeout: float | None = None) -> None:
         """Wait until queued outbound input bytes are written to the terminal.
 
