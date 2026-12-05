@@ -1,10 +1,23 @@
 # Changelog
 
-## libvt 0.0.1a6 (Yet to be released)
+## libvt 0.0.1a7 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a6 (2026-12-05)
+
+`libvt` 0.0.1a6 adds soft-wrapped logical-line reading and `wait_for()`
+matching ({attr}`~libvt.terminal.Snapshot.unwrapped_text`), `os.PathLike`
+snapshot scrubbers, prepared VT diff baselines and nested container diffs,
+initial PTY encoding and event recording, `StopOn.PROGRAM_STATUS` stepping,
+tmux process replacement and session-scope tracking, paired untrimmed tmux
+capture bundles, exact {class}`~libvt.terminal.FlightRecorder` byte bounds,
+strided buffer support across parser, PTY, and tmux control helpers, and
+fixes for async stream teardown, PTY process-group cleanup, VT replay
+checkpoints, Kitty key releases, mouse mode selection, and nested region
+slicing.
 
 ### What's new
 
@@ -138,12 +151,6 @@ can reprint the captured margin glyph in place.
 Pass a sliced, reversed, or multidimensional `memoryview` to the parser,
 terminal, recorder, explainer, PTY writes, or `tmux` control-mode helpers.
 Each reads the logical bytes. Step offsets count those bytes.
-
-#### Keep retained live rows indexable across resizes (#183)
-
-{class}`~libvt.screen.RowView` uses the current width for a live row's
-length, indexing, and rendering. Retained slices clip their selected columns
-to the current width. Frozen rows keep their captured dimensions.
 
 #### Keep retained live rows and nested regions in bounds (#183)
 

@@ -3,7 +3,7 @@
 Migration and deprecation notes for `libvt` are recorded here; see
 {ref}`changelog` as well.
 
-`libvt` is in pre-alpha (`0.0.1a5`) and pre-1.0; pin `libvt>=0.0.1a5,<0.1` in
+`libvt` is in pre-alpha (`0.0.1a6`) and pre-1.0; pin `libvt>=0.0.1a6,<0.1` in
 downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 
 ---
@@ -14,16 +14,13 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+## libvt 0.0.1a6 (2026-12-05)
+
 ### Alternate-screen entry with the tmux profile (#119)
 
 The tmux profile carries the current cursor, including pending wrap,
 into the blank alternate screen. Send `CSI H` after entering if the
 application draws from the top left.
-
-### Kitty F3 (#82)
-
-Expect the `CSI 13 ~` form for F3 when disambiguation or event reporting
-is active. Modifiers and event types occupy the second parameter.
 
 ### Kitty F3 and special-key releases (#82, #118)
 

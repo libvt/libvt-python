@@ -453,7 +453,7 @@ Install `libvt[pytest]` when running under
 [pytest](https://docs.pytest.org/en/stable/):
 
 ```console
-$ uv add --dev "libvt[pytest]>=0.0.1a5,<0.1"
+$ uv add --dev "libvt[pytest]>=0.0.1a6,<0.1"
 ```
 
 {mod}`libvt.pytest_plugin` registers {fixture}`vt_terminal` (`24x80` terminal
@@ -487,7 +487,7 @@ Install the optional `syrupy` extra when storing golden snapshots in `.ambr`
 files managed by `pytest --snapshot-update`:
 
 ```console
-$ uv add --dev "libvt[syrupy]>=0.0.1a5,<0.1"
+$ uv add --dev "libvt[syrupy]>=0.0.1a6,<0.1"
 ```
 
 When `syrupy` is active in `pytest`, {mod}`libvt.contrib.syrupy`'s conditional

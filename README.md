@@ -16,28 +16,28 @@ annotations and no runtime dependencies.
 Install with `uv`:
 
 ```console
-$ uv add "libvt>=0.0.1a5,<0.1"
+$ uv add "libvt>=0.0.1a6,<0.1"
 ```
 
 Install with `pip`:
 
 ```console
-$ pip install "libvt>=0.0.1a5,<0.1"
+$ pip install "libvt>=0.0.1a6,<0.1"
 ```
 
 Optional extras install the `pytest` fixture plugin (`libvt[pytest]`) or the
 `syrupy` `.ambr` snapshot adapter (`libvt[syrupy]`):
 
 ```console
-$ uv add --dev "libvt[pytest]>=0.0.1a5,<0.1"
+$ uv add --dev "libvt[pytest]>=0.0.1a6,<0.1"
 ```
 
 ```console
-$ uv add --dev "libvt[syrupy]>=0.0.1a5,<0.1"
+$ uv add --dev "libvt[syrupy]>=0.0.1a6,<0.1"
 ```
 
-`libvt` is in pre-alpha (`0.0.1a5`). Minor and `0.0.x` releases may include
-breaking API changes; pin `libvt>=0.0.1a5,<0.1` while the package is pre-1.0.
+`libvt` is in pre-alpha (`0.0.1a6`). Minor and `0.0.x` releases may include
+breaking API changes; pin `libvt>=0.0.1a6,<0.1` while the package is pre-1.0.
 
 ## Quickstart
 

@@ -494,7 +494,7 @@ wheels = [
 
 [[package]]
 name = "libvt"
-version = "0.0.1a5"
+version = "0.0.1a6"
 source = { editable = "." }
 
 [package.optional-dependencies]
