@@ -560,3 +560,71 @@ def test_osc_9_osc_99_and_osc_777_notifications() -> None:
     )
     muted.feed(b"\x1b]9;hi\x07\x1b]777;notify;t;b\x07\x1b]99;;hi\x1b\\")
     assert muted.drain_events() == ()
+
+
+@pytest.mark.parametrize("terminator", [b"\x07", b"\x1b\\"])
+def test_step_stops_at_an_accepted_program_status_change(terminator: bytes) -> None:
+    """Keep the suffix unread and return the byte offset after BEL or ST."""
+    from libvt.terminal import StopOn, Terminal
+
+    term = Terminal(rows=2, cols=8)
+    before = term.committed
+    status = b"\x1b]7501;state=working:id=job" + terminator
+    prefix = "界".encode()
+    step = term.feed_until(prefix + status + b"NEXT", stop=StopOn.PROGRAM_STATUS)
+    assert (step.offset, step.stopped_on) == (
+        len(prefix + status),
+        StopOn.PROGRAM_STATUS,
+    )
+    assert term.program_status is not None and term.program_status.id == "job"
+    assert (term.lines, term.cursor.col, before.lines) == (("界", ""), 2, ("", ""))
+    rest = term.feed_until(prefix + status + b"NEXT", offset=step.offset)
+    assert rest.stopped_on == StopOn.EOF and term.lines == ("界NEXT", "")
+
+
+def test_program_status_stop_ignores_rejected_input_and_queries() -> None:
+    """Unchanged status records and rejected updates can be stepped over."""
+    from libvt.terminal import StopOn, Terminal
+
+    term = Terminal()
+    unchanged = b"\x1b]7501;state=working:id=job\x07"
+    term.feed(unchanged)
+    wire = unchanged + b"\x1b]7501;state=nonsense:id=job\x07\x1b]7501;?\x07tail"
+    result = term.feed_until(wire, stop=StopOn.PROGRAM_STATUS)
+    assert result.stopped_on == StopOn.EOF and result.offset == len(wire)
+    assert term.lines[0] == "tail"
+
+
+def test_program_status_stop_covers_progress_and_prompt_pruning() -> None:
+    """A prompt that prunes the active status reports both requested stops."""
+    from libvt.terminal import StopOn, Terminal
+
+    term = Terminal()
+    status = StopOn.PROGRAM_STATUS
+    progress = b"\x1b]9;4;1;50\x07"
+    result = term.feed_until(progress + b"tail", stop=status)
+    assert (result.offset, result.stopped_on) == (len(progress), status)
+    assert term.program_status is not None and term.program_status.progress == 50
+    prompt = b"\x1b]133;A\x07"
+    stops = status | StopOn.PROMPT_MARK
+    result = term.feed_until(prompt + b"tail", stop=stops)
+    assert (result.offset, result.stopped_on) == (len(prompt), stops)
+    assert term.program_status is None
+
+
+def test_program_status_stop_when_hard_reset_clears_records() -> None:
+    """RIS stops only when it removes at least one active status."""
+    from libvt.terminal import StopOn, Terminal
+
+    terminal = Terminal(rows=2, cols=6, record_events=True)
+    terminal.feed(b"x\x1b]7501;state=working:id=job\x07")
+    old = terminal.committed
+    wire = b"\x1bcNEXT"
+    reset = terminal.feed_until(wire, stop=StopOn.PROGRAM_STATUS)
+    assert (reset.offset, reset.stopped_on) == (2, StopOn.PROGRAM_STATUS)
+    assert terminal.program_status is None
+    assert (terminal.lines, terminal.cursor.col, old.lines) == (("", ""), 0, ("x", ""))
+    terminal.feed(wire[reset.offset :])
+    assert terminal.lines == ("NEXT", "")
+    empty = terminal.feed_until(wire, stop=StopOn.PROGRAM_STATUS)
+    assert (empty.offset, empty.stopped_on) == (len(wire), StopOn.EOF)

@@ -6,6 +6,13 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### What's new
+
+#### Step to a program status change (#181)
+
+Pass `stop=StopOn.PROGRAM_STATUS` to `Terminal.feed_until()` to observe a
+status transition before processing the rest of a read.
+
 ### Fixes
 
 #### Diagnose a bare PTY command (#165)
