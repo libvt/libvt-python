@@ -517,6 +517,60 @@ with no dependency on `syrupy` or any other snapshot tool:
 >>> test_parser_actions(vt_parser)  # doctest: +HIDE
 ```
 
+(replaying-pytest-failures)=
+
+### Replay a failed terminal test
+
+Pass `--vt-replay-dir` to capture failures from tests using
+{fixture}`vt_terminal`, {fixture}`vt_factory`, or POSIX {fixture}`vt_pty`.
+The {download}`example <../../examples/replay_prompt.py>` draws `X` while
+the screen is four columns wide. After widening the screen, it writes a
+space in column 4. The assertion deliberately omits that space.
+
+```{literalinclude} ../../examples/replay_prompt.py
+:language: python
+:start-at: from libvt.pytest_plugin
+```
+
+Run the failing test from the repository root to save the trace.
+
+```console
+$ uv run pytest -q examples/replay_prompt.py --vt-replay-dir=.vt-replays
+```
+
+Run `python -m libvt replay` with the JSON path printed in the test report.
+The replay command runs offline with libvt installed. It feeds the captured
+bytes to a fresh terminal, applies each resize in order, and prints the box
+and style spans. Python string literals show written spaces in the visible
+rows. Pass `--chunk-size 1` to replay each feed one byte at a time. The CLI
+exits with status 1 if replay is unavailable or the captured frame differs.
+
+{func}`~libvt.testing.assert_screen` reports the first differing row or
+zero-based display column and shows the full glyph on each side. It prints
+a written trailing space as `' '` and shows `padding` past the written cells.
+Pass the live fixture terminal to capture the expected rows and the working
+frame at the assertion. A boxed assertion
+({func}`~libvt.testing.assert_screen_box`) captures the working frame at the
+assertion as well. A plain pytest failure or an assertion on an immutable
+snapshot (such as `term.committed`) captures each fixture terminal's working
+frame at the end of the test call and cannot infer the expected cells or
+recover an earlier snapshot.
+
+Replay preserves the terminal's initial `encoding` (`"utf-8"` or `"latin-1"`)
+and uses the default profile, policy, and limits. A custom event callback
+leaves the trace incomplete. The plugin tracks
+{meth}`~libvt.terminal.Terminal.feed`, the bytes consumed by
+{meth}`~libvt.terminal.Terminal.feed_until`, and caller-initiated
+{meth}`~libvt.terminal.Terminal.resize`. With `vt_pty`, the trace begins
+before the first read of the child's output. Set `rows`, `cols`, and `env`
+when the child needs fixed dimensions or a controlled `TMPDIR`. The file
+includes output from the child and any input the terminal echoed.
+
+Capture stops after 1 MiB of input or 10,000 events per terminal. Unsupported
+configuration, oversized geometry or an incomplete history can still produce
+a diagnostic artifact with actual rows and the assertion difference. The
+JSON includes raw terminal bytes, which may contain private data.
+
 ---
 
 (topics-testing-fzf)=
