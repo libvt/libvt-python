@@ -26,6 +26,13 @@ directly. {func}`~libvt.modes.is_private_mode_supported` exposes profile mode
 support queries, and {class}`~libvt.snapshot.SnapshotDict` types the dictionary
 returned by {meth}`~libvt.snapshot.Snapshot.to_dict`.
 
+#### Replay failed pytest terminal tests (#139)
+
+Run pytest with `--vt-replay-dir` to save the bytes fed to the terminal,
+resizes, initial encoding, and the observed screen from a failed test. Run
+`python -m libvt replay` on the saved file to check the final rows, wraps,
+styles, and cursor offline. See {ref}`replaying-pytest-failures`.
+
 #### Find snapshot text by cell coordinates (#133)
 
 {meth}`~libvt.snapshot.Snapshot.find_cells` returns each visible match as a
@@ -34,6 +41,12 @@ Use the coordinates to click or inspect labels that include wide or
 combined graphemes.
 
 ### Fixes
+
+#### Identify hidden screen assertion differences (#139)
+
+{func}`~libvt.testing.assert_screen` reports the first differing row or
+column even when box padding hides a written space or expected text lies
+beyond the viewport.
 
 #### Keep retained live regions aligned across scroll and reflow (#197)
 

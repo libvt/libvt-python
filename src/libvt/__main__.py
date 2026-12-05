@@ -1,4 +1,4 @@
-"""Command-line entry point for ``python -m libvt`` (explain, render, strip)."""
+"""Command-line entry point for ``python -m libvt`` (explain, render, replay, strip)."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run ``python -m libvt`` subcommands."""
     parser = argparse.ArgumentParser(
         prog="python -m libvt",
-        description="Inspect, render, or strip VT byte streams.",
+        description="Inspect VT byte streams and replay terminal failures.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -51,12 +51,32 @@ def main(argv: list[str] | None = None) -> int:
     p_strip = sub.add_parser("strip", help="Strip VT control sequences from input")
     p_strip.add_argument("file", nargs="?", default="-", help="Input file or '-'")
 
+    p_replay = sub.add_parser(
+        "replay", help="Replay a pytest terminal failure artifact"
+    )
+    p_replay.add_argument("file", help="Replay artifact file or '-'")
+    p_replay.add_argument(
+        "--chunk-size",
+        type=_positive_dimension,
+        help="Split each feed into N-byte chunks",
+    )
+
     args = parser.parse_args(argv)
     try:
         raw = _read_input(args.file)
     except OSError as exc:
         path = sanitize_terminal_text(args.file)
         parser.error(f"cannot read {path}: {exc.strerror or exc}")
+
+    if args.command == "replay":
+        from libvt._replay import _format_replay
+
+        try:
+            out, matches = _format_replay(raw, args.chunk_size)
+        except ValueError as exc:
+            p_replay.error(sanitize_terminal_text(str(exc)))
+        sys.stdout.buffer.write((out + "\n").encode("utf-8"))
+        return 0 if matches else 1
 
     if args.command == "explain":
         out = format_explain(raw)

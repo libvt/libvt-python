@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -11,6 +12,15 @@ import sys
 
 import pytest
 
+from libvt._replay import (
+    _MAX_BYTES,
+    _MAX_CELLS,
+    _MAX_EVENTS,
+    _format_replay,
+    _read_artifact,
+    _ReplayCapture,
+    _verify_capture,
+)
 from libvt.config import Profile, UnicodeBehavior
 from libvt.contrib.tmux.capture import (
     TmuxPaneMetadata,
@@ -23,6 +33,7 @@ from libvt.parser import Parser
 from libvt.pytest_plugin import TerminalFactory
 from libvt.terminal import FlightRecorder, Terminal, strip
 from libvt.testing import (
+    _segment_expected,
     assert_screen,
     assert_screen_box,
     format_screen_box,
@@ -1956,3 +1967,983 @@ def test_serialize_retained_live_region_across_scroll_and_reflow() -> None:
     )
     cjk_term.resize(rows=1, cols=1, reflow=False)
     assert serialize_vt_snapshot(cjk_mid) == "size=0x1 region=True\n┌┐\n││\n└┘"
+
+
+@pytest.mark.parametrize(
+    ("cols", "actual", "expected", "cjk", "column", "shown_expected", "shown_actual"),
+    [
+        (6, "ab", "a\u0301b", False, 0, "'a\u0301'", "'a'"),
+        (6, "a\u0301b", "ab", False, 0, "'a'", "'a\u0301'"),
+        (1, "a", "a\u0301", False, 0, "'a\u0301'", "'a'"),
+        (1, "a\u0301", "a", False, 0, "'a'", "'a\u0301'"),
+        (4, "Ωab", "Ωa\u0301b", True, 2, "'a\u0301'", "'a'"),
+        (4, "Ωa\u0301b", "Ωab", True, 2, "'a'", "'a\u0301'"),
+        (5, "\x1b[?2027l🇺🇬z", "🇺🇸z", False, 1, "'🇸'", "'🇬'"),
+        (5, "\x1b[?2027l🇺🇸a\u0301", "🇺🇸a", False, 2, "'a'", "'a\u0301'"),
+        (6, "\x1b[?2027l©️a\x1b[?2027h", "©️b", False, 1, "'b'", "'a'"),
+        (4, "日X ", "日X", False, 3, "padding", "' '"),
+        (4, "日X", "日X ", False, 3, "' '", "padding"),
+        (2, "日", "日 ", False, 2, "' '", "outside the viewport"),
+    ],
+)
+def test_screen_difference_uses_complete_glyphs_and_stored_columns(
+    cols: int,
+    actual: str,
+    expected: str,
+    cjk: bool,
+    column: int,
+    shown_expected: str,
+    shown_actual: str,
+) -> None:
+    """Locate the difference at the captured cell's physical column."""
+    term = Terminal(
+        rows=1,
+        cols=cols,
+        profile=Profile(unicode=UnicodeBehavior(ambiguous_width=2 if cjk else 1)),
+    )
+    term.feed_str(actual)
+    snap = term.snapshot()
+    with pytest.raises(ScreenAssertionError) as error:
+        assert_screen(snap, [expected])
+    assert str(error.value).splitlines()[2] == (
+        f"First difference at row 0, column {column}: "
+        f"expected {shown_expected}, actual {shown_actual}"
+    )
+
+
+def test_screen_difference_uses_padding_column_before_wide_wrap() -> None:
+    """A wide-wrap spacer leaves room for the expected last cell in the preview."""
+    term = Terminal(rows=2, cols=4)
+    term.feed_str("abc日")
+    snap = term.snapshot()
+    assert snap[0].wrapped
+    assert snap[0:2, 2:4].lines == ("c", "")
+    with pytest.raises(ScreenAssertionError) as error:
+        assert_screen(snap, ["abcX", "日"])
+    assert str(error.value).splitlines()[2] == (
+        "First difference at row 0, column 3: expected 'X', actual padding"
+    )
+
+
+def test_pytest_failure_replays_ordered_resize_and_written_space(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Replay a failing assertion from outside the original working directory."""
+    script = tmp_path / "test_example.py"
+    example = pathlib.Path(__file__).resolve().parents[1] / "examples/replay_prompt.py"
+    shutil.copyfile(example, script)
+    outdir = tmp_path / "artifacts"
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-c",
+            str(config),
+            f"--vt-replay-dir={outdir}",
+            str(script),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "row 0, column 4" in result.stdout, result.stdout
+    assert "actual ' '" in result.stdout
+    (artifact,) = outdir.glob("*.json")
+    record = json.loads(artifact.read_text(encoding="utf-8"))
+    assert record["expected"] == ["   X"]
+    assert record["actual"] == ["   X ", ""]
+    assert record["encoding"] == "utf-8"
+    assert record["events"][:5] == [
+        ["resize", 2, 4, False],
+        ["feed", "1b5b313b37"],
+        ["feed", "4858"],
+        ["resize", 2, 8, False],
+        ["feed", "1b5b313b354820"],
+    ]
+    replay_cwd = tmp_path / "elsewhere"
+    replay_cwd.mkdir()
+    replay_args = [
+        sys.executable,
+        "-m",
+        "libvt",
+        "replay",
+        "--chunk-size",
+        "1",
+        str(artifact),
+    ]
+    offline = subprocess.run(
+        replay_args,
+        cwd=replay_cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert offline.returncode == 0, offline.stderr
+    assert "'   X '" in offline.stdout
+
+    record["events"] = [event for event in record["events"] if event[0] != "resize"]
+    artifact.write_text(json.dumps(record), encoding="utf-8")
+    without_resize = subprocess.run(
+        replay_args,
+        cwd=replay_cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert without_resize.returncode == 1
+    assert "differs from the artifact" in without_resize.stdout
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX terminal")
+def test_pytest_replays_a_real_pty_failure(tmp_path: pathlib.Path) -> None:
+    """Capture startup output, a resize, and the child's acknowledgement."""
+    script = tmp_path / "test_child.py"
+    script.write_text(
+        "import os\n"
+        "import sys\n"
+        "import pytest\n"
+        "from libvt.testing import assert_screen\n"
+        "@pytest.mark.asyncio\n"
+        "async def test_child(vt_pty, tmp_path):\n"
+        "    root = tmp_path / 'child'\n"
+        "    root.mkdir()\n"
+        "    code = (\n"
+        "        'import os, tempfile; '\n"
+        "        'assert tempfile.gettempdir() == os.environ[\"TMPDIR\"]; '\n"
+        "        \"print('Ready'); print('Taken: ' + input())\"\n"
+        "    )\n"
+        "    env = {**os.environ, 'TMPDIR': str(root)}\n"
+        "    async with vt_pty([sys.executable, '-u', '-c', code], "
+        "rows=4, cols=16, env=env) as session:\n"
+        "        await session.wait_for('Ready', timeout=5)\n"
+        "        session.resize(rows=5, cols=20)\n"
+        "        session.paste('lime')\n"
+        "        session.send_key('enter')\n"
+        "        await session.wait_for('Taken: lime', timeout=5)\n"
+        "        assert_screen(session.terminal, ['wrong'])\n",
+        encoding="utf-8",
+    )
+    outdir = tmp_path / "artifacts"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            f"--vt-replay-dir={outdir}",
+            str(script),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1 and "actual 'R'" in result.stdout, result.stdout
+    (path,) = outdir.glob("*.json")
+    artifact = json.loads(path.read_text(encoding="utf-8"))
+    assert (artifact["rows"], artifact["cols"]) == (4, 16)
+    assert artifact["incomplete"] is None
+    assert artifact["expected"] == ["wrong"]
+    resized = next(
+        i for i, event in enumerate(artifact["events"]) if event[0] == "resize"
+    )
+    before = b"".join(bytes.fromhex(data) for _, data in artifact["events"][:resized])
+    after = b"".join(
+        bytes.fromhex(data) for _, data in artifact["events"][resized + 1 :]
+    )
+    assert b"Ready" in before and b"Taken: lime" in after
+    replay = subprocess.run(
+        [sys.executable, "-m", "libvt", "replay", "--chunk-size", "1", str(path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "'Taken: lime'" in replay.stdout and "actual 'R'" in replay.stdout
+
+
+def test_pytest_replay_fallback_and_incomplete_capture(tmp_path: pathlib.Path) -> None:
+    """Keep actual rows for plain failures and explain incomplete replay."""
+    script = tmp_path / "test_example.py"
+    script.write_text(
+        "from libvt.config import Profile, UnicodeBehavior\n"
+        "from libvt.testing import assert_screen\n"
+        "def test_plain(vt_terminal):\n"
+        "    vt_terminal.feed(b'actual')\n"
+        "    assert vt_terminal.lines[0] == 'expected'\n"
+        "def test_unsupported(vt_factory):\n"
+        "    profile = Profile(unicode=UnicodeBehavior(ambiguous_width=2))\n"
+        "    term = vt_factory(rows=1, cols=8, profile=profile)\n"
+        "    term.feed(b'actual ')\n"
+        "    assert_screen(term, ['actual'])\n"
+        "def test_truncated(vt_terminal):\n"
+        "    for _ in range(10_001):\n"
+        "        vt_terminal.feed(b'\\x00')\n"
+        "    vt_terminal.feed(b'late')\n"
+        "    assert_screen(vt_terminal, ['early'])\n"
+        "def test_snapshot(vt_terminal):\n"
+        "    vt_terminal.feed(b'original')\n"
+        "    snap = vt_terminal.committed\n"
+        "    vt_terminal.feed(b' later')\n"
+        "    assert_screen(snap, ['expected'])\n"
+        "def test_pass(vt_terminal):\n"
+        "    vt_terminal.feed(b'ok')\n"
+        "    assert_screen(vt_terminal, ['ok'])\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    outdir = tmp_path / "artifacts"
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    pytest_args = [sys.executable, "-m", "pytest", "-q", str(script)]
+    for options in ([], [f"--vt-replay-dir={outdir}"]):
+        result = subprocess.run(
+            [*pytest_args, *options],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "4 failed, 1 passed" in result.stdout, result.stdout
+        if not options:
+            assert not outdir.exists()
+    artifacts = {
+        record["actual"][0]: (record, path)
+        for path in outdir.glob("*.json")
+        if (record := json.loads(path.read_text(encoding="utf-8")))
+    }
+    assert set(artifacts) == {"actual", "actual ", "late", "original later"}
+    assert artifacts["actual"][0]["expected"] is None
+    assert artifacts["original later"][0]["expected"] is None
+    assert artifacts["actual "][0]["expected"] == ["actual"]
+    assert "default profile" in artifacts["actual "][0]["incomplete"]
+    record, path = artifacts["late"]
+    assert "byte or event limit" in record["incomplete"]
+    assert record["expected"] == ["early"]
+    assert len(record["events"]) == 10_000
+    offline = subprocess.run(
+        [sys.executable, "-m", "libvt", "replay", str(path)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert offline.returncode == 1, offline.stderr
+    assert "Replay unavailable" in offline.stdout
+    assert "row 0: 'late'" in offline.stdout
+    assert "expected 'e', actual 'l'" in offline.stdout
+
+
+@pytest.mark.parametrize(
+    ("cols", "payload", "expected", "diagnostic"),
+    [
+        (8, "\x1b[?2027le\u0301Y", ["XY"], "column 0: expected 'X', actual 'e\u0301'"),
+        (8, "ready>", ["ready> "], "column 6: expected ' ', actual padding"),
+        (8, "ready> ", ["ready>"], "column 6: expected padding, actual ' '"),
+        (8, "日X", ["日Y"], "column 2: expected 'Y', actual 'X'"),
+        (2, "OK", ["OK!"], "column 2: expected '!', actual outside the viewport"),
+        (2, "OK", ["OK", "extra"], "row 1 beyond the viewport"),
+    ],
+)
+def test_assert_screen_identifies_exact_cell_or_boundary(
+    cols: int, payload: str, expected: list[str], diagnostic: str
+) -> None:
+    """Describe the stored cell or exact viewport boundary on mismatch."""
+    term = Terminal(rows=1, cols=cols)
+    term.feed(payload.encode())
+    with pytest.raises(AssertionError) as caught:
+        assert_screen(term, expected)
+    assert diagnostic in str(caught.value)
+
+
+def _record_failure(
+    tmp_path: pathlib.Path,
+    body: str,
+    *,
+    plugins: tuple[str, ...] = ("libvt.pytest_plugin",),
+) -> tuple[pathlib.Path, str]:
+    root = tmp_path / "owned"
+    root.mkdir(parents=True, exist_ok=True)
+    script = root / "test_example.py"
+    script.write_text(body, encoding="utf-8")
+    config = root / "pytest.ini"
+    config.write_text("[pytest]\n", encoding="utf-8")
+    out = root / "replay"
+    plugin_args: list[str] = []
+    for plugin in plugins:
+        plugin_args.extend(("-p", plugin))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            *plugin_args,
+            "-q",
+            "-c",
+            str(config),
+            f"--vt-replay-dir={out}",
+            str(script),
+        ],
+        cwd=root,
+        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    (path,) = out.glob("*.json")
+    assert str(path) in result.stdout
+    return path, result.stdout
+
+
+def _replay(path: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "libvt", "replay", "--chunk-size", "1", str(path)],
+        cwd=path.parent,
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+
+
+def test_replay_rejects_style_only_change(tmp_path: pathlib.Path) -> None:
+    """Verify that an unchanged line can still differ in style."""
+    path, _stdout = _record_failure(
+        tmp_path,
+        "from libvt.testing import assert_screen\n"
+        "def test_example(vt_factory):\n"
+        "    term = vt_factory(rows=2, cols=6)\n"
+        "    term.feed(b'\\x1b[31mQ')\n"
+        "    assert_screen(term, ['wrong'])\n",
+    )
+    original = json.loads(path.read_text(encoding="utf-8"))
+    assert original["actual"] == ["Q", ""]
+    assert original["events"] == [["feed", "1b5b33316d51"]]
+    match = _replay(path)
+    assert match.returncode == 0, match.stdout + match.stderr
+    original["events"][0] = ["feed", "1b5b33326d51"]
+    path.write_text(json.dumps(original), encoding="utf-8")
+    result = _replay(path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "differs from the artifact" in result.stdout
+
+
+def test_replay_preserves_exact_assertion_prefix(tmp_path: pathlib.Path) -> None:
+    """Capture the frame before failure cleanup mutates the terminal."""
+    path, _stdout = _record_failure(
+        tmp_path,
+        "from libvt.testing import assert_screen\n"
+        "def test_example(vt_factory):\n"
+        "    term = vt_factory(rows=2, cols=6)\n"
+        "    term.feed(b'before')\n"
+        "    try:\n"
+        "        assert_screen(term, ['before\u0301'])\n"
+        "    finally:\n"
+        "        term.feed(b'late')\n",
+    )
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["actual"] == ["before", ""]
+    assert record["events"] == [["feed", "6265666f7265"]]
+    assert record["expected"] == ["before\u0301"]
+    difference = "First difference at row 0, column 5: expected 'e\u0301', actual 'e'"
+    assert record["difference"] == difference
+    replay = _replay(path)
+    assert replay.returncode == 0, replay.stderr
+    assert difference in replay.stdout
+
+
+def test_replay_requires_only_bytes_consumed_by_feed_until(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Capture the reported input slice and keep the fixture's raw recorder."""
+    path, _stdout = _record_failure(
+        tmp_path,
+        "from libvt.terminal import StopOn\n"
+        "from libvt.testing import assert_screen\n"
+        "def test_example(vt_factory, vt_recorder):\n"
+        "    term = vt_factory(rows=2, cols=8, recorder=vt_recorder)\n"
+        "    assert term.recorder is vt_recorder\n"
+        "    data = b'ignored\\x1b[?2026hframe\\x1b[?2026lunused'\n"
+        "    step = term.feed_until(data, offset=7, stop=StopOn.SYNC_END)\n"
+        "    assert data[step.offset:] == b'unused'\n"
+        "    assert_screen(term, ['wrong'])\n",
+    )
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["actual"] == ["frame", ""]
+    capture = b"".join(
+        bytes.fromhex(data) for kind, data in record["events"] if kind == "feed"
+    )
+    assert capture == b"\x1b[?2026hframe\x1b[?2026l"
+    assert _replay(path).returncode == 0
+
+
+def test_replay_distinguishes_wire_resize_from_external_resize(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Replay DECCOLM from its bytes and record the external resize separately."""
+    path, _stdout = _record_failure(
+        tmp_path,
+        "from libvt.testing import assert_screen\n"
+        "def test_example(vt_factory, vt_recorder):\n"
+        "    term = vt_factory(rows=2, cols=8, recorder=vt_recorder)\n"
+        "    assert term.recorder is vt_recorder\n"
+        "    term.feed(b'\\x1b[?40h\\x1b[?3hX')\n"
+        "    assert term.cols == 132\n"
+        "    term.resize(rows=2, cols=6, reflow=False)\n"
+        "    assert_screen(term, ['wrong'])\n",
+    )
+    artifact = json.loads(path.read_text(encoding="utf-8"))
+    assert artifact["actual"] == ["X", ""]
+    assert artifact["events"] == [
+        ["feed", "1b5b3f3430681b5b3f336858"],
+        ["resize", 2, 6, False],
+    ]
+    assert _replay(path).returncode == 0
+
+
+def test_replay_slotted_terminal_strided_buffers_and_deccolm(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Slotted Terminal, strided feeds, DECCOLM, and FlightRecorder coexist."""
+    path, stdout = _record_failure(
+        tmp_path,
+        "from libvt.terminal import StopOn\n"
+        "from libvt.testing import assert_screen\n"
+        "def test_example(vt_terminal, vt_recorder):\n"
+        "    assert not hasattr(vt_terminal, '__dict__')\n"
+        "    assert vt_terminal.recorder is vt_recorder\n"
+        "    raw1 = b'\\x1b[?40h\\x1b[?3hAB'\n"
+        "    b1 = bytearray(len(raw1) * 2)\n"
+        "    b1[::2] = raw1[::-1]\n"
+        "    strided_rev = memoryview(b1)[::2][::-1]\n"
+        "    vt_terminal.feed(strided_rev)\n"
+        "    assert vt_terminal.cols == 132\n"
+        "    vt_terminal.resize(rows=2, cols=8, reflow=False)\n"
+        "    raw2 = b'skip\\x1b[?2026hCD\\x1b[?2026lrest'\n"
+        "    b2 = bytearray(len(raw2) * 2)\n"
+        "    b2[::2] = raw2\n"
+        "    strided2 = memoryview(b2)[::2]\n"
+        "    step = vt_terminal.feed_until(strided2, offset=4, stop=StopOn.SYNC_END)\n"
+        "    assert bytes(strided2[step.offset:]) == b'rest'\n"
+        "    assert vt_recorder.tail().endswith(b'\\x1b[?2026hCD\\x1b[?2026l')\n"
+        "    assert_screen(vt_terminal, ['wrong'])\n",
+    )
+    assert "recent_bytes (" in stdout
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["incomplete"] is None
+    assert record["encoding"] == "utf-8"
+    assert record["actual"] == ["ABCD", ""]
+    assert record["events"] == [
+        ["feed", b"\x1b[?40h\x1b[?3hAB".hex()],
+        ["resize", 2, 8, False],
+        ["feed", b"\x1b[?2026hCD\x1b[?2026l".hex()],
+    ]
+    replay = _replay(path)
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    assert "'ABCD'" in replay.stdout
+
+
+def test_replay_latin1_encoding_roundtrip(tmp_path: pathlib.Path) -> None:
+    """Record and replay ``encoding='latin-1'`` and reject invalid encodings."""
+    path, _stdout = _record_failure(
+        tmp_path,
+        "from libvt.testing import assert_screen\n"
+        "def test_latin1(vt_factory):\n"
+        "    term = vt_factory(rows=2, cols=8, encoding='latin-1')\n"
+        "    assert not hasattr(term, '__dict__')\n"
+        "    term.feed(b'caf\\xe9')\n"
+        "    assert_screen(term, ['cafe'])\n",
+    )
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["incomplete"] is None
+    assert record["encoding"] == "latin-1"
+    assert record["actual"] == ["café", ""]
+    assert record["events"] == [["feed", b"caf\xe9".hex()]]
+    replay = _replay(path)
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    assert "'café'" in replay.stdout
+
+    record["encoding"] = "ascii"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    invalid = _replay(path)
+    assert invalid.returncode == 2
+    assert "Invalid encoding" in invalid.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX terminal")
+def test_replay_pty_slotted_and_latin1(tmp_path: pathlib.Path) -> None:
+    """``vt_pty`` attaches replay onto slotted ``Terminal`` with latin-1 encoding."""
+    path, stdout = _record_failure(
+        tmp_path,
+        "import sys\n"
+        "import pytest\n"
+        "from libvt.testing import assert_screen\n"
+        "@pytest.mark.asyncio\n"
+        "async def test_pty_replay(vt_pty):\n"
+        "    code = (\n"
+        "        \"import sys; sys.stdout.buffer.write(b'caf\\\\xe9\\\\n'); \"\n"
+        "        \"sys.stdout.buffer.flush(); print('got:' + input())\"\n"
+        "    )\n"
+        "    argv = [sys.executable, '-u', '-c', code]\n"
+        "    async with vt_pty(argv, rows=4, cols=16, encoding='latin-1') as session:\n"
+        "        assert not hasattr(session.terminal, '__dict__')\n"
+        "        await session.wait_for('café', timeout=5)\n"
+        "        session.resize(rows=5, cols=20)\n"
+        "        session.paste('ok')\n"
+        "        session.send_key('enter')\n"
+        "        await session.wait_for('got:ok', timeout=5)\n"
+        "        assert_screen(session.terminal, ['wrong'])\n",
+        plugins=("pytest_asyncio.plugin", "libvt.pytest_plugin"),
+    )
+    assert "recent_bytes (" in stdout
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["incomplete"] is None
+    assert record["encoding"] == "latin-1"
+    assert (record["rows"], record["cols"]) == (4, 16)
+    assert any(ev[0] == "resize" and ev[1:3] == [5, 20] for ev in record["events"])
+    replay = _replay(path)
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    assert "'café'" in replay.stdout and "'got:ok'" in replay.stdout
+
+
+def test_segment_expected_legacy_mode_cursor_diff_and_bce_blank() -> None:
+    """Legacy ?2027l segmentation keeps CLUSTER_NONE, cursor diffs, and BCE blanks."""
+    assert _segment_expected("") == []
+    assert _segment_expected("e\u0301x", mode_2027=False) == ["e\u0301", "x"]
+    assert _segment_expected("\u200d\u0301", mode_2027=False) == ["\u200d", "\u0301"]
+    assert _segment_expected("👨\u200d🏻", mode_2027=False) == ["👨", "\u200d", "🏻"]
+
+    # Cursor-only mismatch reports explicit cursor difference.
+    cur_term = Terminal(rows=1, cols=6)
+    cur_term.feed(b"OK")
+    with pytest.raises(ScreenAssertionError) as cur_err:
+        assert_screen(cur_term, ["OK"], cursor=(0, 5))
+    assert "Cursor differs: expected (0, 5), actual (0, 2)" in str(cur_err.value)
+
+    # Legacy ?2027l combining mark in expected text reports the full legacy glyph.
+    leg_term = Terminal(rows=1, cols=8)
+    leg_term.feed("\x1b[?2027l\u200d\u0301X".encode())
+    with pytest.raises(ScreenAssertionError) as leg_err:
+        assert_screen(leg_term, ["\u200d\u0301Y"])
+    assert "expected '\\u200d', actual 'X'" in str(leg_err.value)
+
+    # BCE styled blank row (used > 0, text_used == 0) stays unwritten padding.
+    bce_term = Terminal(rows=2, cols=6)
+    bce_term.feed(b"\x1b[41m\x1b[2K\r\nOK")
+    assert (bce_term.screen[0].used, bce_term.screen[0].text_used) == (6, 0)
+    with pytest.raises(ScreenAssertionError) as bce_err:
+        assert_screen(bce_term, [" ", "OK"])
+    assert "First difference at row 0, column 0: expected ' ', actual padding" in str(
+        bce_err.value
+    )
+
+
+def test_replay_worker_thread_box_assertion_and_stash_release(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Capture worker-thread and boxed assertion frames and release item stash."""
+    root = tmp_path / "worker"
+    root.mkdir()
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "conftest.py").write_text(
+        "import json, pathlib\n"
+        "from libvt.pytest_plugin import _replay_assertions, _replay_terminals\n"
+        "def pytest_sessionfinish(session, exitstatus):\n"
+        "    leaked = [\n"
+        "        item.name\n"
+        "        for item in session.items\n"
+        "        if (_replay_terminals in item.stash\n"
+        "            or _replay_assertions in item.stash)\n"
+        "    ]\n"
+        "    (pathlib.Path(session.config.rootpath) / 'stash_check.json').write_text(\n"
+        "        json.dumps({'count': len(session.items), 'leaked': leaked}),\n"
+        "        encoding='utf-8',\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+    script = root / "test_worker_cases.py"
+    script.write_text(
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "from libvt.testing import assert_screen, assert_screen_box\n"
+        "def test_worker(vt_factory):\n"
+        "    term = vt_factory(rows=1, cols=6)\n"
+        "    term.feed(b'before')\n"
+        "    with ThreadPoolExecutor(max_workers=1) as workers:\n"
+        "        try:\n"
+        "            workers.submit(assert_screen, term, 'wanted').result()\n"
+        "        finally:\n"
+        "            term.feed(b'\\rlate!!')\n"
+        "def test_box_assertion(vt_factory):\n"
+        "    term = vt_factory(rows=1, cols=6)\n"
+        "    term.feed(b'boxed!')\n"
+        "    try:\n"
+        "        assert_screen_box(term, '┌──────┐\\n│other!│\\n└──────┘')\n"
+        "    finally:\n"
+        "        term.feed(b'\\rafter!')\n"
+        "def test_pass_cleans_stash(vt_terminal):\n"
+        "    vt_terminal.feed(b'ok')\n"
+        "    assert_screen(vt_terminal, ['ok'])\n",
+        encoding="utf-8",
+    )
+    outdir = root / "replays"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "libvt.pytest_plugin",
+            "-q",
+            "-c",
+            str(root / "pytest.ini"),
+            f"--vt-replay-dir={outdir}",
+            str(script),
+        ],
+        cwd=root,
+        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "2 failed, 1 passed" in result.stdout, result.stdout
+    stash_report = json.loads((root / "stash_check.json").read_text(encoding="utf-8"))
+    assert stash_report == {"count": 3, "leaked": []}
+
+    by_actual = {
+        rec["actual"][0]: (rec, p)
+        for p in outdir.glob("*.json")
+        if (rec := json.loads(p.read_text(encoding="utf-8")))
+    }
+    assert set(by_actual) == {"before", "boxed!"}
+
+    worker_rec, worker_path = by_actual["before"]
+    assert worker_rec["incomplete"] is None
+    assert worker_rec["expected"] == ["wanted"]
+    assert worker_rec["difference"] == (
+        "First difference at row 0, column 0: expected 'w', actual 'b'"
+    )
+    assert worker_rec["events"] == [["feed", b"before".hex()]]
+
+    box_rec, box_path = by_actual["boxed!"]
+    assert box_rec["incomplete"] is None
+    assert box_rec["expected"] is None
+    assert box_rec["events"] == [["feed", b"boxed!".hex()]]
+
+    # Whole-feed CLI replay (no --chunk-size) matches --chunk-size 1 and stdin '-'.
+    whole = subprocess.run(
+        [sys.executable, "-m", "libvt", "replay", str(worker_path)],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    chunked = _replay(worker_path)
+    stdin_run = subprocess.run(
+        [sys.executable, "-m", "libvt", "replay", "-"],
+        input=worker_path.read_text(encoding="utf-8"),
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    assert whole.returncode == chunked.returncode == stdin_run.returncode == 0
+    assert whole.stdout == chunked.stdout == stdin_run.stdout
+    assert _replay(box_path).returncode == 0
+
+
+def test_replay_bce_blank_and_sync_2026_held_frame(tmp_path: pathlib.Path) -> None:
+    """Replay preserves BCE styled blanks (used>0, text_used==0) and open ?2026."""
+    bce_path, _ = _record_failure(
+        tmp_path / "bce",
+        "from libvt.testing import assert_screen\n"
+        "def test_bce(vt_factory):\n"
+        "    term = vt_factory(rows=1, cols=6)\n"
+        "    term.feed(b'\\x1b[41m\\x1b[2K')\n"
+        "    assert_screen(term, [' '])\n",
+    )
+    bce_rec = json.loads(bce_path.read_text(encoding="utf-8"))
+    assert bce_rec["incomplete"] is None
+    assert bce_rec["actual"] == [""]
+    assert "bg=red" in bce_rec["frame"]
+    assert _replay(bce_path).returncode == 0
+    bce_rec["events"] = [["feed", b"\x1b[42m\x1b[2K".hex()]]
+    bce_path.write_text(json.dumps(bce_rec), encoding="utf-8")
+    bce_diff = _replay(bce_path)
+    assert bce_diff.returncode == 1
+    assert "differs from the artifact" in bce_diff.stdout
+
+    sync_path, _ = _record_failure(
+        tmp_path / "sync",
+        "from libvt.testing import assert_screen\n"
+        "def test_sync_held(vt_factory):\n"
+        "    term = vt_factory(rows=1, cols=6)\n"
+        "    term.feed(b'OLD\\x1b[?2026h\\rNEW')\n"
+        "    assert_screen(term, ['OLD'])\n",
+    )
+    sync_rec = json.loads(sync_path.read_text(encoding="utf-8"))
+    assert sync_rec["incomplete"] is None
+    assert sync_rec["actual"] == ["NEW"]
+    assert sync_rec["expected"] == ["OLD"]
+    whole = subprocess.run(
+        [sys.executable, "-m", "libvt", "replay", str(sync_path)],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    chunked = _replay(sync_path)
+    assert whole.returncode == chunked.returncode == 0
+    assert whole.stdout == chunked.stdout
+    assert "row 0: 'NEW'" in whole.stdout
+
+
+def test_replay_direct_validation_limits_unwritable_dir_and_on_event(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Validate replay artifact schema, limits, divergence, on_event, and OSError."""
+    # Oversized geometry / scrollback, byte limit, resize limit, and divergence.
+    big_geom = _ReplayCapture(500, 500, 0, supported=True)
+    assert big_geom.incomplete is not None and "geometry" in big_geom.incomplete
+
+    big_scroll = _ReplayCapture(2, 4, _MAX_CELLS + 1, supported=True)
+    assert big_scroll.incomplete is not None
+
+    cap = _ReplayCapture(1, 6, 0, supported=True)
+    cap.on_feed(memoryview(b""))
+    assert cap.events == []
+    cap.on_feed(memoryview(b"A" * (_MAX_BYTES + 1)))
+    assert cap.incomplete is not None and "byte or event limit" in cap.incomplete
+
+    cap_resize = _ReplayCapture(1, 6, 0, supported=True)
+    cap_resize.on_resize(500, 500, True)
+    assert cap_resize.incomplete is not None and "geometry" in cap_resize.incomplete
+
+    # _verify_capture flags mismatch when state changed outside feed/resize (reset).
+    term = Terminal(rows=1, cols=6)
+    div_cap = _ReplayCapture(1, 6, 0, supported=True)
+    term._attach_recorder(div_cap)
+    term.feed(b"hello")
+    term.reset()
+    art = div_cap.artifact(term.snapshot())
+    _verify_capture(art)
+    assert art["incomplete"] is not None
+    assert "does not reproduce" in art["incomplete"]
+
+    # Build a valid baseline artifact and test strict schema validation.
+    ok_term = Terminal(rows=1, cols=6)
+    ok_cap = _ReplayCapture(1, 6, 0, supported=True)
+    ok_term._attach_recorder(ok_cap)
+    ok_term.feed(b"AB")
+    valid = ok_cap.artifact(ok_term.snapshot())
+    formatted, matched = _format_replay(json.dumps(valid).encode("utf-8"), None)
+    assert matched is True and "row 0: 'AB'" in formatted
+
+    with pytest.raises(json.JSONDecodeError):
+        _read_artifact(b"{bad json")
+    with pytest.raises(UnicodeDecodeError):
+        _read_artifact(b"\x80\x81")
+
+    bad_mutations: list[tuple[dict[str, object], str]] = [
+        ({"version": 2}, "Invalid libvt replay artifact"),
+        ({"version": True}, "Invalid libvt replay artifact"),
+        ({"expected": "not-a-list"}, "Invalid expected rows"),
+        ({"expected": [123]}, "Invalid expected rows"),
+        ({"actual": [123]}, "Invalid rows, cursor, viewport"),
+        ({"difference": 123}, "Invalid rows, cursor, viewport"),
+        ({"incomplete": 123}, "Invalid rows, cursor, viewport"),
+        ({"rows": True, "incomplete": "partial"}, "Invalid rows, cursor, viewport"),
+        ({"cols": False, "incomplete": "partial"}, "Invalid rows, cursor, viewport"),
+        (
+            {"scrollback": True, "incomplete": "partial"},
+            "Invalid rows, cursor, viewport",
+        ),
+        ({"rows": 0, "incomplete": "partial"}, "Invalid rows, cursor, viewport"),
+        ({"cols": -1, "incomplete": "partial"}, "Invalid rows, cursor, viewport"),
+        ({"scrollback": -1, "incomplete": "partial"}, "Invalid rows, cursor, viewport"),
+        (
+            {"viewport": [0, 6], "actual": [], "incomplete": "partial"},
+            "Invalid rows, cursor, viewport",
+        ),
+        (
+            {"viewport": [1, -5], "incomplete": "partial"},
+            "Invalid rows, cursor, viewport",
+        ),
+        (
+            {"cursor": [-1, 0], "incomplete": "partial"},
+            "Invalid rows, cursor, viewport",
+        ),
+        ({"cursor": [0, 6], "incomplete": "partial"}, "Invalid rows, cursor, viewport"),
+        (
+            {"cursor": [True, 0], "incomplete": "partial"},
+            "Invalid rows, cursor, viewport",
+        ),
+        ({"events": [["feed", "zz"]], "incomplete": "partial"}, "Invalid replay event"),
+        ({"events": [["feed", "4"]], "incomplete": "partial"}, "Invalid replay event"),
+        (
+            {"events": [["feed", "41 42"]], "incomplete": "partial"},
+            "Invalid replay event",
+        ),
+        ({"events": [["feed", "41 42"]]}, "Invalid replay event"),
+        ({"events": [["resize", 0, 4, True]]}, "Invalid replay event"),
+        ({"events": [["unknown", "41"]]}, "Invalid replay event"),
+        ({"events": [["feed", "00"]] * (_MAX_EVENTS + 1)}, "event count"),
+        ({"events": [["feed", "00" * (_MAX_BYTES + 1)]]}, "byte limit"),
+        ({"rows": 500, "cols": 500, "viewport": [1, 6]}, "capture limits"),
+        ({"scrollback": _MAX_CELLS + 1}, "capture limits"),
+    ]
+    for patch, expected_msg in bad_mutations:
+        mutated = {**valid, **patch}
+        with pytest.raises(ValueError, match=expected_msg):
+            _read_artifact(json.dumps(mutated).encode("utf-8"))
+
+    # CLI returns exit 2 on invalid stdin JSON.
+    bad_stdin = subprocess.run(
+        [sys.executable, "-m", "libvt", "replay", "-"],
+        input="{not-json",
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    assert bad_stdin.returncode == 2
+
+    # on_event marks capture incomplete without dropping actual rows.
+    ev_path, _ = _record_failure(
+        tmp_path / "on_event",
+        "from libvt.testing import assert_screen\n"
+        "def test_on_event(vt_factory):\n"
+        "    term = vt_factory(rows=1, cols=6, on_event=lambda ev: None)\n"
+        "    term.feed(b'bell\\x07')\n"
+        "    assert_screen(term, ['quiet'])\n",
+    )
+    ev_rec = json.loads(ev_path.read_text(encoding="utf-8"))
+    assert ev_rec["incomplete"] is not None
+    assert "no event callback" in ev_rec["incomplete"]
+    assert ev_rec["actual"] == ["bell"]
+
+    # Unwritable --vt-replay-dir (regular file) reports OSError without crashing pytest.
+    unwritable = tmp_path / "not_a_dir"
+    unwritable.write_text("file", encoding="utf-8")
+    err_root = tmp_path / "unwritable_case"
+    err_root.mkdir()
+    (err_root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    err_script = err_root / "test_fail.py"
+    err_script.write_text(
+        "from libvt.testing import assert_screen\n"
+        "def test_fail(vt_factory):\n"
+        "    term = vt_factory(rows=1, cols=6)\n"
+        "    term.feed(b'hi')\n"
+        "    assert_screen(term, ['bye'])\n",
+        encoding="utf-8",
+    )
+    unwritable_run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "libvt.pytest_plugin",
+            "-q",
+            "-c",
+            str(err_root / "pytest.ini"),
+            f"--vt-replay-dir={unwritable}",
+            str(err_script),
+        ],
+        cwd=err_root,
+        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        check=False,
+    )
+    assert unwritable_run.returncode == 1
+    assert "Could not write replay:" in unwritable_run.stdout
+
+    # Relative --vt-replay-dir stays anchored to pytest invocation dir across chdir.
+    inv_root = tmp_path / "chdir_inv"
+    inv_root.mkdir()
+    (inv_root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    chdir_script = inv_root / "test_chdir.py"
+    chdir_script.write_text(
+        "from libvt.testing import assert_screen\n"
+        "def test_chdir(vt_factory, monkeypatch, tmp_path):\n"
+        "    monkeypatch.chdir(tmp_path)\n"
+        "    term = vt_factory(rows=1, cols=6)\n"
+        "    term.feed(b'moved')\n"
+        "    assert_screen(term, ['wrong'])\n",
+        encoding="utf-8",
+    )
+    chdir_run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "libvt.pytest_plugin",
+            "-q",
+            "-c",
+            str(inv_root / "pytest.ini"),
+            "--vt-replay-dir=.vt-replays",
+            str(chdir_script),
+        ],
+        cwd=inv_root,
+        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        check=False,
+    )
+    assert chdir_run.returncode == 1, chdir_run.stdout + chdir_run.stderr
+    (anchored,) = (inv_root / ".vt-replays").glob("*.json")
+    assert json.loads(anchored.read_text(encoding="utf-8"))["actual"] == ["moved"]
+
+    # bool/negative scrollback emits valid incomplete JSON readable by _format_replay.
+    for bad_sb in (False, True, -1):
+        bad_cap = _ReplayCapture(1, 6, bad_sb, supported=True)
+        assert bad_cap.incomplete is not None
+        assert "replay bounds" in bad_cap.incomplete
+        bad_art = bad_cap.artifact(ok_term.snapshot())
+        bad_text, bad_matched = _format_replay(
+            json.dumps(bad_art).encode("utf-8"), None
+        )
+        assert bad_matched is False
+        assert "Replay unavailable" in bad_text
