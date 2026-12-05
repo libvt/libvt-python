@@ -43,8 +43,10 @@ fixture body when a test requests it. Import `libvt.aio`, `libvt.testing`,
 and peer integrations under `libvt.contrib` separately when needed. Importing
 `libvt.aio` loads `asyncio` and `libvt.terminal`, while POSIX `pty` and
 `termios` load inside {func}`~libvt.aio.open_pty`. Under `libvt.contrib`,
-{mod}`libvt.contrib.tmux` resolves its re-exports lazily, and
-{mod}`libvt.contrib.syrupy` defers importing `syrupy` and `libvt.testing`.
+{mod}`libvt.contrib.tmux` resolves its re-exports lazily,
+{mod}`libvt.contrib.syrupy` defers importing `syrupy` and `libvt.testing`, and
+{mod}`libvt.contrib.subprocess` loads platform-specific PTY or ConPTY backends
+only when a terminal process is opened.
 
 ## Configuration
 
