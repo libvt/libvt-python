@@ -65,7 +65,12 @@ styles:
   r0[0..11]: bold fg=green
 >>> snap.viewport(offset=1).lines
 ('booting', 'Loading 20%')
+>>> snap.find_cells("20%")
+(CellSpan(row=0, start=8, stop=11),)
 ```
+
+Use [`Snapshot.find_cells()`][find_cells] to turn a visible label into cell
+coordinates for a click, highlight, or assertion.
 
 ### Assert screen boxes inline
 
@@ -214,6 +219,7 @@ guides and API reference are at [libvt.git-pull.com](https://libvt.git-pull.com/
 MIT License. See [LICENSE](LICENSE).
 
 [feed]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Terminal.feed
+[find_cells]: https://libvt.git-pull.com/topics/snapshots/#locate-text-by-cell-coordinates
 [committed]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.Terminal.committed
 [viewport]: https://libvt.git-pull.com/api/snapshot/#libvt.snapshot.Snapshot.viewport
 [assert_screen_box]: https://libvt.git-pull.com/api/testing/#libvt.testing.assert_screen_box

@@ -176,6 +176,28 @@ its captured dimensions.
 A row's `used` extent includes written background-only cells. Its `text_used`
 extent ends with the text. Both are measured from the start of the row view.
 
+## Locate text by cell coordinates
+
+Use {meth}`~libvt.snapshot.Snapshot.find_cells` to locate a label in the active
+viewport. Each {class}`~libvt.snapshot.CellSpan` gives a zero-based row and a
+half-open column range. Use the start column for a
+{class}`~libvt.input.MouseEvent`, or slice the snapshot with both columns.
+
+```python
+>>> from libvt import Terminal
+>>> from libvt.input import MouseAction, MouseButton, MouseEvent
+>>> term = Terminal(rows=2, cols=16)
+>>> term.feed("\x1b[?1000;1006h界界界·Go".encode())
+>>> snap = term.committed
+>>> (hit,) = snap.find_cells("Go")
+>>> hit
+CellSpan(row=0, start=7, stop=9)
+>>> snap[hit.row, hit.start:hit.stop].text
+'Go'
+>>> term.encode(MouseEvent(MouseButton.LEFT, MouseAction.PRESS, hit.row, hit.start))
+b'\x1b[<0;8;1M'
+```
+
 ## Stateless scrollback paging (`viewport()`)
 
 Primary-screen snapshots retain frozen scrollback alongside the active

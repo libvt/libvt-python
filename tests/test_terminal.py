@@ -49,6 +49,7 @@ from libvt.recorder import (
     find_flight_recorder,
 )
 from libvt.screen import CursorShape, RowView, Screen, ScrollRegion, format_rows_text
+from libvt.snapshot import CellSpan
 from libvt.style import AnsiColor, Hyperlink
 from libvt.terminal import (
     Formatter,
@@ -2378,3 +2379,170 @@ def test_snapshot_rejects_attribute_deletion_and_keeps_cached_frames_intact() ->
         delattr(delta, "dirty_rows")
     assert delta.snapshot is term.snapshot()
     assert copy.copy(delta) == delta
+
+
+@pytest.mark.parametrize("chunk_size", [0, 1])
+def test_snapshot_find_cells_matches_complete_graphemes_and_overlaps(
+    chunk_size: int,
+) -> None:
+    """Search the captured rows in order, with offsets at cell boundaries."""
+
+    def feed(term: libvt.Terminal, data: bytes) -> None:
+        if chunk_size == 0:
+            term.feed(data)
+            return
+        for idx in range(0, len(data), chunk_size):
+            term.feed(data[idx : idx + chunk_size])
+
+    term = libvt.Terminal(rows=3, cols=12)
+    feed(
+        term,
+        ("界界界\r\ne\u0301👩\u200d🚀\x1b[1;32mGo\x1b[0m Go\r\nGo").encode(),
+    )
+    snap = term.committed
+    assert snap.lines == ("界界界", "e\u0301👩\u200d🚀Go Go", "Go")
+    assert (snap.cursor.row, snap.cursor.col) == (2, 2)
+    assert [snap[r].wrapped for r in range(snap.rows)] == [False, False, False]
+
+    hits = snap.find_cells("界界")
+    expected_go = (CellSpan(1, 3, 5), CellSpan(1, 6, 8), CellSpan(2, 0, 2))
+    assert hits == (CellSpan(0, 0, 4), CellSpan(0, 2, 6))
+    assert all(isinstance(hit, CellSpan) and not isinstance(hit, tuple) for hit in hits)
+    assert snap.find_cells("Go") == expected_go
+    assert snap.find_cells("e\u0301👩\u200d🚀") == (CellSpan(1, 0, 3),)
+
+    # Slicing with a CellSpan preserves exact text and style spans.
+    first_go = expected_go[0]
+    sliced = snap[first_go.row, first_go.start : first_go.stop]
+    assert sliced.text == "Go"
+    assert [
+        (r.start_col, r.end_col, r.style.bold, r.style.fg) for r in sliced[0].runs
+    ] == [
+        (3, 5, True, AnsiColor.GREEN),
+    ]
+
+    # CellSpan is frozen, hashable, copyable, and picklable; owned in libvt.snapshot.
+    assert not hasattr(libvt.terminal, "CellSpan")
+    assert copy.copy(first_go) == first_go
+    assert copy.deepcopy(first_go) == first_go
+    assert pickle.loads(pickle.dumps(first_go)) == first_go
+    assert hash(first_go) == hash(CellSpan(1, 3, 5))
+    with pytest.raises(AttributeError):
+        first_go.start = 0  # ty: ignore[invalid-assignment]
+    with pytest.raises(AttributeError):
+        del first_go.start  # ty: ignore[invalid-assignment]
+
+    for text in ("e", "\u0301", "é", "👩", "🚀", "界e", "missing"):
+        assert snap.find_cells(text) == ()
+    for text in ("", "Go\nGo", "Go\rGo"):
+        with pytest.raises(ValueError, match="nonempty"):
+            snap.find_cells(text)
+    for bad in (b"", b"Go", None, 123):
+        with pytest.raises(TypeError, match="text must be str"):
+            snap.find_cells(bad)  # ty: ignore[invalid-argument-type]
+
+    # CoW isolation: mutating the live terminal leaves captured spans intact.
+    term.feed(b"\x1b[2J")
+    assert term.committed.find_cells("Go") == ()
+    assert snap.find_cells("Go") == expected_go
+
+    # ?2027h vs ?2027l, VS16/VS15, Regional Indicator flags, and ambiguous_width=2.
+    uni_term = libvt.Terminal(
+        rows=2,
+        cols=16,
+        profile=Profile(unicode=UnicodeBehavior(ambiguous_width=2)),
+    )
+    feed(uni_term, "\x1b[?2027h🇺🇸❤️❤\ufe0eΩGo".encode())
+    uni_snap = uni_term.committed
+    assert uni_snap.find_cells("🇺🇸") == (CellSpan(0, 0, 2),)
+    assert uni_snap.find_cells("🇺") == ()
+    assert uni_snap.find_cells("❤️") == (CellSpan(0, 2, 4),)
+    assert uni_snap.find_cells("❤\ufe0e") == (CellSpan(0, 4, 5),)
+    assert uni_snap.find_cells("Ω") == (CellSpan(0, 5, 7),)
+    assert uni_snap.find_cells("Go") == (CellSpan(0, 7, 9),)
+
+    legacy_term = libvt.Terminal(rows=1, cols=16)
+    feed(legacy_term, "\x1b[?2027le\u0301👩\u200d🚀Go".encode())
+    legacy_snap = legacy_term.committed
+    assert legacy_snap.find_cells("e\u0301") == (CellSpan(0, 0, 1),)
+    assert legacy_snap.find_cells("👩") == (CellSpan(0, 1, 3),)
+    assert legacy_snap.find_cells("🚀") == (CellSpan(0, 3, 5),)
+    assert legacy_snap.find_cells("Go") == (CellSpan(0, 5, 7),)
+
+    # Sibling Screen.snapshot() supports find_cells with CoW isolation.
+    scr = Screen(rows=1, cols=12)
+    scr.put_text(0, 0, "界Go")
+    scr_snap = scr.snapshot()
+    scr.put_text(0, 0, "   ")
+    assert scr_snap.find_cells("Go") == (CellSpan(0, 2, 4),)
+    assert scr.snapshot().find_cells("Go") == ()
+
+
+def test_snapshot_find_cells_excludes_padding_sync_hold_bce_and_narrow_edges() -> None:
+    """Search written extents across wraps, cols=1, BCE, ?2026 hold, and scrollback."""
+    term = libvt.Terminal(rows=2, cols=4)
+    term.feed("abc界 ".encode())
+    snap = term.committed
+    assert snap.lines == ("abc", "界 ")
+    assert (snap[0].wrapped, snap[1].wrapped) == (True, False)
+    assert snap[0, 3].width_role is WidthRole.SPACER_HEAD
+    assert snap.find_cells("abc") == (CellSpan(0, 0, 3),)
+    assert snap.find_cells("c") == (CellSpan(0, 2, 3),)
+    assert snap.find_cells(" ") == (CellSpan(1, 2, 3),)
+    assert snap.find_cells("界 ") == (CellSpan(1, 0, 3),)
+    assert snap.find_cells("c界") == ()
+
+    # Overwriting a wide glyph's SPACER_TAIL heals column 0 to a narrow space.
+    heal = libvt.Terminal(rows=1, cols=4)
+    heal.feed("界a\x1b[1;2Hx".encode())
+    heal_snap = heal.committed
+    assert heal_snap.lines == (" xa",)
+    assert heal_snap.find_cells(" x") == (CellSpan(0, 0, 2),)
+    assert heal_snap.find_cells("界") == ()
+
+    # cols=1 positive hit and unplaceable wide replacement (U+FFFD).
+    one_col = libvt.Terminal(rows=2, cols=1)
+    one_col.feed("a\r\n界".encode())
+    one_snap = one_col.committed
+    assert one_snap.lines == ("a", "\ufffd")
+    assert one_snap.find_cells("a") == (CellSpan(0, 0, 1),)
+    assert one_snap.find_cells("\ufffd") == (CellSpan(1, 0, 1),)
+    assert one_snap.find_cells("界") == ()
+
+    # ?7l (no autowrap) wide glyph at cols - 1 writes U+FFFD at the last cell.
+    nowrap = libvt.Terminal(rows=1, cols=3)
+    nowrap.feed("\x1b[?7lab界".encode())
+    nowrap_snap = nowrap.committed
+    assert nowrap_snap.lines == ("ab\ufffd",)
+    assert nowrap_snap.find_cells("\ufffd") == (CellSpan(0, 2, 3),)
+
+    # Non-reflow shrink to cols=1 removes row-1 wide glyph cleanly.
+    term.resize(rows=2, cols=1, reflow=False)
+    shrunk = term.committed
+    assert shrunk.find_cells("a") == (CellSpan(0, 0, 1),)
+    assert shrunk.find_cells("界") == ()
+    assert shrunk.find_cells(" ") == ()
+
+    # BCE styled blank row (used > 0, text_used == 0) and trailing BCE padding.
+    bce = libvt.Terminal(rows=2, cols=8)
+    bce.feed(b"past\r\n\x1b[41m\x1b[2K\r\n\x1b[3GGo\x1b[41m\x1b[K")
+    bce_snap = bce.committed
+    assert bce_snap.history[0].text == "past"
+    assert (bce_snap[0].used, bce_snap[0].text_used) == (8, 0)
+    assert (bce_snap[1].used, bce_snap[1].text_used) == (8, 4)
+    assert bce_snap.find_cells("past") == ()
+    assert bce_snap.find_cells(" ") == (CellSpan(1, 0, 1), CellSpan(1, 1, 2))
+    assert bce_snap.find_cells("  Go") == (CellSpan(1, 0, 4),)
+    assert bce_snap.find_cells("Go ") == ()
+
+    # ?2026 synchronized hold isolates committed vs working snapshots.
+    sync = libvt.Terminal(rows=1, cols=12)
+    sync.feed("界Old".encode())
+    sync.feed("\x1b[?2026h\x1b[2K\r界New".encode())
+    assert sync.committed.find_cells("Old") == (CellSpan(0, 2, 5),)
+    assert sync.committed.find_cells("New") == ()
+    assert sync.snapshot().find_cells("New") == (CellSpan(0, 2, 5),)
+    assert sync.snapshot().find_cells("Old") == ()
+    sync.feed(b"\x1b[?2026l")
+    assert sync.committed.find_cells("New") == (CellSpan(0, 2, 5),)
+    assert sync.committed.find_cells("Old") == ()
