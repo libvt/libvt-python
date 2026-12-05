@@ -121,8 +121,28 @@ def format_screen_box(
 ) -> str:
     """Render *target* inside a column-aligned Unicode ``┌──┐`` / ``│..│`` frame.
 
-    Soft-wrapped rows display a ``W`` marker immediately right of the right
-    border, and C0/C1/BiDi override codepoints are escaped safely.
+    A :class:`~libvt.terminal.Terminal` is captured from the live working
+    buffer via :meth:`~libvt.terminal.Terminal.snapshot`, including uncommitted
+    writes inside an open ``?2026`` synchronized update. Pass
+    :attr:`~libvt.terminal.Terminal.committed` to render the last committed
+    frame. Soft-wrapped rows display a ``W`` marker immediately right of the
+    right border, and C0/C1/BiDi override codepoints are escaped safely.
+
+    Parameters
+    ----------
+    target : Terminal | Snapshot
+        Live terminal (read via :meth:`~libvt.terminal.Terminal.snapshot`) or
+        an immutable :class:`~libvt.snapshot.Snapshot` such as
+        ``term.committed``.
+    rows : int | None, optional
+        Maximum viewport rows to include. Defaults to all rows.
+    cols : int | None, optional
+        Maximum viewport columns to include. Defaults to all columns.
+
+    Returns
+    -------
+    str
+        Column-aligned box text with optional trailing ``W`` wrap markers.
 
     Examples
     --------
@@ -216,14 +236,21 @@ def assert_screen(
 ) -> None:
     r"""Assert that *target*'s literal visible text (and *cursor*) matches *expected*.
 
-    Unlike :func:`assert_screen_box`, ``assert_screen`` never strips ``┌──┐``
-    border glyphs, so applications drawing literal box-drawing borders match
-    verbatim.
+    A :class:`~libvt.terminal.Terminal` is captured from the live working
+    buffer via :meth:`~libvt.terminal.Terminal.snapshot`, including uncommitted
+    writes inside an open ``?2026`` synchronized update. Pass
+    :attr:`~libvt.terminal.Terminal.committed` to assert the last committed
+    frame (matching :func:`serialize_vt_snapshot`'s default for a
+    ``Terminal``). Unlike :func:`assert_screen_box`, ``assert_screen`` never
+    strips ``┌──┐`` border glyphs, so applications drawing literal box-drawing
+    borders match verbatim.
 
     Parameters
     ----------
     target : Terminal | Snapshot
-        Live terminal or immutable snapshot under test.
+        Live terminal (read via :meth:`~libvt.terminal.Terminal.snapshot`, with
+        :class:`~libvt.recorder.FlightRecorder` diagnostics on mismatch) or an
+        immutable :class:`~libvt.snapshot.Snapshot` such as ``term.committed``.
     expected : str | Sequence[str]
         Expected visible text (dedented when passed as a multi-line string)
         or explicit sequence of right-trimmed row strings.
@@ -294,14 +321,21 @@ def assert_screen_box(
 ) -> None:
     r"""Assert that *target* matches a ``┌──┐`` / ``│..│`` boxed diagram.
 
-    Validates exact display-column width across every row, preserves interior
-    and trailing spaces as well as blank rows, and checks soft-wrap flags via
-    trailing ``│W`` markers outside the right pipe.
+    A :class:`~libvt.terminal.Terminal` is captured from the live working
+    buffer via :meth:`~libvt.terminal.Terminal.snapshot`, including uncommitted
+    writes inside an open ``?2026`` synchronized update. Pass
+    :attr:`~libvt.terminal.Terminal.committed` to assert the last committed
+    frame (matching :func:`serialize_vt_snapshot`'s default for a
+    ``Terminal``). Validates exact display-column width across every row,
+    preserves interior and trailing spaces as well as blank rows, and checks
+    soft-wrap flags via trailing ``│W`` markers outside the right pipe.
 
     Parameters
     ----------
     target : Terminal | Snapshot
-        Live terminal or immutable snapshot under test.
+        Live terminal (read via :meth:`~libvt.terminal.Terminal.snapshot`, with
+        :class:`~libvt.recorder.FlightRecorder` diagnostics on mismatch) or an
+        immutable :class:`~libvt.snapshot.Snapshot` such as ``term.committed``.
     expected : str
         Boxed diagram matching :func:`format_screen_box` layout.
     cursor : tuple[int, int] | None, optional
@@ -476,13 +510,22 @@ type VtTarget = (
 class VtScreenView:
     r"""Configured VT screen wrapper for boxed snapshot serialization.
 
+    When *target* (or *diff*) is a :class:`~libvt.terminal.Terminal`, an
+    :class:`~libvt.aio.AsyncTerminalStream`, a :class:`~libvt.aio.PtySession`,
+    or a wrapper exposing ``.terminal``, serialization reads
+    :attr:`~libvt.terminal.Terminal.committed`. Pass
+    :meth:`~libvt.terminal.Terminal.snapshot` to serialize the live working
+    buffer during an open ``?2026`` synchronized update.
+
     Attributes
     ----------
     target : VtTarget
-        :class:`~libvt.terminal.Terminal`, :class:`~libvt.snapshot.Snapshot`,
-        :class:`~libvt.screen.Screen`, :class:`~libvt.views.RegionView`,
-        :class:`SupportsVtTarget` provider, or pane handle exposing
-        ``.terminal``, ``.snapshot``, or ``.capture_vt()``.
+        :class:`~libvt.terminal.Terminal` (read via
+        :attr:`~libvt.terminal.Terminal.committed`),
+        :class:`~libvt.snapshot.Snapshot`, :class:`~libvt.screen.Screen`,
+        :class:`~libvt.views.RegionView`, :class:`SupportsVtTarget` provider,
+        or pane handle exposing ``.terminal``, ``.snapshot``, or
+        ``.capture_vt()``.
     diff : VtTarget | VtScreenView | None
         Baseline frame for a contextual diff. A prepared view inherits this
         view's region and display options, with its own explicit values taking
@@ -541,10 +584,16 @@ def vt_screen(
 ) -> VtScreenView:
     r"""Wrap *target* with scrubbing, slicing, or step-diff options.
 
+    A :class:`~libvt.terminal.Terminal` (or a wrapper exposing ``.terminal``)
+    supplies its :attr:`~libvt.terminal.Terminal.committed` frame when
+    serialized. Pass :meth:`~libvt.terminal.Terminal.snapshot` to capture the
+    live working buffer during an open ``?2026`` synchronized update.
+
     Parameters
     ----------
     target : VtTarget
-        Terminal, screen, snapshot, capture result, or duck-typed pane handle.
+        Terminal (read via :attr:`~libvt.terminal.Terminal.committed`),
+        snapshot, screen, region, capture result, or duck-typed pane handle.
     diff : VtTarget | VtScreenView | None, optional
         Previous frame or prepared single-frame view. Its explicit region and
         display options override the current view for the baseline. Its
@@ -1144,18 +1193,24 @@ def serialize_vt_snapshot(
 ) -> str:
     r"""Serialize one captured viewport as an escape-free box.
 
-    A terminal supplies its committed frame. Visible row order and soft-wrap
-    markers come from the captured grid. A standalone
-    :class:`~libvt.views.RegionView` uses the default profile and grapheme
-    mode for replacement glyphs.
+    A :class:`~libvt.terminal.Terminal` (or a wrapper exposing ``.terminal``)
+    supplies its :attr:`~libvt.terminal.Terminal.committed` frame, holding the
+    previous frame while ``?2026`` synchronized output is open. Pass
+    :meth:`~libvt.terminal.Terminal.snapshot` (matching :func:`assert_screen`
+    and :func:`assert_screen_box`) to serialize the live working buffer
+    instead. Visible row order and soft-wrap markers come from the captured
+    grid. A standalone :class:`~libvt.views.RegionView` uses the default
+    profile and grapheme mode for replacement glyphs.
 
     Parameters
     ----------
     target : VtTarget | VtScreenView
-        :class:`~libvt.terminal.Terminal`, :class:`~libvt.snapshot.Snapshot`,
-        :class:`~libvt.screen.Screen`, :class:`~libvt.views.RegionView`,
-        :class:`SupportsVtTarget` provider, :class:`VtScreenView`, or pane
-        wrapper exposing ``.terminal``, ``.snapshot``, or ``.capture_vt()``.
+        :class:`~libvt.terminal.Terminal` (read via
+        :attr:`~libvt.terminal.Terminal.committed`),
+        :class:`~libvt.snapshot.Snapshot`, :class:`~libvt.screen.Screen`,
+        :class:`~libvt.views.RegionView`, :class:`SupportsVtTarget` provider,
+        :class:`VtScreenView`, or pane wrapper exposing ``.terminal``,
+        ``.snapshot``, or ``.capture_vt()``.
     scrubbers : Sequence[ScrubberSpec], optional
         Regex or literal path pairs applied to each visible row.
         See :type:`ScrubberSpec` for path matching rules.

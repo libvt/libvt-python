@@ -19,6 +19,16 @@ styles:
   r0[0..2]: bold fg=green
 ```
 
+Given a {class}`~libvt.terminal.Terminal`, {func}`~libvt.testing.assert_screen`,
+{func}`~libvt.testing.assert_screen_box`, and
+{func}`~libvt.testing.format_screen_box` capture the live working buffer via
+{meth}`~libvt.terminal.Terminal.snapshot`, while
+{func}`~libvt.testing.vt_screen` and
+{func}`~libvt.testing.serialize_vt_snapshot` read
+{attr}`~libvt.terminal.Terminal.committed`. Pass `term.snapshot()` or
+`term.committed` explicitly to inspect the same frame across both families (see
+{ref}`testing-working-and-committed-frames`).
+
 See {doc}`../topics/snapshots` and {doc}`../topics/testing` for choosing between
 immutable {class}`~libvt.snapshot.Snapshot` objects, inline
 {func}`~libvt.testing.assert_screen_box` checks, and
@@ -45,5 +55,5 @@ immutable {class}`~libvt.snapshot.Snapshot` objects, inline
    :module: libvt.testing
    :canonical: Terminal | Snapshot | Screen | RegionView | SupportsVtTarget
 
-   Terminal, snapshot, screen, region slice, :class:`~libvt.testing.SupportsVtTarget` provider (such as :class:`~libvt.contrib.tmux.capture.TmuxCaptureResult`, :class:`~libvt.aio.AsyncTerminalStream`, or :class:`~libvt.aio.PtySession`), or pane wrapper exposing ``.terminal``, ``.snapshot``, or ``.capture_vt()`` accepted by :func:`~libvt.testing.vt_screen` and :func:`~libvt.testing.serialize_vt_snapshot`.
+   Terminal, snapshot, screen, region slice, :class:`~libvt.testing.SupportsVtTarget` provider (such as :class:`~libvt.contrib.tmux.capture.TmuxCaptureResult`, :class:`~libvt.aio.AsyncTerminalStream`, or :class:`~libvt.aio.PtySession`), or pane wrapper exposing ``.terminal``, ``.snapshot``, or ``.capture_vt()`` accepted by :func:`~libvt.testing.vt_screen` and :func:`~libvt.testing.serialize_vt_snapshot`. A :class:`~libvt.terminal.Terminal` or wrapper exposing ``.terminal`` supplies :attr:`~libvt.terminal.Terminal.committed`; pass :meth:`~libvt.terminal.Terminal.snapshot` for the working buffer.
 ```

@@ -18,6 +18,7 @@ from libvt.contrib.tmux.capture import (
     decode_tmux_capture,
 )
 from libvt.contrib.tmux.profile import tmux_profile
+from libvt.exc import ScreenAssertionError
 from libvt.parser import Parser
 from libvt.pytest_plugin import TerminalFactory
 from libvt.terminal import FlightRecorder, Terminal, strip
@@ -1807,3 +1808,78 @@ def test_supports_vt_target_boundary_screen_profile_and_strided_buffers() -> Non
     assert unescape_tmux_control_output(strided) == b"hello"
     ctrl_ev = TmuxControlParser().feed(memoryview(b"%XeYxZiWtW\n")[::2])
     assert len(ctrl_ev) == 1
+
+
+@pytest.mark.parametrize(
+    ("open_chunks", "close_chunks"),
+    [
+        ((b"OLD\x1b[?2026h\rNEW",), (b"\x1b[?2026l",)),
+        (
+            (b"OLD\x1b[?", b"2026", b"h\rNE", b"W"),
+            (b"\x1b[?20", b"26l"),
+        ),
+        (
+            tuple(bytes([byte]) for byte in b"OLD\x1b[?2026h\rNEW"),
+            tuple(bytes([byte]) for byte in b"\x1b[?2026l"),
+        ),
+    ],
+    ids=["whole", "split-control", "one-byte"],
+)
+def test_testing_helpers_working_and_committed_frames_during_sync_output(
+    open_chunks: tuple[bytes, ...],
+    close_chunks: tuple[bytes, ...],
+) -> None:
+    """Assertion helpers read working frames while serializers read committed frames."""
+    term = Terminal(rows=1, cols=6)
+    for chunk in open_chunks:
+        term.feed(chunk)
+
+    expected_old_box = "┌──────┐\n│OLD   │\n└──────┘"
+    expected_new_box = "┌──────┐\n│NEW   │\n└──────┘"
+    expected_old_snap = (
+        "size=6x1 cursor=(0,3,vis=True) alt=False modes=[]\n" + expected_old_box
+    )
+    expected_new_snap = (
+        "size=6x1 cursor=(0,3,vis=True) alt=False modes=[]\n" + expected_new_box
+    )
+
+    assert_screen(term, "NEW", cursor=(0, 3))
+    assert_screen(term.snapshot(), "NEW", cursor=(0, 3))
+    assert_screen(term.committed, "OLD", cursor=(0, 3))
+    with pytest.raises(ScreenAssertionError):
+        assert_screen(term, "OLD")
+    with pytest.raises(ScreenAssertionError):
+        assert_screen(term.committed, "NEW")
+
+    assert_screen_box(term, expected_new_box, cursor=(0, 3))
+    assert_screen_box(term.snapshot(), expected_new_box, cursor=(0, 3))
+    assert_screen_box(term.committed, expected_old_box, cursor=(0, 3))
+    with pytest.raises(ScreenAssertionError):
+        assert_screen_box(term, expected_old_box)
+    with pytest.raises(ScreenAssertionError):
+        assert_screen_box(term.committed, expected_new_box)
+
+    assert format_screen_box(term) == expected_new_box
+    assert format_screen_box(term.snapshot()) == expected_new_box
+    assert format_screen_box(term.committed) == expected_old_box
+
+    assert serialize_vt_snapshot(term) == expected_old_snap
+    assert serialize_vt_snapshot(vt_screen(term)) == expected_old_snap
+    assert serialize_vt_snapshot(term.committed) == expected_old_snap
+    assert serialize_vt_snapshot(vt_screen(term.committed)) == expected_old_snap
+    assert serialize_vt_snapshot(term.snapshot()) == expected_new_snap
+    assert serialize_vt_snapshot(vt_screen(term.snapshot())) == expected_new_snap
+    assert (
+        "row 0 cols 0..3: 'OLD' -> 'NEW'"
+        in serialize_vt_snapshot(vt_screen(term.snapshot(), diff=term)).splitlines()[0]
+    )
+
+    for chunk in close_chunks:
+        term.feed(chunk)
+
+    assert_screen(term, "NEW", cursor=(0, 3))
+    assert_screen(term.committed, "NEW", cursor=(0, 3))
+    assert_screen_box(term.committed, expected_new_box, cursor=(0, 3))
+    assert format_screen_box(term.committed) == expected_new_box
+    assert serialize_vt_snapshot(term) == expected_new_snap
+    assert serialize_vt_snapshot(vt_screen(term)) == expected_new_snap

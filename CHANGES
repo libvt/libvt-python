@@ -28,6 +28,17 @@ returned by {meth}`~libvt.snapshot.Snapshot.to_dict`.
 
 ### Documentation
 
+#### Document working and committed assertion frames
+
+Clarify that {func}`~libvt.testing.assert_screen`,
+{func}`~libvt.testing.assert_screen_box`, and
+{func}`~libvt.testing.format_screen_box` capture
+{meth}`~libvt.terminal.Terminal.snapshot` when given a
+{class}`~libvt.terminal.Terminal`, while {func}`~libvt.testing.vt_screen` and
+{func}`~libvt.testing.serialize_vt_snapshot` read
+{attr}`~libvt.terminal.Terminal.committed`, and add an executable `?2026`
+synchronized-output example in {ref}`testing-working-and-committed-frames`.
+
 #### Split API reference into per-module pages
 
 Add dedicated API reference pages for {mod}`libvt.views`,

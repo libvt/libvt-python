@@ -28,9 +28,12 @@ Core {mod}`libvt.testing` requires neither `pytest` nor `syrupy`.
 
 When expected text fits in a few lines, check screens inline with
 {func}`~libvt.testing.assert_screen` or
-{func}`~libvt.testing.assert_screen_box`. Attaching a
-{class}`~libvt.recorder.FlightRecorder` appends a disassembled trace of recent
-VT sequences to {exc}`~libvt.exc.ScreenAssertionError` when an assertion fails:
+{func}`~libvt.testing.assert_screen_box`. Given a `Terminal`, both helpers and
+{func}`~libvt.testing.format_screen_box` read the live working buffer via
+{meth}`~libvt.terminal.Terminal.snapshot`; pass `term.committed` to check the
+last committed frame. Attaching a {class}`~libvt.recorder.FlightRecorder`
+appends a disassembled trace of recent VT sequences to
+{exc}`~libvt.exc.ScreenAssertionError` when a `Terminal` assertion fails:
 
 ```python
 >>> from libvt.exc import ScreenAssertionError
@@ -90,6 +93,41 @@ size=20x2 cursor=(0,10,vis=True) alt=False modes=[]
 styles:
   r0[0..4]: underline fg=blue link=https://example.com
   r0[6..10]: fg=#ff8c00
+```
+
+(testing-working-and-committed-frames)=
+
+### Working and committed frames
+
+During a synchronized redraw (`CSI ? 2026 h` … `CSI ? 2026 l`), the working
+buffer changes immediately while `term.committed` holds the previous frame (see
+{ref}`topics-sync-and-asyncio`). Passing a `Terminal` directly reads different
+capture points across the two helper families:
+
+| Helper | Default frame for `Terminal` | Same frame across both |
+| --- | --- | --- |
+| `assert_screen`, `assert_screen_box`, `format_screen_box` | Live working buffer (`term.snapshot()`) | Pass `term.committed` for the committed frame |
+| {func}`~libvt.testing.vt_screen`, `serialize_vt_snapshot` | Last committed frame (`term.committed`) | Pass `term.snapshot()` for the working frame |
+
+Between `CSI ? 2026 h` and `CSI ? 2026 l`, `assert_screen(term, "NEW")` checks
+the in-flight update while `serialize_vt_snapshot(term)` still emits `"OLD"`.
+Pass `term.committed` or `term.snapshot()` explicitly when both calls must
+inspect the same frame:
+
+```python
+>>> from libvt import Terminal
+>>> from libvt.testing import assert_screen, serialize_vt_snapshot
+>>> term = Terminal(rows=1, cols=6)
+>>> term.feed(b"OLD\x1b[?2026h\rNEW")
+>>> assert_screen(term, "NEW")
+>>> assert_screen(term.committed, "OLD")
+>>> "OLD" in serialize_vt_snapshot(term)
+True
+>>> "NEW" in serialize_vt_snapshot(term.snapshot())
+True
+>>> term.feed(b"\x1b[?2026l")
+>>> "NEW" in serialize_vt_snapshot(term)
+True
 ```
 
 ### Assert a palette change
