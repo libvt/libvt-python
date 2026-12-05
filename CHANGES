@@ -172,6 +172,16 @@ After the previous stream closes, a prepared
 replies when it starts, pumps once, or sends data. It queues pending
 replies before new input.
 
+#### Close Linux PTY groups after the leader exits (#163)
+
+On Linux with group pidfd signaling, closing
+{class}`~libvt.aio.PtySession` signals surviving group members after
+the direct child exits. When the pidfd handoff is unavailable, close
+signals the group while the direct child runs.
+
+{attr}`~libvt.aio.PtySession.closed_before_eof` records whether close
+began before the terminal reached EOF.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)

@@ -39,6 +39,9 @@ from libvt.terminal import FlightRecorder, Snapshot, StopOn, Terminal
 
 type TtyMode = t.Literal["cooked", "cbreak", "raw"]
 
+_PIDFD_SIGNAL_PROCESS_GROUP = 1 << 2
+_PIDFD_WIRE = struct.Struct("i")
+
 _PTY_TRAMPOLINE = (
     "stage = 'bootstrap'\n"
     "err_fd = -1\n"
@@ -53,6 +56,26 @@ _PTY_TRAMPOLINE = (
     "    signal.signal(signal.SIGPIPE, signal.SIG_DFL)\n"
     "    if hasattr(signal, 'SIGXFSZ'):\n"
     "        signal.signal(signal.SIGXFSZ, signal.SIG_DFL)\n"
+    "    if sys.platform == 'linux':\n"
+    "        stage = 'group'\n"
+    "        import socket, struct\n"
+    "        pidfd = None\n"
+    "        try:\n"
+    "            pidfd = os.pidfd_open(os.getpid())\n"
+    "            signal.pidfd_send_signal("
+    f"pidfd, 0, None, {_PIDFD_SIGNAL_PROCESS_GROUP})\n"
+    "        except (AttributeError, OSError):\n"
+    "            pass\n"
+    "        else:\n"
+    "            with socket.socket(fileno=os.dup(err_fd)) as channel:\n"
+    "                rights = (socket.SOL_SOCKET, socket.SCM_RIGHTS,\n"
+    "                          struct.pack('i', pidfd))\n"
+    "                channel.sendmsg([b'\\x02'], [rights])\n"
+    "                if channel.recv(1) != b'\\x00':\n"
+    "                    raise OSError(errno.EPIPE, 'PTY launch channel closed')\n"
+    "        finally:\n"
+    "            if pidfd is not None:\n"
+    "                os.close(pidfd)\n"
     "    stage = 'exec'\n"
     "    os.write(err_fd, b'\\x00')\n"
     "    os.execvp(sys.argv[2], sys.argv[2:])\n"
@@ -90,35 +113,96 @@ def _raise_exec_error(err_payload: bytes, cmd: str, default_errno: int) -> t.NoR
     raise OSError(err_no, err_msg or os.strerror(err_no), target)
 
 
-async def _read_cloexec_pipe(loop: asyncio.AbstractEventLoop, fd: int) -> bytes:
-    """Read non-blocking *fd* until EOF without spawning executor threads."""
+class _PtyGroup:
+    """Own the Linux launcher identity used for process-group signals."""
+
+    def __init__(self) -> None:
+        self.pidfd: int | None = None
+
+    def send(self, process: asyncio.subprocess.Process, signum: int) -> bool:
+        try:
+            if sys.platform == "linux" and self.pidfd is not None:
+                signal.pidfd_send_signal(
+                    self.pidfd, signum, None, _PIDFD_SIGNAL_PROCESS_GROUP
+                )
+            elif sys.platform != "win32" and process.returncode is None:
+                os.killpg(process.pid, signum)
+            else:
+                return False
+        except (ProcessLookupError, PermissionError):
+            return False
+        return True
+
+    def close(self) -> None:
+        fd, self.pidfd = self.pidfd, None
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
+async def _read_pty_handoff(
+    loop: asyncio.AbstractEventLoop,
+    channel: socket.socket,
+    group: _PtyGroup,
+) -> bytes:
+    """Receive the launcher identity and collect its exec status through EOF."""
     chunks: list[bytes] = []
     done = loop.create_future()
 
     def _on_ready() -> None:
+        if done.done():
+            return
         while True:
             try:
-                data = os.read(fd, 4_096)
+                if sys.platform == "linux":
+                    data, ancillary, _, _ = channel.recvmsg(
+                        4_096,
+                        socket.CMSG_SPACE(_PIDFD_WIRE.size),
+                        socket.MSG_CMSG_CLOEXEC,
+                    )
+                else:
+                    data, ancillary = channel.recv(4_096), []
             except (BlockingIOError, InterruptedError):
                 return
             except OSError as exc:
-                loop.remove_reader(fd)
+                loop.remove_reader(channel)
                 if not done.done():
                     done.set_exception(exc)
                 return
+            if sys.platform == "linux" and (ancillary or data == b"\x02"):
+                fds = [
+                    fd
+                    for level, kind, raw in ancillary
+                    if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS
+                    for (fd,) in _PIDFD_WIRE.iter_unpack(raw)
+                ]
+                if data != b"\x02" or group.pidfd is not None or len(fds) != 1:
+                    for fd in fds:
+                        os.close(fd)
+                    done.set_exception(OSError(errno.EIO, "invalid PTY group handoff"))
+                    loop.remove_reader(channel)
+                    return
+                group.pidfd = fds[0]
+                try:
+                    channel.sendall(b"\x00")
+                except OSError as exc:
+                    done.set_exception(exc)
+                    loop.remove_reader(channel)
+                    return
+                continue
             if not data:
-                loop.remove_reader(fd)
+                loop.remove_reader(channel)
                 if not done.done():
                     done.set_result(b"".join(chunks))
                 return
             chunks.append(data)
 
-    loop.add_reader(fd, _on_ready)
+    loop.add_reader(channel, _on_ready)
     try:
         return await done
     finally:
         with contextlib.suppress(Exception):
-            loop.remove_reader(fd)
+            loop.remove_reader(channel)
 
 
 def _make_timeout_error(
@@ -1476,6 +1560,8 @@ class PtySession:
         self._eof = False
         self._closed = False
         self._fd_closed = False
+        self._closed_before_eof = False
+        self._group = _PtyGroup()
         self._reader_registered = False
         self._writer_registered = False
         self._write_closed = False
@@ -1517,6 +1603,11 @@ class PtySession:
     def eof(self) -> bool:
         """Return ``True`` once the PTY master reaches EOF."""
         return self._eof
+
+    @property
+    def closed_before_eof(self) -> bool:
+        """Return whether close began before the PTY master reported EOF."""
+        return self._closed_before_eof
 
     @property
     def write_buffer_size(self) -> int:
@@ -1963,12 +2054,41 @@ class PtySession:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._frame_event.wait(), timeout=wait_slice)
 
+    async def _stop_process(self) -> None:
+        if sys.platform != "win32":
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGHUP, signal.SIGTERM):
+                if not self._group.send(self.process, sig):
+                    break
+                if self._group.pidfd is None:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self.process.wait(), timeout=0.4)
+                else:
+                    deadline = loop.time() + 0.4
+                    while self._group.send(self.process, 0):
+                        remaining = deadline - loop.time()
+                        if remaining <= 0:
+                            break
+                        await asyncio.sleep(min(0.02, remaining))
+            self._group.send(self.process, signal.SIGKILL)
+        elif self.process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.process.terminate()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.process.wait(), timeout=0.4)
+        if self.process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.process.kill()
+            await self.process.wait()
+
     async def aclose(self) -> int:
         """Signal the owned process group, drain PTY output, and close master fd."""
         task = self._close_task
         if task is None:
             if self._closed:
                 return self.process.returncode or 0
+            if not self._eof:
+                self._closed_before_eof = True
             if self._write_buffered_bytes and self._async_write_error is None:
                 failure = _write_aborted()
                 self._async_write_error = failure
@@ -1986,47 +2106,17 @@ class PtySession:
     async def _close_pty(self) -> int:
         """Tear down the child and deliver the final output as one operation."""
         try:
-            if self.process.returncode is None:
-                if sys.platform == "win32":
-                    with contextlib.suppress(ProcessLookupError):
-                        self.process.terminate()
-                    with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(self.process.wait(), timeout=0.4)
-                    if self.process.returncode is None:
-                        with contextlib.suppress(ProcessLookupError):
-                            self.process.kill()
-                        await self.process.wait()
-                else:
-                    pid = self.process.pid
-                    for sig, wait_s in (
-                        (signal.SIGHUP, 0.4),
-                        (signal.SIGTERM, 0.4),
-                    ):
-                        if self.process.returncode is not None:
-                            break
-                        with contextlib.suppress(ProcessLookupError, PermissionError):
-                            os.killpg(pid, sig)
-                        with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(
-                                self.process.wait(),
-                                timeout=wait_s,
-                            )
-                    if self.process.returncode is None:
-                        with contextlib.suppress(ProcessLookupError, PermissionError):
-                            os.killpg(pid, signal.SIGKILL)
-                        with contextlib.suppress(ProcessLookupError):
-                            self.process.kill()
-                        await self.process.wait()
+            await self._stop_process()
         except BaseException:
+            if sys.platform != "win32":
+                self._group.send(self.process, signal.SIGKILL)
             if self.process.returncode is None:
-                if sys.platform != "win32":
-                    with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(self.process.pid, signal.SIGKILL)
                 with contextlib.suppress(ProcessLookupError):
                     self.process.kill()
                 await self.process.wait()
             raise
         finally:
+            self._group.close()
             if self.terminal._on_reply_queued == self._flush_terminal_replies:
                 self.terminal._on_reply_queued = None
             self._draining_master = True
@@ -2169,12 +2259,14 @@ async def open_pty(
 
     loop = asyncio.get_running_loop()
     master_fd, slave_fd = pty.openpty()
-    err_r, err_w = os.pipe()
+    receiver: socket.socket | None = None
+    sender: socket.socket | None = None
+    group = _PtyGroup()
     slave_closed = False
-    err_w_closed = False
     master_handed_off = False
     proc: asyncio.subprocess.Process | None = None
     try:
+        receiver, sender = socket.socketpair()
         fcntl.ioctl(
             slave_fd,
             termios.TIOCSWINSZ,
@@ -2185,16 +2277,17 @@ async def open_pty(
         elif tty_mode == "raw":
             tty.setraw(slave_fd)
         os.set_blocking(master_fd, False)
-        os.set_blocking(err_r, False)
+        receiver.setblocking(False)
         child_env = dict(os.environ if env is None else env)
         child_env.setdefault("TERM", "xterm-256color")
+        launch_fd = sender.fileno()
         proc = await asyncio.create_subprocess_exec(
             py_bin,
             "-I",
             "-S",
             "-c",
             _PTY_TRAMPOLINE,
-            str(err_w),
+            str(launch_fd),
             *argv,
             stdin=slave_fd,
             stdout=slave_fd,
@@ -2202,15 +2295,14 @@ async def open_pty(
             cwd=cwd,
             env=child_env,
             start_new_session=True,
-            pass_fds=(err_w,),
+            pass_fds=(launch_fd,),
             close_fds=True,
         )
         os.close(slave_fd)
         slave_closed = True
-        os.close(err_w)
-        err_w_closed = True
+        sender.close()
 
-        err_payload = await _read_cloexec_pipe(loop, err_r)
+        err_payload = await _read_pty_handoff(loop, receiver, group)
         if err_payload != b"\x00":
             await proc.wait()
             _raise_exec_error(err_payload, argv[0], errno.ENOEXEC)
@@ -2243,26 +2335,26 @@ async def open_pty(
             max_write_buffer=eff_max,
         )
         session._loop = loop
+        session._group = group
         master_handed_off = True
     except BaseException:
-        if proc is not None and proc.returncode is None:
-            if sys.platform != "win32":
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            await proc.wait()
+        if proc is not None:
+            group.send(proc, signal.SIGKILL)
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
         raise
     finally:
         if not slave_closed:
             with contextlib.suppress(OSError):
                 os.close(slave_fd)
-        if not err_w_closed:
-            with contextlib.suppress(OSError):
-                os.close(err_w)
-        with contextlib.suppress(OSError):
-            os.close(err_r)
+        if sender is not None:
+            sender.close()
+        if receiver is not None:
+            receiver.close()
         if not master_handed_off:
+            group.close()
             with contextlib.suppress(OSError):
                 os.close(master_fd)
 

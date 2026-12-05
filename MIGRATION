@@ -72,6 +72,14 @@ Concurrent close can interrupt a pending `drain()` with
 queued writes should flush. For a PTY, pass `write_high_water=0` to
 {func}`~libvt.aio.open_pty` to drain its entire outbound queue.
 
+### PTY process exit and terminal EOF (#89)
+
+Keep the session open until terminal EOF when capturing the last output
+from a worker after the direct child exits. Use
+`await session.wait_for(lambda _: session.eof, timeout=3)` before leaving
+the context. Read `session.closed_before_eof` to tell whether teardown
+began while the PTY was still open.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

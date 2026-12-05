@@ -142,10 +142,21 @@ read. Input still buffered in the `StreamReader` belongs to the caller.
 Leaving `async with` or calling
 {meth}`AsyncTerminalStream.aclose() <libvt.aio.AsyncTerminalStream.aclose>` /
 {meth}`PtySession.aclose() <libvt.aio.PtySession.aclose>` expires any active
-`?2026` hold. `PtySession.aclose()` signals the child process group (`SIGHUP`,
-`SIGTERM`, then `SIGKILL`), drains remaining non-blocking output from the
-master descriptor, closes it, and calls
-{meth}`~libvt.terminal.Terminal.notify_process_exit`.
+`?2026` hold. `PtySession.aclose()` signals the owned process group with
+`SIGHUP`, then `SIGTERM` and `SIGKILL` if it still exists. It reads any
+ready output, closes the master, and calls
+{meth}`~libvt.terminal.Terminal.notify_process_exit`. With group pidfd
+signaling available (introduced in Linux 6.9), close can signal the original
+process group after the direct child exits. On other POSIX systems, or
+when the Linux pidfd handoff is unavailable, close signals the group only
+while the direct child runs. A surviving worker can receive a write error
+when close releases the master.
+
+A remaining worker can keep the PTY open after `session.process.wait()`
+returns. To collect the worker's final output, keep the context open and
+await `session.wait_for(lambda _: session.eof, timeout=3)`. The
+{attr}`~libvt.aio.PtySession.closed_before_eof` flag records whether close
+began before the master reported EOF.
 
 Concurrent close calls on either transport wait for the same cleanup.
 Wait for close to finish before restarting a stream. A failed stream

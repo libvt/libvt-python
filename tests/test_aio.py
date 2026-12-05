@@ -9,8 +9,10 @@ import errno
 import importlib.util
 import os
 import pathlib
+import runpy
 import socket
 import struct
+import subprocess
 import sys
 import typing as t
 
@@ -247,6 +249,38 @@ async def test_open_pty_controlling_tty_signals_sigpipe_and_reap() -> None:
     ) as fast_sess:
         snap_fast = await fast_sess.wait_for("FAST_EXIT_DRAIN_OK", timeout=3.0)
         assert "FAST_EXIT_DRAIN_OK" in snap_fast.text
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_pty_process_group_fixture_import_and_script(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """Doctest collection can import the worker. Only its script can exit."""
+    fixture = pathlib.Path(__file__).parent / "fixtures" / "pty_process_group.py"
+    monkeypatch.setattr(sys, "platform", platform)
+    runpy.run_path(str(fixture))
+    with pytest.raises(SystemExit) as skipped:
+        runpy.run_path(str(fixture), run_name="__main__")
+    assert skipped.value.code == 77
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires a Linux group pidfd")
+@pytest.mark.parametrize("finish", ["natural", "abort", "cancel"])
+def test_pty_process_group_lifetime(finish: str, tmp_path: pathlib.Path) -> None:
+    """Exercise the native worker in a subprocess that can reap its descendants."""
+    fixture = pathlib.Path(__file__).parent / "fixtures" / "pty_process_group.py"
+    result = subprocess.run(
+        (sys.executable, str(fixture), finish),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        start_new_session=True,
+        check=False,
+    )
+    if result.returncode == 77:
+        pytest.skip("Linux does not expose process-group signaling through pidfd")
+    assert result.returncode == 0, result.stderr
 
 
 async def test_stream_eof_aclose_and_straddling_sync_frame_wakeups() -> None:
