@@ -18,6 +18,7 @@ from __future__ import annotations
 import array
 import bisect
 import collections.abc
+import dataclasses
 import operator
 import typing as t
 from dataclasses import dataclass
@@ -1401,6 +1402,28 @@ class _HistoryBuffer:
         self._len = kept_len
         self._snapshot = None
         return evicted
+
+    def sever_last_wrap(self) -> bool:
+        """Clear ``wrapped`` and trailing ``SPACER_HEAD`` on ``self[-1]`` via CoW."""
+        if self._len == 0:
+            return False
+        last = self[-1]
+        if not last.wrapped:
+            return False
+        end = last.cols - 1
+        if raw_width_bits(last.attr_at(end)) == int(WidthRole.SPACER_HEAD):
+            row = last.thaw()
+            row.clear_spacer_head(end)
+            row.wrapped = False
+            severed = row.freeze()
+        else:
+            severed = dataclasses.replace(last, wrapped=False)
+        if self._tail:
+            self._tail[-1] = severed
+        else:
+            self._blocks[-1] = (*self._blocks[-1][:-1], severed)
+        self._snapshot = None
+        return True
 
     def freeze(self) -> _FrozenHistory:
         """Capture an ``O(1)`` CoW :class:`_FrozenHistory` snapshot."""

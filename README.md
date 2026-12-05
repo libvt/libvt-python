@@ -93,10 +93,12 @@ inline without extra dependencies or snapshot files:
 ### Serialize and scrub multi-row TUIs (`libvt.testing`)
 
 When a TUI, progress panel, or `tmux` layout spans many styled rows or dynamic
-IDs, [`vt_screen()`][vt_screen] and [`serialize_vt_snapshot()`][serialize_vt_snapshot]
-in `libvt.testing` emit escape-free boxes with run-length `styles:` spans while
-absorbing regex scrubber width changes inside `│` borders with no extra
-dependencies (`unittest`, `assert`, `inline-snapshot`, or `pytest-regressions`):
+IDs, [`vt_screen()`][vt_screen] and
+[`serialize_vt_snapshot()`][serialize_vt_snapshot] in `libvt.testing` emit
+escape-free boxes with run-length `styles:` spans and regex scrubbing with no
+extra dependencies (`unittest`, `assert`, `inline-snapshot`, or
+`pytest-regressions`). Scrubbers match within one visible row at a time; the
+serializer pads or clips each row to the captured viewport width:
 
 ```python
 >>> import libvt

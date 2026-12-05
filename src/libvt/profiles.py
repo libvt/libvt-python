@@ -57,6 +57,8 @@ GHOSTTY_PROFILE: Profile = Profile(
     ),
     screen=ScreenBehavior(
         cbt_preserves_pending_wrap=True,
+        # libghostty-vt retains the scrollback row's wrap after ED/EL and DECALN.
+        erase_severs_history_wrap=False,
         rep_uses_last_graphic=True,
     ),
     input=InputBehavior(

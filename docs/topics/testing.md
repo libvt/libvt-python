@@ -121,42 +121,95 @@ True
 For a default-color change, assert `frame.appearance.fg_rgb` or
 `frame.appearance.bg_rgb` directly.
 
-### Scrubbing dynamic values without breaking box borders
+### Scrubbing dynamic values
 
-Naive string replacement shifts right-hand `│` borders whenever a PID, port, or
-duration changes character length. {func}`~libvt.testing.vt_screen` adapts
-scrubbing to the active screen regime:
+{func}`~libvt.testing.vt_screen` applies each pattern to one visible row at
+a time. The box keeps the viewport size, row order, and soft-wrap markers from
+the frame. A replacement can shift later columns in its row, including the
+cursor. The serializer clips text at the right edge.
 
-- Fixed-row 2D screens (`alt=True` or `!DECAWM`) absorb width deltas between a
-  matched token and its replacement into adjacent whitespace slack inside the
-  same `│`-delimited cell before shifting right-hand dividers.
-- Primary autowrap streams (`alt=False` and `DECAWM`) coalesce contiguous
-  soft-wrapped row chains before regex matching and re-wrap to terminal width
-  without pulling cleared scrollback (`CSI 2 J` / `Ctrl-L`) back onscreen.
+To keep a divider at a fixed column, match the whole field, including its
+padding, and supply a replacement of the same display width.
 
 ```python
->>> import libvt
+>>> from libvt import Terminal
 >>> from libvt.testing import serialize_vt_snapshot, vt_screen
->>> tui = libvt.Terminal(rows=3, cols=24)
->>> tui.feed(
-...     "\x1b[?1049h\x1b[H"
-...     "┌──────────────────────┐\r\n"
-...     "│ worker  pid=9     OK │\r\n"
-...     "└──────────────────────┘".encode()
-... )
->>> tui_wide_pid = libvt.Terminal(rows=3, cols=24)
->>> tui_wide_pid.feed(
-...     "\x1b[?1049h\x1b[H"
-...     "┌──────────────────────┐\r\n"
-...     "│ worker  pid=48291 OK │\r\n"
-...     "└──────────────────────┘".encode()
-... )
->>> scrub = [(r"pid=\d+", "pid=<PID>")]
->>> serialize_vt_snapshot(vt_screen(tui, scrubbers=scrub)) == serialize_vt_snapshot(
-...     vt_screen(tui_wide_pid, scrubbers=scrub)
-... )
-True
+>>> term = Terminal(rows=2, cols=16)
+>>> term.feed_str("\x1b[?1049h┌──────────────┐\r\n│ pid=9      OK│")
+>>> view = vt_screen(term, scrubbers=[(r"pid=\d+ +", "pid=<PID>  ")])
+>>> print(serialize_vt_snapshot(view))
+size=16x2 cursor=(1,15,vis=True) alt=True modes=[]
+┌────────────────┐
+│┌──────────────┐│
+││ pid=<PID>  OK││
+└────────────────┘
 ```
+
+Pass the source frame with `region=` to measure replacement glyphs with its
+profile and grapheme mode. A standalone {class}`~libvt.screen.RegionView` uses
+the default profile and grapheme mode for new glyphs. Both forms keep the
+captured cell widths outside the edited text.
+
+```python
+>>> from libvt import Profile, Terminal
+>>> from libvt.config import UnicodeBehavior
+>>> from libvt.testing import serialize_vt_snapshot, vt_screen
+>>> profile = Profile(unicode=UnicodeBehavior(ambiguous_width=2))
+>>> term = Terminal(rows=1, cols=6, profile=profile)
+>>> term.feed(b"\x1b[32mAxB")
+>>> crop = vt_screen(term, region=(0, 1, 0, 6), scrubbers=[(r"x", "Ω")])
+>>> print(serialize_vt_snapshot(crop))
+size=6x1 region=True
+┌──────┐
+│AΩB  │
+└──────┘
+styles:
+  r0[0..4]: fg=green
+```
+
+### Temporary paths in command output
+
+Set the temporary root in the child process environment and give the
+terminal enough columns for the longest permitted path. Use
+{func}`~libvt.aio.open_pty`'s `env`, `rows`, and `cols` when the child uses
+a PTY. Here a linear Python command writes to a pipe and the caller uses an
+escaped path pattern for both the box and a plain-text assertion.
+
+```python
+>>> import os
+>>> import pathlib
+>>> import re
+>>> import subprocess
+>>> import sys
+>>> import tempfile
+>>> from libvt import Terminal, strip
+>>> from libvt.testing import serialize_vt_snapshot, vt_screen
+>>> script = (
+...     "import tempfile\n"
+...     "with tempfile.TemporaryDirectory(prefix='run-') as run:\n"
+...     "    print(f'Log: {run}')\n"
+...     "print('Done', end='')"
+... )
+>>> with tempfile.TemporaryDirectory() as tmpdir:
+...     output = subprocess.check_output(
+...         [sys.executable, "-c", script],
+...         env={**os.environ, "TMPDIR": tmpdir, "PYTHONIOENCODING": "utf-8"},
+...     )
+>>> prefix = re.escape(str(pathlib.Path(tmpdir) / "run-"))
+>>> path_pattern = re.compile(prefix + r"[^\r\n]+")
+>>> term = Terminal(rows=2, cols=len(tmpdir.encode()) + 40, newline_mode=True)
+>>> term.feed(output)
+>>> boxed = serialize_vt_snapshot(vt_screen(term, scrubbers=[(path_pattern, "<TMP>")]))
+>>> tuple(row.strip("│ ") for row in boxed.splitlines()[2:4])
+('Log: <TMP>', 'Done')
+>>> path_pattern.sub("<TMP>", strip(output)).splitlines()
+['Log: <TMP>', 'Done']
+```
+
+Use {func}`~libvt.terminal.strip` on captured command output when you want
+to check its logical text. For applications that redraw with cursor
+controls, use `vt_screen` or `term.committed.text` to check the displayed
+frame.
 
 ### Region slices and step-by-step TUI deltas
 
@@ -419,10 +472,9 @@ Projects that disable plugin autoload can select all three modules in
 >>> pytest_plugins = ["syrupy", "libvt.pytest_plugin", "libvt.contrib.syrupy"]
 ```
 
-### Project-wide `.ambr` scrubbers
+### Shared row scrubbers
 
-To share scrubbers across every `.ambr` test in a repository, build a memoized
-subclass with
+To share row scrubbers across snapshot tests, build a memoized subclass with
 {meth}`VtSnapshotExtension.configure <libvt.contrib.syrupy.VtSnapshotExtension.configure>`
 and bind it with `snapshot.use_extension(...)` inside a `conftest.py` fixture:
 

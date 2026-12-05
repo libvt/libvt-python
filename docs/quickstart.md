@@ -138,7 +138,7 @@ coordinates; {func}`libvt.testing.assert_screen_box` checks column-aligned
 For multi-row TUIs, `SGR` color palettes, hyperlinks, or `tmux` captures,
 {func}`~libvt.testing.vt_screen` and
 {func}`~libvt.testing.serialize_vt_snapshot` emit escape-free boxes with
-run-length `styles:` spans and regime-aware regex scrubbing:
+run-length `styles:` spans and per-row regex scrubbing:
 
 ```python
 >>> import libvt

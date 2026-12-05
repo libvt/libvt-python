@@ -1023,6 +1023,7 @@ class Screen:
         "_history",
         "_history_clear_at",
         "_history_clear_seq",
+        "_history_sever_seq",
         "_is_alt",
         "_max_image_dimension",
         "_max_images",
@@ -1071,6 +1072,7 @@ class Screen:
         self._evicted_total: int = 0
         self._history_clear_at: int = 0
         self._history_clear_seq: int = 0
+        self._history_sever_seq: int = 0
         self._is_alt: bool = is_alt
         self._top_margin_scrolls_to_history: bool = (
             top_margin_scrolls_to_history and not is_alt
@@ -1224,21 +1226,84 @@ class Screen:
             return False
         return row_obj.clear_spacer_head(self._cols - 1)
 
+    def _sever_history_wrap(self) -> None:
+        if self._history.sever_last_wrap():
+            self._history_sever_seq += 1
+            self._gen_counter.next()
+
+    def _sever_incoming_wrap(
+        self, row: int, *, start: int = 0, selective: bool = False
+    ) -> None:
+        """End the preceding soft wrap when the continuation starts in the erase."""
+        target = self._rows[row]
+        if start != 0 and (
+            start != 1
+            or raw_width_bits(target.attr_at(1)) != int(WidthRole.SPACER_TAIL)
+        ):
+            return
+        if selective and target.is_protected(0):
+            return
+        if row == 0:
+            if self._profile.screen.erase_severs_history_wrap:
+                self._sever_history_wrap()
+        else:
+            prev = self._rows[row - 1]
+            self._clear_row_spacer_head(prev)
+            prev.wrapped = False
+
+    def _heal_before_erase(
+        self, row: int, start: int, end: int, *, selective: bool
+    ) -> None:
+        self._heal_before_edit(
+            row,
+            start,
+            end,
+            selective=selective,
+            retain_history_wrap=not self._profile.screen.erase_severs_history_wrap,
+        )
+
     def heal_before_edit(self, row: int, col_start: int, col_end: int) -> None:
         """Repair cross-row ``SPACER_HEAD`` pairs before mutating cells."""
+        self._heal_before_edit(row, col_start, col_end)
+
+    def _heal_before_edit(
+        self,
+        row: int,
+        col_start: int,
+        col_end: int,
+        *,
+        selective: bool = False,
+        retain_history_wrap: bool = False,
+    ) -> None:
         if not (0 <= row < len(self._rows)):
             return
-        if col_start <= 1 and row > 0:
-            prev = self._rows[row - 1]
-            if self._clear_row_spacer_head(prev):
-                prev.wrapped = False
-                self._rows[row]._heal_wide_boundary(0)
+        cur = self._rows[row]
+        if col_start <= 1 and (not selective or not cur.is_protected(0)):
+            if row > 0:
+                prev = self._rows[row - 1]
+                if self._clear_row_spacer_head(prev):
+                    prev.wrapped = False
+                    cur._heal_wide_boundary(0)
+            elif (
+                not retain_history_wrap
+                and self._history
+                and (last_h := self._history[-1]).wrapped
+                and raw_width_bits(last_h.attr_at(last_h.cols - 1))
+                == int(WidthRole.SPACER_HEAD)
+            ):
+                self._sever_history_wrap()
+                cur._heal_wide_boundary(0)
         if col_end > self._cols - 1:
-            cur = self._rows[row]
+            next_row = self._rows[row + 1] if row + 1 < len(self._rows) else None
+            if selective and (
+                cur.is_protected(self._cols - 1)
+                or (next_row is not None and next_row.is_protected(0))
+            ):
+                return
             if self._clear_row_spacer_head(cur):
                 cur.wrapped = False
-                if row + 1 < len(self._rows):
-                    self._rows[row + 1]._heal_wide_boundary(0)
+                if next_row is not None:
+                    next_row._heal_wide_boundary(0)
 
     def heal_wrapped_spacer_head(self, row: int) -> None:
         """Clear preceding ``SPACER_HEAD`` and ``wrapped`` if ``(row, 0)`` splits."""
@@ -1532,6 +1597,8 @@ class Screen:
                 )
         elif self._gfx is not None:
             self._gfx.clear_active_screen(self._scrolled_total, len(self._rows))
+        if last_used < 0 and not self._is_alt:
+            self._sever_history_wrap()
         for r in self._rows:
             r.reset_blank(self._cols, bce_word)
 
@@ -1574,6 +1641,7 @@ class Screen:
         new_cur_col = 0
         new_pending_wrap = False
         cursor_placed = False
+        viewport_start = 0
 
         idx = 0
         while idx < total:
@@ -1605,6 +1673,8 @@ class Screen:
                         continue
 
             group_start = idx
+            if group_start == hist_len:
+                viewport_start = len(new_all)
             while idx + 1 < total:
                 cur_src = (
                     hist_rows[idx] if idx < hist_len else self._rows[idx - hist_len]
@@ -1799,6 +1869,10 @@ class Screen:
                 )
 
         hist_cut = max(0, len(new_all) - rows)
+        # Keep existing bottom padding from pulling hard history lines into view.
+        if hist_cut < viewport_start:
+            trailing_blanks = len(self._rows) - last_active - 1
+            hist_cut = min(viewport_start, hist_cut + trailing_blanks)
         hist_cut = min(hist_cut, new_cur_abs)
 
         prev_scrolled = self._scrolled_total
@@ -1980,6 +2054,7 @@ class Screen:
         """Clear all visible rows, margins, cursor, keyboard stack, and tabstops."""
         if self._on_mutate is not None:
             self._on_mutate(True)
+        self._sever_history_wrap()
         rows = len(self._rows)
         for r in self._rows:
             r.reset_blank(self._cols)

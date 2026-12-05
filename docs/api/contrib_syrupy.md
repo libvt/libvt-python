@@ -30,7 +30,7 @@ uninstalled or disabled via `-p no:syrupy`):
 
 See {doc}`../topics/testing` for using
 {func}`~libvt.testing.serialize_vt_snapshot` and {func}`~libvt.testing.vt_screen`
-without `syrupy`, or configuring project-wide `.ambr` scrubbers with
+without `syrupy`, or sharing row scrubbers with
 {meth}`VtSnapshotExtension.configure <libvt.contrib.syrupy.VtSnapshotExtension.configure>`.
 
 ## Fixture
