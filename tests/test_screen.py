@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import collections.abc
+import copy
 import gc
+import pickle
 import random
 import sys
 import time
@@ -1266,3 +1268,85 @@ def test_row_view_runs_fast_paths_match_frozen_row() -> None:
     r_distinct_ext_runs = RowView(r_distinct_ext).runs
     assert len(r_distinct_ext_runs) == 2
     assert r_distinct_ext_runs[0].text == "ab日"
+
+
+def test_row_and_region_views_reject_public_mutation_and_support_copy_pickle() -> None:
+    """Read-only grid views reject public assignment/deletion and stay copyable."""
+    term = libvt.Terminal(rows=2, cols=6)
+    term.feed(b"hist0\r\nrow 1\r\nrow 2")
+    snap = term.committed
+
+    for row in (term.screen[0], snap[0]):
+        assert not hasattr(row, "__dict__")
+        with pytest.raises(AttributeError):
+            row.text = "mutated"  # ty: ignore[invalid-assignment]
+        with pytest.raises(AttributeError):
+            del row.text  # ty: ignore[invalid-assignment]
+        for attr in (
+            "columns",
+            "used",
+            "text_used",
+            "full_row",
+            "wrapped",
+            "text",
+            "display_text",
+            "runs",
+            "extra_attr",
+        ):
+            with pytest.raises(AttributeError):
+                setattr(row, attr, None)
+            with pytest.raises(AttributeError):
+                delattr(row, attr)
+
+    frozen_row = snap[0]
+    assert copy.copy(frozen_row) == frozen_row
+    assert copy.deepcopy(frozen_row) == frozen_row
+    assert pickle.loads(pickle.dumps(frozen_row)) == frozen_row
+
+    for region in (term.screen[0:2, 0:4], snap[0:2, 0:4], snap.viewport(offset=1)):
+        assert not hasattr(region, "__dict__")
+        with pytest.raises(AttributeError):
+            region.rows = 1  # ty: ignore[invalid-assignment]
+        with pytest.raises(AttributeError):
+            del region.rows  # ty: ignore[invalid-assignment]
+        for attr in (
+            "columns",
+            "rows",
+            "cols",
+            "lines",
+            "display_lines",
+            "text",
+            "unwrapped_text",
+            "extra_attr",
+        ):
+            with pytest.raises(AttributeError):
+                setattr(region, attr, None)
+            with pytest.raises(AttributeError):
+                delattr(region, attr)
+
+    frozen_region = snap[0:2, 0:4]
+    assert copy.copy(frozen_region).lines == frozen_region.lines
+    assert copy.deepcopy(frozen_region).lines == frozen_region.lines
+    assert pickle.loads(pickle.dumps(frozen_region)).lines == frozen_region.lines
+
+    hist = snap.history
+    missing_attr = "extra_attr"
+    with pytest.raises(AttributeError):
+        setattr(hist, missing_attr, None)
+    with pytest.raises(AttributeError):
+        delattr(hist, missing_attr)
+    assert copy.copy(hist) == hist
+    assert copy.deepcopy(hist) == hist
+    assert pickle.loads(pickle.dumps(hist)) == hist
+
+    cell = snap[0, 0]
+    with pytest.raises(AttributeError):
+        del cell.text  # ty: ignore[invalid-assignment]
+    assert copy.copy(cell) == cell
+    assert pickle.loads(pickle.dumps(cell)) == cell
+
+    cur = snap.cursor
+    with pytest.raises(AttributeError):
+        del cur.col  # ty: ignore[invalid-assignment]
+    assert copy.copy(cur) == cur
+    assert pickle.loads(pickle.dumps(cur)) == cur

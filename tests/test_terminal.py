@@ -48,7 +48,7 @@ from libvt.recorder import (
     TerminalRecorder,
     find_flight_recorder,
 )
-from libvt.screen import CursorShape, RowView, ScrollRegion, format_rows_text
+from libvt.screen import CursorShape, RowView, Screen, ScrollRegion, format_rows_text
 from libvt.style import AnsiColor, Hyperlink
 from libvt.terminal import (
     Formatter,
@@ -59,7 +59,7 @@ from libvt.terminal import (
     StopOn,
     SyncToken,
 )
-from libvt.testing import format_flight_recorder
+from libvt.testing import format_flight_recorder, serialize_vt_snapshot
 
 
 class TmuxVersionCase(t.NamedTuple):
@@ -364,7 +364,7 @@ def test_formatters_bce_xss_and_snapshot_immutability() -> None:
     assert snap.to_dict()["rows"] == 2
 
     with pytest.raises(AttributeError):
-        snap.title = "mutated"
+        snap.title = "mutated"  # ty: ignore[invalid-assignment]
     with pytest.raises(TypeError):
         t.cast("dict[str, object]", snap.program_statuses)["x"] = None
 
@@ -2273,3 +2273,108 @@ def test_strided_memoryview_buffer_and_snapshot_format_profile_default() -> None
     vt_default = snap.format(OutputFormat.VT, profile=DEFAULT_PROFILE)
     assert "\x1b]10;rgb:0c0c/2222/3838\x1b\\" in vt_default
     assert "\x1b]11;rgb:c8c8/d2d2/dcdc\x1b\\" in vt_default
+
+
+def test_snapshot_rejects_attribute_deletion_and_keeps_cached_frames_intact() -> None:
+    """Reject attribute deletion on cached and held snapshots and sibling tokens."""
+    term = libvt.Terminal(rows=1, cols=4)
+    term.feed(b"A")
+    frame = term.committed
+    expected_box = (
+        "size=4x1 cursor=(0,1,vis=True) alt=False modes=[]\n┌────┐\n│A   │\n└────┘"
+    )
+    expected_after_box = (
+        "size=4x1 cursor=(0,1,vis=True) alt=False modes=[]\n┌────┐\n│B   │\n└────┘"
+    )
+    assert serialize_vt_snapshot(frame) == expected_box
+
+    with pytest.raises(AttributeError, match="cannot delete 'cursor'"):
+        del frame.cursor  # ty: ignore[invalid-assignment]
+    assert term.committed is frame
+    assert term.snapshot() is frame
+    assert serialize_vt_snapshot(term) == expected_box
+    assert frame.to_dict()["cursor"]["col"] == 1
+    assert frame.format(OutputFormat.PLAIN) == "A"
+    assert frame.unwrapped_text == "A"
+
+    # Reject assignment and deletion across every slot, property, and unknown name.
+    assert not hasattr(frame, "__dict__")
+    assert not hasattr(frame, "_frozen")
+    assert not dataclasses.is_dataclass(Snapshot)
+    for attr in (
+        *Snapshot.__slots__,
+        "rows",
+        "cols",
+        "lines",
+        "display_lines",
+        "text",
+        "unwrapped_text",
+        "history",
+        "profile",
+        "scrolled_total",
+        "evicted_total",
+        "nonexistent_attr",
+    ):
+        with pytest.raises(AttributeError, match="Snapshot is immutable"):
+            delattr(frame, attr)
+        with pytest.raises(AttributeError, match="Snapshot is immutable"):
+            setattr(frame, attr, None)
+    assert term.committed is frame
+    assert serialize_vt_snapshot(term) == expected_box
+    assert frame.unwrapped_text == "A"
+
+    # ?2026 synchronized hold keeps both held committed and live snapshots intact.
+    term.feed(b"\x1b[?2026h\x1b[2J\x1b[HB")
+    held = term.committed
+    live = term.snapshot()
+    assert held is not live
+    for target, expected_line in ((held, "A"), (live, "B")):
+        with pytest.raises(AttributeError, match="cannot delete 'cursor'"):
+            del target.cursor  # ty: ignore[invalid-assignment]
+        with pytest.raises(AttributeError, match="cannot assign 'cursor'"):
+            target.cursor = target.cursor  # ty: ignore[invalid-assignment]
+        assert target.lines == (expected_line,)
+    assert term.committed is held
+    assert term.snapshot() is live
+    assert serialize_vt_snapshot(term) == expected_box
+
+    term.feed(b"\x1b[?2026l")
+    committed_after = term.committed
+    with pytest.raises(AttributeError, match="cannot delete 'cursor'"):
+        del committed_after.cursor  # ty: ignore[invalid-assignment]
+    assert term.committed is committed_after
+    assert serialize_vt_snapshot(term) == expected_after_box
+    assert serialize_vt_snapshot(frame) == expected_box
+    assert serialize_vt_snapshot(held) == expected_box
+
+    # Subsequent mutations stay isolated from previously captured snapshots.
+    term.feed(b"C")
+    assert serialize_vt_snapshot(committed_after) == expected_after_box
+    assert term.committed.lines == ("BC",)
+    assert term.committed.cursor.col == 2
+
+    # Sibling Screen.snapshot() caller shares Snapshot's immutability and CoW rules.
+    scr = Screen(rows=1, cols=4)
+    scr.put_text(0, 0, "S")
+    scr_snap = scr.snapshot()
+    with pytest.raises(AttributeError, match="cannot delete 'cursor'"):
+        del scr_snap.cursor  # ty: ignore[invalid-assignment]
+    scr.put_text(0, 0, "X")
+    assert scr_snap.lines == ("S",)
+    assert scr.lines == ("X",)
+
+    # Sibling SyncToken and ScreenDelta reject deletion and preserve copy/pickle.
+    tok = term.sync_token()
+    with pytest.raises(AttributeError, match="cannot delete attribute '_state'"):
+        del tok._state  # ty: ignore[invalid-assignment]
+    assert copy.copy(tok) is tok
+    assert copy.deepcopy(tok) is tok
+    assert pickle.loads(pickle.dumps(tok)) == tok
+
+    delta = term.changes_since(tok)
+    with pytest.raises(AttributeError):
+        del delta.snapshot  # ty: ignore[invalid-assignment]
+    with pytest.raises(AttributeError):
+        delattr(delta, "dirty_rows")
+    assert delta.snapshot is term.snapshot()
+    assert copy.copy(delta) == delta

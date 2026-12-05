@@ -26,6 +26,15 @@ directly. {func}`~libvt.modes.is_private_mode_supported` exposes profile mode
 support queries, and {class}`~libvt.snapshot.SnapshotDict` types the dictionary
 returned by {meth}`~libvt.snapshot.Snapshot.to_dict`.
 
+### Fixes
+
+#### Reject attribute deletion on snapshots (#198)
+
+Deleting an attribute on {class}`~libvt.snapshot.Snapshot` now raises
+{exc}`AttributeError`, keeping cached frames returned by
+{attr}`~libvt.terminal.Terminal.committed` and
+{meth}`~libvt.terminal.Terminal.snapshot` intact for subsequent readers.
+
 ### Documentation
 
 #### Document working and committed assertion frames
