@@ -1814,6 +1814,8 @@ async def open_pty(
     ------
     NotImplementedError
         On platforms lacking POSIX ``pty.openpty()`` (Windows).
+    TypeError
+        If *argv* is a bare string. Use ``[executable]`` for one command.
     ValueError
         If *argv*, dimensions, *tty_mode*, *sync_timeout*, or buffer sizes are
         invalid.
@@ -1823,6 +1825,9 @@ async def open_pty(
     if sys.platform == "win32":
         msg = "open_pty requires POSIX pty.openpty()"
         raise NotImplementedError(msg)
+    if isinstance(argv, str):
+        msg = "argv must be a sequence of strings such as [executable]"
+        raise TypeError(msg)
     if not argv:
         msg = "argv must not be empty"
         raise ValueError(msg)

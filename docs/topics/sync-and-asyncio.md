@@ -57,6 +57,10 @@ into a terminal and drives outbound input over an optional writer.
 {class}`~libvt.aio.AsyncSession` protocol (`terminal`, `eof`, `send`,
 `send_event`, `send_key`, `paste`, `drain`, `wait_for`, `aclose`).
 
+Pass the executable and its arguments as a sequence, for example
+`open_pty([sys.executable, "-i"])`. For an executable with no arguments,
+pass `open_pty([executable])`.
+
 ### Waiting for screen state
 
 {meth}`AsyncTerminalStream.wait_for() <libvt.aio.AsyncTerminalStream.wait_for>`
