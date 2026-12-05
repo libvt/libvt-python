@@ -5112,8 +5112,18 @@ class Terminal:
                     self._saved_primary = self._capture_saved_cursor()
                     self._has_alt_saved = True
                 self._single_shift = None
-                self._screens.alternate.reset()
-                self._screens.alternate._cur_visible = cur_vis
+                alternate = self._screens.alternate
+                alternate.reset()
+                if self._profile.screen.alternate_entry_preserves_cursor:
+                    primary = self._screens.primary
+                    self._set_cursor(
+                        alternate,
+                        primary._cur_row,
+                        primary._cur_col,
+                        pending_wrap=primary._pending_wrap,
+                        clear_cluster=False,
+                    )
+                alternate._cur_visible = cur_vis
                 self._saved_alt = _SavedCursor(g_sets=def_g)
                 self._screens.active_is_alt = True
                 self._epoch += 1

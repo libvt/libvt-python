@@ -14,6 +14,12 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### Alternate-screen entry with the tmux profile (#119)
+
+The tmux profile carries the current cursor, including pending wrap,
+into the blank alternate screen. Send `CSI H` after entering if the
+application draws from the top left.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

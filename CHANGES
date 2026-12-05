@@ -20,6 +20,13 @@ includes the preceding graphic for REP, the active grapheme, and the
 partial UTF-8 prefix. These fields describe continuity beyond the
 captured frame.
 
+#### Keep the tmux cursor when entering the alternate screen (#173)
+
+A terminal using {func}`~libvt.contrib.tmux.profile.tmux_profile` carries
+the cursor position and pending wrap into the blank alternate screen
+on `?47h`, `?1047h`, and `?1049h`. Custom profiles can set
+{attr}`~libvt.config.ScreenBehavior.alternate_entry_preserves_cursor`.
+
 ### Development
 
 #### Design review and issue skills (#155)

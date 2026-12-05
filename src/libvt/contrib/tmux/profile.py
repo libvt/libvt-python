@@ -92,6 +92,9 @@ def tmux_profile(
 ) -> Profile:
     r"""Build a version-specific ``tmux`` inner-pane :class:`~libvt.config.Profile`.
 
+    The profile carries the current cursor, including pending wrap, into
+    the blank alternate screen on ``?47h``, ``?1047h``, and ``?1049h``.
+
     Parameters
     ----------
     version : tuple[int, int] | str
@@ -167,6 +170,7 @@ def tmux_profile(
             declrmm_enabled=False,
             xtsave_enabled=False,
             separate_alt_save_cursor=True,
+            alternate_entry_preserves_cursor=True,
             ris_alt_screen=RisAltScreenBehavior.KEEP_ACTIVE_SCREEN,
             allow_esc_k_title=True,
             sixel_erase_policy="cell_mask" if at_least_3_9 else "whole_image",

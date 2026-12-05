@@ -666,6 +666,80 @@ def test_bce_strips_hyperlink_su_history_and_vt_formatter_roundtrip() -> None:
     assert d_bot2[1, 2].style.bg == AnsiColor.GREEN
 
 
+@pytest.mark.parametrize("mode", [47, 1047, 1049])
+@pytest.mark.parametrize(
+    ("cols", "primary", "incoming_cursor", "painted", "outgoing_cursor", "wrap"),
+    [
+        (6, "\x1b[2;3HA", (1, 3, False), ("", "   B", ""), (1, 4, False), False),
+        (4, "\x1b[2;1Hab日", (1, 3, True), ("", "", "B"), (2, 1, False), True),
+        (
+            4,
+            "\x1b[?7l\x1b[2;4HA",
+            (1, 3, False),
+            ("", "   B", ""),
+            (1, 3, False),
+            False,
+        ),
+        (1, "\x1b[2;1HA", (1, 0, True), ("", "", "B"), (2, 0, True), True),
+    ],
+)
+def test_tmux_alternate_entry_preserves_active_cursor(
+    mode: int,
+    cols: int,
+    primary: str,
+    incoming_cursor: tuple[int, int, bool],
+    painted: tuple[str, ...],
+    outgoing_cursor: tuple[int, int, bool],
+    wrap: bool,
+) -> None:
+    """Carry the native insertion point into an empty alternate screen."""
+    term = libvt.Terminal(rows=3, cols=cols, profile=tmux_profile("3.4"))
+    term.feed_str(primary)
+    original = term.committed
+    entry = f"\x1b[?{mode}h"
+    term.feed_str(entry)
+    entering = term.committed
+    assert entering.active_is_alt and entering.lines == ("", "", "")
+    assert (
+        entering.cursor.row,
+        entering.cursor.col,
+        entering.cursor.pending_wrap,
+    ) == incoming_cursor
+
+    term.feed(b"\x1b[32mB\x1b[0m")
+    term.feed_str(entry)
+    rendered = term.committed
+    assert rendered.lines == painted
+    assert (
+        rendered.cursor.row,
+        rendered.cursor.col,
+        rendered.cursor.pending_wrap,
+    ) == outgoing_cursor
+    assert rendered[1].wrapped is wrap
+    row = outgoing_cursor[0]
+    assert rendered[row, painted[row].index("B")].style.fg is AnsiColor.GREEN
+
+    term.feed_str(f"\x1b[?{mode}l")
+    assert not term.committed.active_is_alt
+    assert tuple(term.committed.viewport()) == tuple(original.viewport())
+
+
+@pytest.mark.parametrize("mode", [47, 1047, 1049])
+def test_alternate_explicit_home_and_default_profile(mode: int) -> None:
+    """An explicit CUP homes tmux, and the default profile enters at home."""
+    for term in (
+        libvt.Terminal(rows=3, cols=6, profile=tmux_profile()),
+        libvt.Terminal(rows=3, cols=6),
+    ):
+        term.feed_str(f"\x1b[2;3HA\x1b[?{mode}h")
+        if term.profile == tmux_profile():
+            term.feed(b"\x1b[H")
+        else:
+            assert (term.cursor.row, term.cursor.col) == (0, 0)
+        term.feed(b"B")
+        assert term.committed.lines == ("B", "", "")
+
+
 def test_profile_decstr_decsc_declrmm_and_top_margin_history() -> None:
     """``DEFAULT`` vs ``TMUX_PROFILE`` split ``DECSTR``, ``DECSC``, and ``?69``."""
     # 1. DECSTR on DEFAULT / XTERM resets only VT510 soft-reset state.
