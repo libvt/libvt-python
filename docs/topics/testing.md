@@ -179,6 +179,55 @@ styles: ['  r0[0..10]: fg=green'] -> ['  r0[0..10]: fg=red']
 
 ---
 
+## Direct FIRE tests
+
+Run the Fidelity, Isolation, Recovery, and Evidence (FIRE) cases from a
+libvt checkout.
+
+```console
+$ uv run pytest tests/test_fire.py
+```
+
+These cases drive `Terminal.feed()` in memory with fresh terminals. Pytest
+runs each case twice, feeding one action at a time and one byte at a time.
+Both runs read state after the same bytes, without a timer or PTY.
+
+CUP places the cursor at wire position (2, 4). CUD moves it two rows down.
+Subtract one from each wire coordinate to get libvt's zero-based position.
+[ECMA-48, fifth edition, §§8.3.19 and 8.3.21][fire-ecma48]
+
+```python
+>>> from libvt import Terminal
+>>> terminal = Terminal(rows=6, cols=9)
+>>> terminal.feed(b"\x1b[2;4H")
+>>> terminal.feed(b"\x1b[2B")
+>>> terminal.cursor.row, terminal.cursor.col
+(3, 3)
+```
+
+The publication case erases `base` and prints `è` during a synchronized
+update. The working row changes immediately. The committed row changes on
+release. A cursor query returns `1b5b313b3252` once (row 1, column 2 in
+wire coordinates). The saved snapshot and a second terminal retain their
+original contents. [Synchronized output][fire-sync]
+[ECMA-48, §§8.3.14, 8.3.15, 8.3.35 and 8.3.41][fire-ecma48]
+
+The recovery case rebuilds a replica when a token belongs to another terminal
+and again after an alternate-screen cycle. Start from the new token to apply
+the next change to the replica. [XTerm alternate-screen mode][fire-xterm]
+{meth}`~libvt.terminal.Terminal.changes_since`
+
+Changing the CUD count to one reports only `cursor_after_move`. Omitting the
+release reports only `committed_after_release`. Pytest prints expected and
+observed values under the failing case and feed schedule. The test file
+contains the input bytes and expected values.
+
+[fire-ecma48]: https://ecma-international.org/wp-content/uploads/ECMA-48_5th_edition_june_1991.pdf
+[fire-sync]: https://contour-terminal.org/vt-extensions/synchronized-output/
+[fire-xterm]: https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-The-Alternate-Screen-Buffer
+
+---
+
 ## Pytest plugin (`libvt.pytest_plugin`)
 
 Install `libvt[pytest]` when running under
