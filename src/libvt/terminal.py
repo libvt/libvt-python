@@ -10,28 +10,20 @@ import dataclasses
 import encodings.cp437
 import enum
 import functools
-import html
 import itertools
 import os
 import re
-import types
 import typing as t
 import urllib.parse
 from dataclasses import dataclass
 
 from libvt._grid import (
-    _EMPTY_FROZEN_HISTORY,
     _PEN_BASE_MASK,
     _PEN_BG_MASK,
-    FrozenRow,
-    RowLike,
     _CellExt,
-    _FrozenHistory,
-    _Row,
     make_cell_ext,
     pack_pen_base,
     raw_width_bits,
-    unpack_style,
 )
 from libvt._ucd import (
     CLUSTER_NONE,
@@ -45,6 +37,7 @@ from libvt._ucd import (
     step_cluster,
     ucd_lookup,
 )
+from libvt._util import _byte_view, _parse_ascii_int, _parse_ascii_uint
 from libvt.config import (
     DEFAULT_LIMITS,
     DEFAULT_OSC7_HOSTS,
@@ -92,7 +85,13 @@ from libvt.events import (
     WorkingDirectoryChanged,
 )
 from libvt.exc import ProtocolError
-from libvt.graphics import ImageMeta, ImagePlacement
+from libvt.format import (
+    Formatter,
+    OutputFormat,
+    _format_osc_rgb,
+    _style_to_sgr,
+    _VtPen,
+)
 from libvt.input import InputEvent, KittyKeyboardFlags, encode_input
 from libvt.modes import (
     ALT_SCREEN_MODES,
@@ -107,9 +106,6 @@ from libvt.parser import (
     Parser,
     ParserEncoding,
     ParserState,
-    _byte_view,
-    _parse_ascii_int,
-    _parse_ascii_uint,
     parse_sgr,
 )
 from libvt.screen import (
@@ -121,26 +117,30 @@ from libvt.screen import (
     Screen,
     ScreenSet,
     ScrollRegion,
-    _format_display_row,
-    _HistoryView,
-    _row_groups,
-    _unwrapped_rows,
-    format_rows_text,
-    slice_grid,
+)
+from libvt.snapshot import (
+    ResyncReason,
+    ScreenDelta,
+    Snapshot,
+    SnapshotDict,
+    SyncToken,
+    SyncView,
+    _make_snapshot,
+    _make_sync_token,
+    _SyncState,
 )
 from libvt.status import ProgramStatus, ProgramStatusStore
 from libvt.style import (
-    DEFAULT_APPEARANCE,
     DEFAULT_STYLE,
-    AnsiColor,
     Appearance,
-    Color,
     Hyperlink,
     IndexedColor,
     Style,
-    UnderlineStyle,
     _resolve_color_rgb,
 )
+
+if t.TYPE_CHECKING:
+    from libvt.graphics import ImageMeta, ImagePlacement
 
 # DEC Special Graphics ('0') mapping for 0x5F..0x7E (VT100 / xterm / tmux tty-acs.c).
 _DEC_SPECIAL_GRAPHICS = str.maketrans(
@@ -186,7 +186,6 @@ _CP437_HIGH_CHARSET = str.maketrans(
     {chr(i): encodings.cp437.decoding_table[i] for i in range(0xA0, 0x100)},
 )
 
-_SAFE_URI_PREFIXES = ("https://", "http://", "mailto:")
 _PRINT_ASCII_RE = re.compile(rb"[\x20-\x7e]+")
 _STR_BODY_UTF8_RE = re.compile(rb"[^\x07\x18\x1a\x1b\x7f]+")
 _STR_BODY_LATIN1_RE = re.compile(rb"[^\x07\x18\x1a\x1b\x7f\x80-\x9f]+")
@@ -215,267 +214,6 @@ _TERMINAL_IDS = _TerminalIdAllocator()
 
 def _alloc_terminal_id() -> int:
     return _TERMINAL_IDS.alloc()
-
-
-#: Buffer view selector for :meth:`Terminal.sync_token` and incremental deltas.
-type SyncView = t.Literal["working", "committed"]
-
-
-class ResyncReason(enum.StrEnum):
-    """Reason :meth:`Terminal.changes_since` emitted a full resynchronization."""
-
-    #: Incremental delta; cached consumer state remains valid.
-    NONE = "none"
-    #: No prior :class:`SyncToken` was supplied (`token=None`).
-    INITIAL = "initial"
-    #: Token belonged to another :class:`Terminal` or different ``view``.
-    TERMINAL_MISMATCH = "terminal_mismatch"
-    #: Terminal resized, reset, switched screens, or rewrote retained history.
-    EPOCH_CHANGED = "epoch_changed"
-    #: Scrollback evicted rows older than the caller's previous watermark.
-    HISTORY_EVICTED = "history_evicted"
-
-
-@dataclass(frozen=True, slots=True)
-class _SyncState:
-    terminal_id: int
-    view: SyncView
-    epoch: int
-    revision: int
-    scrolled_total: int
-    evicted_total: int
-    history_clear_at: int
-    history_clear_seq: int
-    cursor: Cursor
-    modes: frozenset[Mode]
-    title: str
-    cwd: str
-    cwd_uri: str = ""
-    aux_revision: int = 0
-    graphics_revision: int = 0
-    appearance_revision: int = 0
-
-
-def _make_sync_token(state: _SyncState) -> SyncToken:
-    tok = object.__new__(SyncToken)
-    object.__setattr__(tok, "_state", state)
-    return tok
-
-
-class SyncToken:
-    r"""Opaque per-:class:`Terminal` watermark passed to :meth:`Terminal.changes_since`.
-
-    Compare tokens with ``==`` and store them in sets or dictionaries via
-    :func:`hash`; obtain instances from :meth:`Terminal.sync_token` or
-    :attr:`ScreenDelta.token`.
-
-    Examples
-    --------
-    >>> from libvt.terminal import Terminal
-    >>> term = Terminal(rows=2, cols=12)
-    >>> tok0 = term.sync_token()
-    >>> term.feed(b"status: ok")
-    >>> delta = term.changes_since(tok0)
-    >>> delta.dirty_rows, delta.snapshot.lines
-    ((0,), ('status: ok', ''))
-    """
-
-    __slots__ = ("_state",)
-    _state: _SyncState
-
-    def __new__(cls, *args: object, **kwargs: object) -> t.NoReturn:
-        """Disallow direct construction; call :meth:`Terminal.sync_token`."""
-        msg = "SyncToken cannot be instantiated directly; call Terminal.sync_token()"
-        raise TypeError(msg)
-
-    def __setattr__(self, name: str, value: object) -> t.NoReturn:
-        """Disallow attribute mutation on immutable tokens."""
-        msg = f"cannot assign to attribute {name!r} on immutable SyncToken"
-        raise AttributeError(msg)
-
-    def __delattr__(self, name: str) -> t.NoReturn:
-        """Disallow attribute deletion on immutable tokens."""
-        msg = f"cannot delete attribute {name!r} on immutable SyncToken"
-        raise AttributeError(msg)
-
-    def __eq__(self, other: object) -> bool:
-        """Return ``True`` when *other* captures the identical watermark state."""
-        if self is other:
-            return True
-        if not isinstance(other, SyncToken):
-            return NotImplemented
-        return self._state == other._state
-
-    def __hash__(self) -> int:
-        """Return hash of the captured watermark state."""
-        return hash(self._state)
-
-    def __repr__(self) -> str:
-        """Return compact opaque representation."""
-        st = self._state
-        return f"SyncToken(view={st.view!r}, epoch={st.epoch}, revision={st.revision})"
-
-    def __copy__(self) -> SyncToken:
-        """Return ``self`` (immutable value)."""
-        return self
-
-    def __deepcopy__(self, memo: dict[int, object]) -> SyncToken:
-        """Return ``self`` (immutable value)."""
-        return self
-
-    def __reduce__(
-        self,
-    ) -> tuple[collections.abc.Callable[[_SyncState], SyncToken], tuple[_SyncState]]:
-        """Serialize token state for :mod:`pickle`."""
-        return (_make_sync_token, (self._state,))
-
-
-@dataclass(frozen=True, slots=True)
-class ScreenDelta:
-    """Multi-consumer incremental screen update from :meth:`Terminal.changes_since`.
-
-    Attributes
-    ----------
-    token : SyncToken
-        New watermark representing *snapshot*.
-    from_token : SyncToken | None
-        Previous watermark supplied by the caller.
-    resync_reason : ResyncReason
-        ``ResyncReason.NONE`` for an incremental delta, or the reason a full
-        resynchronization was required.
-    viewport_scroll_up : int
-        Count of rows the primary viewport scrolled up into history since
-        *from_token* (``0`` on full resync or non-history scroll).
-    dirty_rows : tuple[int, ...]
-        Sorted zero-based viewport row indices modified after shifting the
-        previous viewport upward by :attr:`viewport_scroll_up`.
-    new_history : collections.abc.Sequence[RowView]
-        Newly sealed scrollback rows appended since *from_token*, ordered
-        oldest to newest.
-    history_evicted : int
-        Count of oldest scrollback rows evicted by scrollback capacity since
-        *from_token* when :attr:`history_cleared` is ``False``.
-    history_cleared : bool
-        ``True`` when ``ED 3`` cleared scrollback since *from_token*.
-    cursor_changed : bool
-        ``True`` when cursor position, visibility, shape, or ``pending_wrap``
-        changed.
-    modes_changed : bool
-        ``True`` when enabled ANSI/DEC modes changed.
-    metadata_changed : bool
-        ``True`` when ``title`` or ``cwd`` changed.
-    graphics_changed : bool
-        ``True`` when ``SIXEL`` or Kitty placements mutated.
-    appearance_changed : bool
-        ``True`` when :attr:`Snapshot.appearance` (theme scheme, default RGBs,
-        ``OSC 4`` palette overrides, or ``?5`` reverse video) changed.
-    snapshot : Snapshot
-        Immutable target :class:`Snapshot` corresponding to :attr:`token`.
-    """
-
-    token: SyncToken
-    from_token: SyncToken | None
-    resync_reason: ResyncReason
-    viewport_scroll_up: int
-    dirty_rows: tuple[int, ...]
-    new_history: collections.abc.Sequence[RowView]
-    history_evicted: int
-    history_cleared: bool
-    cursor_changed: bool
-    modes_changed: bool
-    metadata_changed: bool
-    graphics_changed: bool
-    snapshot: Snapshot
-    appearance_changed: bool = False
-
-    @property
-    def full_resync(self) -> bool:
-        """Return ``True`` when the consumer must replace cached state."""
-        return self.resync_reason is not ResyncReason.NONE
-
-    @property
-    def has_changes(self) -> bool:
-        """Return ``True`` when any grid, history, cursor, mode, or metadata changed."""
-        return (
-            self.full_resync
-            or self.viewport_scroll_up > 0
-            or bool(self.dirty_rows)
-            or bool(self.new_history)
-            or self.history_evicted > 0
-            or self.history_cleared
-            or self.cursor_changed
-            or self.modes_changed
-            or self.metadata_changed
-            or self.graphics_changed
-            or self.appearance_changed
-        )
-
-    def apply_lines(self, history: list[str], viewport: list[str]) -> None:
-        r"""Apply this delta in place to mutable *history* and *viewport* line lists.
-
-        Parameters
-        ----------
-        history : list[str]
-            Cached scrollback text lines maintained by the consumer.
-        viewport : list[str]
-            Cached visible-viewport text lines maintained by the consumer.
-
-        Examples
-        --------
-        >>> from libvt.terminal import Terminal
-        >>> term = Terminal(rows=2, cols=10)
-        >>> hist, view = [], []
-        >>> d0 = term.changes_since(None)
-        >>> d0.apply_lines(hist, view)
-        >>> term.feed(b"row 1\r\nrow 2\r\nrow 3")
-        >>> term.changes_since(d0.token).apply_lines(hist, view)
-        >>> hist, view
-        (['row 1'], ['row 2', 'row 3'])
-        """
-        if self.full_resync or len(viewport) != self.snapshot.rows:
-            history[:] = [r.text for r in self.snapshot.history]
-            viewport[:] = list(self.snapshot.lines)
-            return
-        if self.history_cleared:
-            history.clear()
-        elif self.history_evicted > 0:
-            del history[: self.history_evicted]
-        if self.new_history:
-            history.extend(r.text for r in self.new_history)
-        if self.viewport_scroll_up > 0:
-            shift = min(len(viewport), self.viewport_scroll_up)
-            del viewport[:shift]
-            viewport.extend([""] * shift)
-        for r_idx in self.dirty_rows:
-            viewport[r_idx] = self.snapshot[r_idx].text
-
-    def apply_rows(self, history: list[RowView], viewport: list[RowView]) -> None:
-        """Apply this delta in place to mutable *history* and *viewport* row views.
-
-        Parameters
-        ----------
-        history : list[RowView]
-            Cached scrollback :class:`~libvt.screen.RowView` entries.
-        viewport : list[RowView]
-            Cached visible :class:`~libvt.screen.RowView` entries.
-        """
-        if self.full_resync or len(viewport) != self.snapshot.rows:
-            history[:] = list(self.snapshot.history)
-            viewport[:] = [self.snapshot[r] for r in range(self.snapshot.rows)]
-            return
-        if self.history_cleared:
-            history.clear()
-        elif self.history_evicted > 0:
-            del history[: self.history_evicted]
-        if self.new_history:
-            history.extend(self.new_history)
-        if self.viewport_scroll_up > 0:
-            shift = min(len(viewport), self.viewport_scroll_up)
-            del viewport[:shift]
-            base = len(viewport)
-            viewport.extend([self.snapshot[base + i] for i in range(shift)])
-        for r_idx in self.dirty_rows:
-            viewport[r_idx] = self.snapshot[r_idx]
 
 
 class StopOn(enum.IntFlag):
@@ -511,17 +249,6 @@ class StepResult:
 
     offset: int
     stopped_on: StopOn
-
-
-class OutputFormat(enum.StrEnum):
-    """Export target formats supported by :class:`Formatter`."""
-
-    #: Right-trimmed plain text without escape sequences.
-    PLAIN = "plain"
-    #: ANSI/DEC VT stream with the active viewport, pen, and modes.
-    VT = "vt"
-    #: Self-contained ``<pre>`` HTML fragment with ``<span>`` SGR styling.
-    HTML = "html"
 
 
 class FlightRecorder:
@@ -561,18 +288,18 @@ class FlightRecorder:
 
     def record(self, data: collections.abc.Buffer) -> None:
         """Append *data*, retaining at most ``max_bytes`` trailing bytes."""
-        mv = _byte_view(data)
-        n = len(mv)
-        if n == 0:
-            return
-        self._total_bytes += n
-        if n >= self._max_bytes:
-            self._buf[:] = mv[n - self._max_bytes :]
-            return
-        overflow = len(self._buf) + n - self._max_bytes
-        if overflow > 0:
-            del self._buf[:overflow]
-        self._buf.extend(mv)
+        with _byte_view(data) as mv:
+            n = len(mv)
+            if n == 0:
+                return
+            self._total_bytes += n
+            if n >= self._max_bytes:
+                self._buf[:] = mv[n - self._max_bytes :]
+                return
+            overflow = len(self._buf) + n - self._max_bytes
+            if overflow > 0:
+                del self._buf[:overflow]
+            self._buf.extend(mv)
 
     def tail(self, max_bytes: int = 256) -> bytes:
         """Return up to *max_bytes* of the most recently recorded input bytes."""
@@ -621,1186 +348,6 @@ class _SavedCursor:
     gl: int = 0
     single_shift: int | None = None
     protected: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class _VtPen:
-    style: Style = DEFAULT_STYLE
-    hyperlink: Hyperlink | None = None
-    protected: bool = False
-
-
-_DEFAULT_VT_PEN = _VtPen()
-
-
-def _make_snapshot(
-    *,
-    rows: tuple[_Row, ...],
-    history: _FrozenHistory | collections.abc.Sequence[FrozenRow] = (
-        _EMPTY_FROZEN_HISTORY
-    ),
-    cols: int,
-    cursor: Cursor,
-    scroll_region: ScrollRegion,
-    title: str,
-    cwd: str,
-    cwd_uri: str = "",
-    modes: frozenset[Mode],
-    active_is_alt: bool,
-    prompt_zones: tuple[PromptZone, ...],
-    program_status: ProgramStatus | None,
-    program_statuses: collections.abc.Mapping[str, ProgramStatus],
-    generation: int,
-    appearance: Appearance = DEFAULT_APPEARANCE,
-    images: collections.abc.Mapping[int, ImageMeta] | None = None,
-    placements: tuple[ImagePlacement, ...] = (),
-    scrolled_total: int | None = None,
-    evicted_total: int | None = None,
-    profile: Profile = DEFAULT_PROFILE,
-    pen: _VtPen = _DEFAULT_VT_PEN,
-) -> Snapshot:
-    snap = object.__new__(Snapshot)
-    object.__setattr__(snap, "_frozen", False)
-    snap._rows = rows
-    hist_obj = _FrozenHistory.from_sequence(history)
-    snap._history = hist_obj
-    snap._cols = cols
-    snap._profile = profile
-    snap._scroll_region = scroll_region
-    snap._vt_pen = pen
-    eff_scrolled = (
-        (0 if active_is_alt else len(hist_obj))
-        if scrolled_total is None
-        else scrolled_total
-    )
-    snap._scrolled_total = eff_scrolled
-    snap._evicted_total = (
-        (0 if active_is_alt else max(0, eff_scrolled - len(hist_obj)))
-        if evicted_total is None
-        else evicted_total
-    )
-    snap._unwrapped_text_cache = None
-    snap.cursor = cursor
-    snap.title = title
-    snap.cwd = cwd
-    snap.cwd_uri = cwd_uri
-    snap.modes = modes
-    snap.active_is_alt = active_is_alt
-    snap.prompt_zones = prompt_zones
-    snap.program_status = program_status
-    snap.program_statuses = types.MappingProxyType(dict(program_statuses))
-    snap.generation = generation
-    snap.appearance = appearance
-    snap.images = types.MappingProxyType(dict(images) if images is not None else {})
-    snap.placements = placements
-    object.__setattr__(snap, "_frozen", True)
-    return snap
-
-
-class Snapshot:
-    r"""Immutable point-in-time capture of terminal screen, history, and metadata.
-
-    Obtain instances via :attr:`Terminal.committed` (tear-free across ``?2026``
-    synchronized frames) or :meth:`Terminal.snapshot` (immediate working
-    buffer). Once captured, a ``Snapshot`` never mutates when later bytes
-    arrive on the :class:`Terminal` and can be shared across threads without
-    locking.
-
-    Index ``snap[row]`` for a :class:`~libvt.screen.RowView`, ``snap[row, col]``
-    for an immutable :class:`~libvt.screen.Cell`, or ``snap[r0:r1, c0:c1]`` for
-    a rectangular :class:`~libvt.screen.RegionView`. Render a visual grid box
-    with :func:`~libvt.testing.format_screen_box` or include header metadata and
-    ``SGR`` spans with :func:`~libvt.testing.serialize_vt_snapshot`.
-
-    Attributes
-    ----------
-    cursor : Cursor
-        Zero-based cursor position, shape, visibility, and ``pending_wrap``.
-    title : str
-        Window title set via ``OSC 0`` / ``OSC 2``.
-    cwd : str
-        Local working directory accepted under ``Policy.osc7_hosts``.
-    cwd_uri : str
-        Raw ``OSC 7`` / ``OSC 9;9`` working directory URI.
-    modes : frozenset[Mode]
-        Enabled ANSI and DEC private modes.
-    active_is_alt : bool
-        ``True`` when the alternate screen buffer is active.
-    prompt_zones : tuple[PromptZone, ...]
-        Recorded primary-screen ``OSC 133`` semantic prompt zones (empty when
-        :attr:`active_is_alt` is ``True``).
-    program_status : ProgramStatus | None
-        Highest-urgency active ``OSC 7501`` / ``OSC 9;4`` status record.
-    program_statuses : collections.abc.Mapping[str, ProgramStatus]
-        Read-only mapping of active ``OSC 7501`` task records keyed by ``id``.
-    generation : int
-        Terminal mutation generation when this snapshot was captured.
-    appearance : Appearance
-        Committed theme scheme, default RGBs, palette overrides, and ``?5``
-        reverse-video state.
-    images : collections.abc.Mapping[int, ImageMeta]
-        Read-only mapping of stored ``SIXEL`` / Kitty :class:`ImageMeta` items.
-    placements : tuple[ImagePlacement, ...]
-        Immutable active + scrollback :class:`ImagePlacement` records.
-
-    Examples
-    --------
-    >>> from libvt.terminal import Terminal
-    >>> from libvt.testing import serialize_vt_snapshot
-    >>> term = Terminal(rows=2, cols=14)
-    >>> term.feed(b"\x1b[1;32mREADY\x1b[0m  api\r\n\x1b[7m> worker\x1b[0m")
-    >>> snap = term.committed
-    >>> print(serialize_vt_snapshot(snap))
-    size=14x2 cursor=(1,8,vis=True) alt=False modes=[]
-    ┌──────────────┐
-    │READY  api    │
-    │> worker      │
-    └──────────────┘
-    styles:
-      r0[0..5]: bold fg=green
-      r1[0..8]: reverse
-    >>> snap[0, 0].text, snap[0, 0].style.bold, snap[1, 0].style.reverse
-    ('R', True, True)
-    """
-
-    __slots__ = (
-        "_cols",
-        "_evicted_total",
-        "_frozen",
-        "_history",
-        "_profile",
-        "_rows",
-        "_scroll_region",
-        "_scrolled_total",
-        "_unwrapped_text_cache",
-        "_vt_pen",
-        "active_is_alt",
-        "appearance",
-        "cursor",
-        "cwd",
-        "cwd_uri",
-        "generation",
-        "images",
-        "modes",
-        "placements",
-        "program_status",
-        "program_statuses",
-        "prompt_zones",
-        "title",
-    )
-
-    _cols: int
-    _evicted_total: int
-    _frozen: bool
-    _history: _FrozenHistory
-    _profile: Profile
-    _rows: tuple[_Row, ...]
-    _scroll_region: ScrollRegion
-    _scrolled_total: int
-    _unwrapped_text_cache: str | None
-    _vt_pen: _VtPen
-    active_is_alt: bool
-    appearance: Appearance
-    cursor: Cursor
-    cwd: str
-    cwd_uri: str
-    generation: int
-    images: collections.abc.Mapping[int, ImageMeta]
-    modes: frozenset[Mode]
-    placements: tuple[ImagePlacement, ...]
-    program_status: ProgramStatus | None
-    program_statuses: collections.abc.Mapping[str, ProgramStatus]
-    prompt_zones: tuple[PromptZone, ...]
-    title: str
-
-    def __new__(cls, *args: object, **kwargs: object) -> t.NoReturn:
-        """Disallow direct construction; call :meth:`Terminal.snapshot`."""
-        msg = "Snapshot cannot be instantiated directly; call Terminal.snapshot()"
-        raise TypeError(msg)
-
-    def __setattr__(self, name: str, value: object) -> None:
-        """Reject attribute mutation once snapshot initialization completes."""
-        if getattr(self, "_frozen", False):
-            msg = f"Snapshot is immutable; cannot assign {name!r}"
-            raise AttributeError(msg)
-        object.__setattr__(self, name, value)
-
-    @property
-    def profile(self) -> Profile:
-        """Return the profile captured with this frame."""
-        return self._profile
-
-    @property
-    def rows(self) -> int:
-        """Return snapshot height in rows.
-
-        Examples
-        --------
-        >>> Terminal(rows=3, cols=10).committed.rows
-        3
-        """
-        return len(self._rows)
-
-    @property
-    def cols(self) -> int:
-        """Return snapshot width in columns.
-
-        Examples
-        --------
-        >>> Terminal(rows=3, cols=10).committed.cols
-        10
-        """
-        return self._cols
-
-    @property
-    def scrolled_total(self) -> int:
-        r"""Return monotonic count of rows scrolled off the active screen's top.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=2, cols=8)
-        >>> term.feed(b"a\r\nb\r\nc")
-        >>> term.committed.scrolled_total
-        1
-        """
-        return self._scrolled_total
-
-    @property
-    def evicted_total(self) -> int:
-        r"""Return count of scrollback rows evicted from the active screen.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=1, cols=8, scrollback=1)
-        >>> term.feed(b"a\r\nb\r\nc")
-        >>> term.committed.evicted_total
-        1
-        """
-        return self._evicted_total
-
-    def viewport_row(self, abs_row: int) -> int | None:
-        r"""Return zero-based viewport row for *abs_row*, or ``None``.
-
-        Parameters
-        ----------
-        abs_row : int
-            Monotonic absolute row coordinate (e.g.
-            :attr:`~libvt.events.PromptZone.abs_row` or
-            :attr:`~libvt.graphics.ImagePlacement.abs_row`).
-
-        Returns
-        -------
-        int | None
-            ``0 <= row < rows`` when *abs_row* is visible in this snapshot's
-            active viewport, else ``None``.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=2, cols=8)
-        >>> term.feed(b"r0\r\nr1\r\nr2")
-        >>> snap = term.committed
-        >>> snap.viewport_row(0), snap.viewport_row(1), snap.viewport_row(2)
-        (None, 0, 1)
-        """
-        if isinstance(abs_row, bool) or not isinstance(abs_row, int):
-            msg = f"abs_row must be int, got {type(abs_row).__name__}"
-            raise TypeError(msg)
-        rel = abs_row - self._scrolled_total
-        if 0 <= rel < len(self._rows):
-            return rel
-        return None
-
-    def at_abs(self, abs_row: int) -> RowView:
-        r"""Return :class:`~libvt.screen.RowView` at *abs_row* in history or viewport.
-
-        Parameters
-        ----------
-        abs_row : int
-            Monotonic absolute row coordinate.
-
-        Returns
-        -------
-        RowView
-            Immutable view of the row from scrollback or the active viewport.
-
-        Raises
-        ------
-        IndexError
-            When *abs_row* has been evicted from history or is out of range.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=2, cols=8)
-        >>> term.feed(b"hist\r\nvis1\r\nvis2")
-        >>> snap = term.committed
-        >>> snap.at_abs(0).text, snap.at_abs(2).text
-        ('hist', 'vis2')
-        """
-        if isinstance(abs_row, bool) or not isinstance(abs_row, int):
-            msg = f"abs_row must be int, got {type(abs_row).__name__}"
-            raise TypeError(msg)
-        if self.active_is_alt:
-            if 0 <= abs_row < len(self._rows):
-                return RowView(self._rows[abs_row])
-            msg = f"abs_row {abs_row} out of range for alternate screen"
-            raise IndexError(msg)
-        first_abs = self._scrolled_total - len(self._history)
-        if abs_row < first_abs:
-            msg = f"abs_row {abs_row} was evicted (earliest retained is {first_abs})"
-            raise IndexError(msg)
-        if abs_row < self._scrolled_total:
-            fr = self._history.at(abs_row - first_abs)
-            return RowView(fr, range(max(self._cols, fr.used)))
-        rel = abs_row - self._scrolled_total
-        if rel < len(self._rows):
-            return RowView(self._rows[rel])
-        msg = f"abs_row {abs_row} out of range"
-        raise IndexError(msg)
-
-    @property
-    def history(self) -> collections.abc.Sequence[RowView]:
-        r"""Return ``O(1)`` immutable :class:`RowView` sequence over scrollback rows.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=1, cols=10)
-        >>> term.feed(b"first\r\nsecond")
-        >>> [row.text for row in term.committed.history]
-        ['first']
-        """
-        return _HistoryView(self._history, cols=self._cols)
-
-    def viewport(self, offset: int = 0) -> RegionView:
-        r"""Return a ``(rows, cols)`` :class:`~libvt.screen.RegionView` at *offset*.
-
-        Parameters
-        ----------
-        offset : int
-            Zero-based upward scroll offset in terminal rows. ``0`` returns the
-            captured active viewport; positive values scroll into retained
-            primary history (clamped to ``len(history)``). Alternate-screen
-            snapshots (:attr:`~libvt.terminal.Snapshot.active_is_alt` is
-            ``True``) always return their alternate viewport without blending
-            primary scrollback.
-
-        Returns
-        -------
-        RegionView
-            Immutable rectangular view with height
-            :attr:`~libvt.terminal.Snapshot.rows` and width
-            :attr:`~libvt.terminal.Snapshot.cols`.
-
-        Raises
-        ------
-        TypeError
-            If *offset* is not an ``int`` (or is a ``bool``).
-        ValueError
-            If *offset* is negative.
-
-        Examples
-        --------
-        >>> from libvt.testing import serialize_vt_snapshot
-        >>> term = Terminal(rows=2, cols=10)
-        >>> term.feed(b"line 1\r\nline 2\r\nline 3")
-        >>> snap = term.committed
-        >>> print(serialize_vt_snapshot(snap.viewport(offset=1)))
-        size=10x2 region=True
-        ┌──────────┐
-        │line 1    │
-        │line 2    │
-        └──────────┘
-        """
-        if isinstance(offset, bool) or not isinstance(offset, int):
-            msg = f"offset must be int, got {type(offset).__name__}"
-            raise TypeError(msg)
-        if offset < 0:
-            msg = f"offset must be >= 0, got {offset}"
-            raise ValueError(msg)
-        cols = self._cols
-        if self.active_is_alt or offset == 0 or not self._history:
-            return RegionView(self._rows, range(cols), parent_cols=cols, live=False)
-        h_len = len(self._history)
-        v_rows = len(self._rows)
-        eff_offset = min(offset, h_len)
-        win_start = h_len - eff_offset
-        win_stop = win_start + v_rows
-        out_rows: list[_Row | FrozenRow] = []
-        for idx in range(win_start, min(win_stop, h_len)):
-            fr = self._history.at(idx)
-            if fr.used > cols or (
-                0 < fr.cols < cols
-                and fr.runs
-                and raw_width_bits(fr.attr_at(fr.cols - 1))
-                == int(WidthRole.SPACER_HEAD)
-            ):
-                out_rows.append(fr.thaw(cols))
-            else:
-                out_rows.append(fr)
-        if win_stop > h_len:
-            out_rows.extend(self._rows[: win_stop - h_len])
-        return RegionView(out_rows, range(cols), parent_cols=cols, live=False)
-
-    @property
-    def lines(self) -> tuple[str, ...]:
-        r"""Return visible row text with unwritten trailing blank cells omitted.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=2, cols=8)
-        >>> term.feed(b"ok")
-        >>> term.committed.lines
-        ('ok', '')
-        """
-        return tuple(r.rstrip_text() for r in self._rows)
-
-    @property
-    def display_lines(self) -> tuple[str, ...]:
-        r"""Return space-padded text of width ``cols`` for every visible row.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=2, cols=6)
-        >>> term.feed(b"ok")
-        >>> term.committed.display_lines
-        ('ok    ', '      ')
-        """
-        cols = self._cols
-        return tuple(_format_display_row(r, 0, cols) for r in self._rows)
-
-    @property
-    def text(self) -> str:
-        r"""Return visible snapshot text with trailing blank rows omitted.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=3, cols=8)
-        >>> term.feed(b"top\r\nnext")
-        >>> term.committed.text
-        'top\nnext'
-        """
-        return format_rows_text(self._rows)
-
-    @property
-    def unwrapped_text(self) -> str:
-        r"""Return visible snapshot text with soft-wrapped rows joined.
-
-        Contiguous ``row.wrapped`` rows join without ``"\n"`` while hard
-        linebreaks stay ``"\n"`` and trailing blank rows are omitted.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=3, cols=8)
-        >>> term.feed(b"hello world\r\nok")
-        >>> term.committed.unwrapped_text
-        'hello world\nok'
-        """
-        cached = self._unwrapped_text_cache
-        if cached is None:
-            cached = format_rows_text(self._rows, unwrap=True)
-            object.__setattr__(self, "_unwrapped_text_cache", cached)
-        return cached
-
-    @t.overload
-    def __getitem__(self, key: int) -> RowView: ...
-
-    @t.overload
-    def __getitem__(self, key: tuple[int, int]) -> Cell: ...
-
-    @t.overload
-    def __getitem__(
-        self,
-        key: slice | tuple[int, slice] | tuple[slice, int] | tuple[slice, slice],
-    ) -> RegionView: ...
-
-    @t.overload
-    def __getitem__(
-        self,
-        key: tuple[slice | int, slice | int],
-    ) -> Cell | RegionView: ...
-
-    def __getitem__(
-        self,
-        key: int | slice | tuple[slice | int, slice | int],
-    ) -> RowView | Cell | RegionView:
-        r"""Index a row, single ``(row, col)`` cell, or 2D region view.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=2, cols=8)
-        >>> term.feed(b"\x1b[1mAB\x1b[0mCD\r\nEFGH")
-        >>> snap = term.committed
-        >>> snap[0, 1].text, snap[0, 1].style.bold
-        ('B', True)
-        >>> snap[0:2, 1:3].lines
-        ('BC', 'FG')
-        """
-        return slice_grid(self._rows, self._cols, key)
-
-    def format(
-        self,
-        output_format: OutputFormat = OutputFormat.PLAIN,
-        *,
-        policy: Policy = DEFAULT_POLICY,
-        profile: Profile = DEFAULT_PROFILE,
-        unwrap: bool = False,
-    ) -> str:
-        r"""Render this snapshot using :class:`Formatter`.
-
-        Replay ``VT`` into a fresh :class:`Terminal` of the same size and
-        profile.
-        The stream restores cell protection, scroll margins, and the active
-        SGR, OSC 8, and DECSCA pen. Pending wrap is restored when the stream
-        can redraw the captured edge glyph in place.
-
-        Parameters
-        ----------
-        output_format : OutputFormat, default OutputFormat.PLAIN
-            Target export representation (``PLAIN``, ``VT``, or ``HTML``).
-        policy : Policy, optional
-            URI and sequence policy applied when exporting hyperlinks or VT.
-        profile : Profile, optional
-            Terminal profile governing width rules during export.
-        unwrap : bool
-            When ``True``, join soft-wrapped continuation rows onto a single
-            line in ``PLAIN`` and ``HTML`` output.
-
-        Returns
-        -------
-        str
-            Formatted plain text, ANSI/DEC VT stream, or ``<pre>`` HTML block.
-
-        Examples
-        --------
-        >>> from libvt.terminal import OutputFormat, Terminal
-        >>> term = Terminal(rows=2, cols=8)
-        >>> term.feed(b"\x1b[1;32mhello world\x1b[0m")
-        >>> snap = term.committed
-        >>> snap.format(OutputFormat.PLAIN, unwrap=True)
-        'hello world'
-        >>> "<span" in snap.format(OutputFormat.HTML)
-        True
-        """
-        return Formatter(
-            output_format,
-            policy=policy,
-            profile=profile,
-            unwrap=unwrap,
-        ).format_snapshot(self)
-
-    def to_dict(self) -> dict[str, t.Any]:
-        r"""Serialize snapshot state into a deterministic JSON-compatible dict.
-
-        Returns
-        -------
-        dict[str, Any]
-            JSON-serializable dictionary of dimensions, ``lines``,
-            ``history_lines``, ``cursor``, ``modes``, ``appearance``,
-            ``program_status``, and ``placements``.
-
-        Examples
-        --------
-        >>> term = Terminal(rows=2, cols=8)
-        >>> term.feed(b"\x1b]2;ci\x07pass")
-        >>> data = term.committed.to_dict()
-        >>> data["title"], data["lines"], data["cursor"]["col"]
-        ('ci', ['pass', ''], 4)
-        """
-        return {
-            "rows": self.rows,
-            "cols": self.cols,
-            "scrolled_total": self.scrolled_total,
-            "evicted_total": self.evicted_total,
-            "lines": list(self.lines),
-            "history_lines": [fr.text for fr in self._history],
-            "cursor": {
-                "row": self.cursor.row,
-                "col": self.cursor.col,
-                "visible": self.cursor.visible,
-                "shape": self.cursor.shape.value,
-                "blinking": self.cursor.blinking,
-                "pending_wrap": self.cursor.pending_wrap,
-            },
-            "title": self.title,
-            "cwd": self.cwd,
-            "cwd_uri": self.cwd_uri,
-            "active_is_alt": self.active_is_alt,
-            "appearance": {
-                "scheme": self.appearance.scheme.name.lower(),
-                "fg_rgb": list(self.appearance.fg_rgb),
-                "bg_rgb": list(self.appearance.bg_rgb),
-                "cursor_rgb": list(self.appearance.cursor_rgb),
-                "palette_overrides": {
-                    str(idx): list(rgb)
-                    for idx, rgb in self.appearance.palette_overrides
-                },
-                "reverse_video": self.appearance.reverse_video,
-            },
-            "modes": sorted(m.name for m in self.modes if m.name is not None),
-            "program_status": (
-                {
-                    "state": self.program_status.state.value,
-                    "id": self.program_status.id,
-                    "progress": self.program_status.progress,
-                    "kind": (
-                        self.program_status.kind.value
-                        if self.program_status.kind is not None
-                        else None
-                    ),
-                    "app": self.program_status.app,
-                    "effective_app": self.program_status.effective_app,
-                    "title": self.program_status.title,
-                    "msg": self.program_status.msg,
-                }
-                if self.program_status is not None
-                else None
-            ),
-            "placements": [
-                {
-                    "protocol": p.protocol.value,
-                    "image_id": p.image_id,
-                    "placement_id": p.placement_id,
-                    "abs_row": p.abs_row,
-                    "viewport_row": self.viewport_row(p.abs_row),
-                    "col": p.col,
-                    "rows": p.rows,
-                    "cols": p.cols,
-                    "z_index": p.z_index,
-                    "virtual": p.virtual,
-                }
-                for p in self.placements
-            ],
-        }
-
-
-def _color_sgr_tokens(color: Color, *, fg: bool) -> list[str]:
-    if color is None:
-        return ["39" if fg else "49"]
-    if isinstance(color, AnsiColor):
-        idx = int(color)
-        if idx < 8:
-            return [str((30 if fg else 40) + idx)]
-        return [str((90 if fg else 100) + (idx - 8))]
-    prefix = "38" if fg else "48"
-    if isinstance(color, IndexedColor):
-        return [f"{prefix};5;{color.index}"]
-    return [f"{prefix};2;{color.r};{color.g};{color.b}"]
-
-
-def _style_to_sgr(style: Style) -> str:
-    if style == DEFAULT_STYLE:
-        return "\x1b[0m"
-    parts: list[str] = ["0"]
-    if style.bold:
-        parts.append("1")
-    if style.dim:
-        parts.append("2")
-    if style.italic:
-        parts.append("3")
-    if style.underline == UnderlineStyle.SINGLE:
-        parts.append("4")
-    elif style.underline != UnderlineStyle.NONE:
-        parts.append(f"4:{int(style.underline)}")
-    if style.blink:
-        parts.append("5")
-    if style.reverse:
-        parts.append("7")
-    if style.hidden:
-        parts.append("8")
-    if style.strikethrough:
-        parts.append("9")
-    if style.overline:
-        parts.append("53")
-    if style.fg is not None:
-        parts.extend(_color_sgr_tokens(style.fg, fg=True))
-    if style.bg is not None:
-        parts.extend(_color_sgr_tokens(style.bg, fg=False))
-    if style.underline_color is not None:
-        ul = style.underline_color
-        if isinstance(ul, AnsiColor):
-            parts.append(f"58:5:{int(ul)}")
-        elif isinstance(ul, IndexedColor):
-            parts.append(f"58:5:{ul.index}")
-        else:
-            parts.append(f"58:2::{ul.r}:{ul.g}:{ul.b}")
-    return f"\x1b[{';'.join(parts)}m"
-
-
-def _is_safe_uri(uri: str) -> bool:
-    low = uri.lstrip().lower()
-    return low.startswith(_SAFE_URI_PREFIXES)
-
-
-def _vt_cell_pen(row: _Row, col: int) -> _VtPen:
-    ext = row.ext_at(col)
-    return _VtPen(
-        style=unpack_style(row.attr_at(col), ext),
-        hyperlink=ext.hyperlink if ext is not None else None,
-        protected=ext is not None and ext.protected,
-    )
-
-
-def _vt_glyph_state(
-    text: str,
-    width: int,
-    state: int,
-    *,
-    mode_2027: bool,
-    profile: Profile,
-) -> int | None:
-    """Return the cluster state if printing *text* adds one glyph of *width*."""
-    if not text:
-        return None
-    unicode = profile.unicode
-    actual_width = char_width(text[0], ambiguous_width=unicode.ambiguous_width)
-    for idx, ch in enumerate(text):
-        extends, state, override = step_cluster(
-            state,
-            ord(ch),
-            mode_2027=mode_2027,
-            vs15_narrows=unicode.vs15_narrows_wide_emoji,
-            vs16_always_wide=unicode.vs16_always_wide,
-            ambiguous_width=unicode.ambiguous_width,
-        )
-        if extends != (idx > 0):
-            return None
-        if override >= 0:
-            actual_width = override
-    return state if actual_width == width else None
-
-
-def _vt_wrap_position(
-    snapshot: Snapshot, *, left: int, right: int
-) -> tuple[int, int, int] | None:
-    """Find the write position and captured glyph column for pending wrap."""
-    cur = snapshot.cursor
-    if not cur.pending_wrap or Mode.DECAWM not in snapshot.modes:
-        return None
-    edge = right if cur.col <= right else snapshot.cols - 1
-    if cur.col != edge or edge < 0 or not 0 <= cur.row < snapshot.rows:
-        return None
-    row = snapshot._rows[cur.row]
-    if edge >= row.text_used:
-        return None
-    role = raw_width_bits(row.attr_at(edge))
-    if role == WidthRole.SPACER_HEAD:
-        return None
-    col = edge - 1 if role == WidthRole.SPACER_TAIL else edge
-    if col < 0:
-        return None
-    last_col = snapshot.cols - 1
-    if (
-        col <= 1
-        and cur.row > 0
-        and raw_width_bits(snapshot._rows[cur.row - 1].attr_at(last_col))
-        == WidthRole.SPACER_HEAD
-    ):
-        # Printing from the spacer head keeps the wide glyph paired across rows.
-        margins = snapshot._scroll_region
-        if (
-            col == 0
-            and role == WidthRole.SPACER_TAIL
-            and (left, right) == (0, last_col)
-            and cur.row - 1 != margins.bottom
-            and (Mode.DECOM not in snapshot.modes or margins.top < cur.row)
-        ):
-            return cur.row - 1, last_col, col
-        return None
-    return cur.row, col, col
-
-
-def _unwrapped_style_runs(
-    rows: collections.abc.Sequence[RowLike],
-) -> collections.abc.Iterator[tuple[str, Style, Hyperlink | None]]:
-    def runs() -> collections.abc.Iterator[tuple[str, Style, Hyperlink | None]]:
-        for row, padding in _unwrapped_rows(rows, include_styles=True):
-            yield from (
-                (run.text, run.style, run.hyperlink)
-                for run in RowView(row).runs
-                if run.text
-            )
-            if padding:
-                yield " " * padding, DEFAULT_STYLE, None
-
-    for (style, link), group in itertools.groupby(
-        runs(), key=lambda item: (item[1], item[2])
-    ):
-        yield "".join(text for text, _, _ in group), style, link
-
-
-class Formatter:
-    r"""Serialize a :class:`Snapshot` to plain text, VT sequences, or HTML.
-
-    Replay VT output into a fresh :class:`Terminal` of the same size and
-    profile.
-    See :meth:`Snapshot.format` for the VT export contract.
-
-    Attributes
-    ----------
-    output_format : OutputFormat
-        Target export format (``PLAIN``, ``VT``, or ``HTML``).
-    policy : Policy
-        URI and sequence policy applied during export.
-    profile : Profile
-        Terminal profile governing width and appearance rules.
-    unwrap : bool
-        When ``True``, join soft-wrapped continuation rows onto a single line
-        in ``PLAIN`` and ``HTML`` output.
-
-    Examples
-    --------
-    >>> from libvt.terminal import Formatter, OutputFormat, Terminal
-    >>> term = Terminal(rows=2, cols=8)
-    >>> term.feed(b"\x1b[31mhello world\x1b[0m")
-    >>> Formatter(OutputFormat.PLAIN, unwrap=True).format_snapshot(term.committed)
-    'hello world'
-    """
-
-    __slots__ = ("output_format", "policy", "profile", "unwrap")
-
-    def __init__(
-        self,
-        output_format: OutputFormat = OutputFormat.PLAIN,
-        *,
-        policy: Policy = DEFAULT_POLICY,
-        profile: Profile = DEFAULT_PROFILE,
-        unwrap: bool = False,
-    ) -> None:
-        self.output_format = output_format
-        self.policy = policy
-        self.profile = profile
-        self.unwrap = unwrap
-
-    def format_snapshot(self, snapshot: Snapshot) -> str:
-        """Render *snapshot* in :attr:`output_format`."""
-        if self.output_format == OutputFormat.PLAIN:
-            return snapshot.unwrapped_text if self.unwrap else snapshot.text
-        if self.output_format == OutputFormat.VT:
-            return self._render_vt(snapshot)
-        return self._render_html(snapshot)
-
-    def _render_vt(self, snapshot: Snapshot) -> str:
-        out: list[str] = []
-        export_modes = snapshot.modes - TRANSIENT_SNAPSHOT_MODES
-        if Mode.DECCOLM in export_modes:
-            if Mode.ALLOW_80_132 in export_modes:
-                out.append("\x1b[?40h\x1b[?3h")
-            else:
-                out.append("\x1b[?40h\x1b[?3h\x1b[?40l")
-        if not snapshot.active_is_alt:
-            export_modes = export_modes - ALT_SCREEN_MODES
-        else:
-            for alt_mode in sorted(export_modes & ALT_SCREEN_MODES, key=int):
-                code = int(alt_mode) & ~DEC_PRIVATE_MASK
-                out.append(f"\x1b[?{code}h")
-        mode_2027 = Mode.GRAPHEME_CLUSTERING in export_modes
-        if not mode_2027:
-            out.append("\x1b[?2027l")
-        app = snapshot.appearance
-        for ov_idx, ov_rgb in app.palette_overrides:
-            out.append(f"\x1b]4;{ov_idx};{_format_osc_rgb(ov_rgb)}\x1b\\")
-        if app.fg_rgb != self.profile.queries.fg_rgb:
-            out.append(f"\x1b]10;{_format_osc_rgb(app.fg_rgb)}\x1b\\")
-        if app.bg_rgb != self.profile.queries.bg_rgb:
-            out.append(f"\x1b]11;{_format_osc_rgb(app.bg_rgb)}\x1b\\")
-        if app.cursor_rgb != self.profile.queries.cursor_rgb:
-            out.append(f"\x1b]12;{_format_osc_rgb(app.cursor_rgb)}\x1b\\")
-        cur_pen = _DEFAULT_VT_PEN
-        cluster_state = CLUSTER_NONE
-        cols = snapshot.cols
-        n_rows = len(snapshot._rows)
-
-        def set_pen(pen: _VtPen) -> None:
-            nonlocal cur_pen
-            if pen.hyperlink != cur_pen.hyperlink:
-                link = pen.hyperlink
-                if link is None:
-                    out.append("\x1b]8;;\x1b\\")
-                else:
-                    param = f"id={link.id}" if link.id else ""
-                    out.append(f"\x1b]8;{param};{link.uri}\x1b\\")
-            if pen.style != cur_pen.style:
-                out.append(_style_to_sgr(pen.style))
-            if pen.protected != cur_pen.protected:
-                out.append('\x1b[1"q' if pen.protected else '\x1b[0"q')
-            cur_pen = pen
-
-        def set_grapheme_mode(enabled: bool) -> None:
-            nonlocal mode_2027
-            if enabled != mode_2027:
-                out.append("\x1b[?2027h" if enabled else "\x1b[?2027l")
-                mode_2027 = enabled
-
-        def move_cursor(r: int, c: int) -> None:
-            nonlocal cluster_state
-            out.append(f"\x1b[{r + 1};{c + 1}H")
-            cluster_state = CLUSTER_NONE
-
-        def glyph_mode(text: str, width: int, anchor: int) -> tuple[bool, int] | None:
-            for mode in (mode_2027, not mode_2027):
-                state = _vt_glyph_state(
-                    text, width, anchor, mode_2027=mode, profile=snapshot._profile
-                )
-                if state is not None:
-                    return mode, state
-            return None
-
-        def write_glyph(r: int, c: int) -> None:
-            nonlocal cluster_state
-            row = snapshot._rows[r]
-            text = row.char_at(c)
-            width = 2 if raw_width_bits(row.attr_at(c)) == WidthRole.WIDE else 1
-            variant = glyph_mode(text, width, cluster_state)
-            if variant is None and cluster_state != CLUSTER_NONE:
-                variant = glyph_mode(text, width, CLUSTER_NONE)
-                if variant is not None:
-                    if r > 0 and c == 0 and snapshot._rows[r - 1].wrapped:
-                        prev = snapshot._rows[r - 1]
-                        if (
-                            raw_width_bits(prev.attr_at(cols - 1))
-                            == WidthRole.SPACER_HEAD
-                        ):
-                            move_cursor(r - 1, cols - 1)
-                        else:
-                            # Consume pending wrap before addressing the row.
-                            out.append(" ")
-                            move_cursor(r, c)
-                    else:
-                        move_cursor(r, c)
-            if variant is not None:
-                mode, cluster_state = variant
-                set_grapheme_mode(mode)
-            out.append(text)
-
-        for r_idx, row in enumerate(snapshot._rows):
-            eff_wrapped = row.wrapped and r_idx + 1 < n_rows
-            if r_idx > 0:
-                prev_wrapped = snapshot._rows[r_idx - 1].wrapped
-                if not prev_wrapped:
-                    out.append("\r\n")
-                    cluster_state = CLUSTER_NONE
-                elif not eff_wrapped and row.text_used == 0 and cols > 0:
-                    set_pen(_DEFAULT_VT_PEN)
-                    out.append(f" \x1b[{r_idx + 1};1H\x1b[X")
-                    cluster_state = CLUSTER_NONE
-            if eff_wrapped:
-                has_spacer_head = (
-                    cols > 0
-                    and raw_width_bits(row.attr_at(cols - 1))
-                    == int(WidthRole.SPACER_HEAD)
-                    and raw_width_bits(snapshot._rows[r_idx + 1].attr_at(0))
-                    == int(WidthRole.WIDE)
-                )
-                limit = max(0, cols - 1) if has_spacer_head else cols
-            else:
-                limit = min(cols, row.text_used)
-            for c in range(limit):
-                rb = raw_width_bits(row.attr_at(c))
-                if rb in (int(WidthRole.SPACER_TAIL), int(WidthRole.SPACER_HEAD)):
-                    continue
-                set_pen(_vt_cell_pen(row, c))
-                write_glyph(r_idx, c)
-            if not eff_wrapped and row.used > limit:
-                cur_col_pos = limit
-                span_c = limit
-                row_used = min(cols, row.used)
-                while span_c < row_used:
-                    pen = _vt_cell_pen(row, span_c)
-                    end_c = span_c + 1
-                    while end_c < row_used and _vt_cell_pen(row, end_c) == pen:
-                        end_c += 1
-                    if pen != _DEFAULT_VT_PEN:
-                        if cur_col_pos != span_c:
-                            move_cursor(r_idx, span_c)
-                            cur_col_pos = span_c
-                        set_pen(pen)
-                        if pen.protected or pen.hyperlink is not None:
-                            out.append(" " * (end_c - span_c))
-                            cur_col_pos = end_c
-                        elif end_c == cols:
-                            out.append("\x1b[K")
-                        else:
-                            out.append(f"\x1b[{end_c - span_c}X")
-                    span_c = end_c
-        margins = snapshot._scroll_region
-        if (margins.top, margins.bottom) != (0, n_rows - 1):
-            out.append(f"\x1b[{margins.top + 1};{margins.bottom + 1}r")
-        left, right = 0, cols - 1
-        if Mode.DECLRMM in export_modes:
-            out.append("\x1b[?69h")
-            left, right = margins.left, margins.right
-            if (left, right) != (0, cols - 1):
-                out.append(f"\x1b[{left + 1};{right + 1}s")
-        positioned_modes = ALT_SCREEN_MODES | {Mode.DECLRMM, Mode.IRM}
-        for mode in sorted(export_modes - positioned_modes, key=int):
-            raw = int(mode)
-            if raw & DEC_PRIVATE_MASK:
-                code = raw & ~DEC_PRIVATE_MASK
-                if mode not in (
-                    Mode.DECCOLM,
-                    Mode.DECAWM,
-                    Mode.AUTO_REPEAT,
-                    Mode.DECTCEM,
-                    Mode.ALTERNATE_SCROLL,
-                    Mode.GRAPHEME_CLUSTERING,
-                ) and not (mode == Mode.ALLOW_80_132 and Mode.DECCOLM in export_modes):
-                    out.append(f"\x1b[?{code}h")
-            else:
-                out.append(f"\x1b[{raw}h")
-        if Mode.DECAWM not in export_modes:
-            out.append("\x1b[?7l")
-        if Mode.AUTO_REPEAT not in export_modes:
-            out.append("\x1b[?8l")
-        if Mode.DECTCEM not in export_modes:
-            out.append("\x1b[?25l")
-        if Mode.ALTERNATE_SCROLL not in export_modes:
-            out.append("\x1b[?1007l")
-        cur = snapshot.cursor
-        if (cur.shape, cur.blinking) != (CursorShape.BLOCK, True):
-            decscusr_map: dict[tuple[CursorShape, bool], int] = {
-                (CursorShape.BLOCK, False): 2,
-                (CursorShape.UNDERLINE, True): 3,
-                (CursorShape.UNDERLINE, False): 4,
-                (CursorShape.BAR, True): 5,
-                (CursorShape.BAR, False): 6,
-            }
-            ps = decscusr_map.get((cur.shape, cur.blinking), 1)
-            out.append(f"\x1b[{ps} q")
-        origin = Mode.DECOM in export_modes
-        row_offset, col_offset = (margins.top, left) if origin else (0, 0)
-        wrap = _vt_wrap_position(snapshot, left=left, right=right)
-        r, c, glyph_col = wrap if wrap is not None else (cur.row, cur.col, None)
-        move_cursor(r - row_offset, c - col_offset)
-        if glyph_col is not None:
-            row = snapshot._rows[cur.row]
-            set_pen(_vt_cell_pen(row, glyph_col))
-            write_glyph(cur.row, glyph_col)
-        set_grapheme_mode(Mode.GRAPHEME_CLUSTERING in export_modes)
-        if Mode.IRM in export_modes:
-            out.append("\x1b[4h")
-        set_pen(snapshot._vt_pen)
-        return "".join(out)
-
-    def _render_html(self, snapshot: Snapshot) -> str:
-        r"""Render *snapshot* as an HTML ``<pre class="libvt-screen">`` block.
-
-        References
-        ----------
-        - `VT510 Video Terminal Programmer Information — DECSCNM
-          <https://vt100.net/docs/vt510-rm/DECSCNM.html>`__
-
-        Examples
-        --------
-        >>> from libvt.terminal import OutputFormat, Terminal
-        >>> term = Terminal(rows=1, cols=4)
-        >>> term.feed(b"\x1b[?5h\x1b[31mR")
-        >>> "color:rgb(205,0,0)" in term.snapshot().format(OutputFormat.HTML)
-        True
-        """
-        app = snapshot.appearance
-        scr_fg, scr_bg = (
-            (app.bg_rgb, app.fg_rgb) if app.reverse_video else (app.fg_rgb, app.bg_rgb)
-        )
-        if app.reverse_video or (scr_fg, scr_bg) != (
-            DEFAULT_APPEARANCE.fg_rgb,
-            DEFAULT_APPEARANCE.bg_rgb,
-        ):
-            pre_tag = (
-                '<pre class="libvt-screen" '
-                f'style="color:rgb({scr_fg[0]},{scr_fg[1]},{scr_fg[2]});'
-                f'background-color:rgb({scr_bg[0]},{scr_bg[1]},{scr_bg[2]})">'
-            )
-        else:
-            pre_tag = '<pre class="libvt-screen">'
-        lines: list[str] = [pre_tag]
-        allow_unsafe = self.policy.allow_unsafe_uris
-        ul_styles = {
-            UnderlineStyle.DOUBLE: "double",
-            UnderlineStyle.CURLY: "wavy",
-            UnderlineStyle.DOTTED: "dotted",
-            UnderlineStyle.DASHED: "dashed",
-        }
-        for rows in _row_groups(snapshot._rows, unwrap=self.unwrap):
-            runs = (
-                _unwrapped_style_runs(rows)
-                if self.unwrap
-                else (
-                    (run.text, run.style, run.hyperlink)
-                    for run in RowView(rows[0]).runs
-                )
-            )
-            chunks: list[str] = []
-            for run_text, style, hyperlink in runs:
-                escaped = html.escape(run_text)
-                css: list[str] = []
-                background: str | None = None
-                if style.bold:
-                    css.append("font-weight:bold")
-                if style.dim:
-                    css.append("opacity:0.65")
-                if style.italic:
-                    css.append("font-style:italic")
-                if style.reverse:
-                    fg_r, fg_g, fg_b = app.resolve_rgb(
-                        style.bg,
-                        default_rgb=scr_bg,
-                    )
-                    bg_r, bg_g, bg_b = app.resolve_rgb(
-                        style.fg,
-                        default_rgb=scr_fg,
-                    )
-                    css.append(f"color:rgb({fg_r},{fg_g},{fg_b})")
-                    background = f"background-color:rgb({bg_r},{bg_g},{bg_b})"
-                else:
-                    if style.fg is not None:
-                        fg_r, fg_g, fg_b = app.resolve_rgb(
-                            style.fg,
-                            default_rgb=scr_fg,
-                        )
-                        css.append(f"color:rgb({fg_r},{fg_g},{fg_b})")
-                    if style.bg is not None:
-                        bg_r, bg_g, bg_b = app.resolve_rgb(
-                            style.bg,
-                            default_rgb=scr_bg,
-                        )
-                        background = f"background-color:rgb({bg_r},{bg_g},{bg_b})"
-                if background is not None and not style.hidden:
-                    css.append(background)
-                dec_lines: list[str] = []
-                if style.underline != UnderlineStyle.NONE:
-                    dec_lines.append("underline")
-                if style.overline:
-                    dec_lines.append("overline")
-                if style.strikethrough:
-                    dec_lines.append("line-through")
-                if dec_lines:
-                    css.append(f"text-decoration-line:{' '.join(dec_lines)}")
-                ul_css = ul_styles.get(style.underline)
-                if ul_css is not None:
-                    css.append(f"text-decoration-style:{ul_css}")
-                if style.underline_color is not None:
-                    ur, ug, ub = app.resolve_rgb(
-                        style.underline_color,
-                        default_rgb=scr_fg,
-                    )
-                    css.append(f"text-decoration-color:rgb({ur},{ug},{ub})")
-                span = (
-                    f'<span style="{";".join(css)}">{escaped}</span>'
-                    if css
-                    else escaped
-                )
-                if hyperlink is not None and (
-                    allow_unsafe or _is_safe_uri(hyperlink.uri)
-                ):
-                    href = html.escape(hyperlink.uri, quote=True)
-                    span = f'<a href="{href}">{span}</a>'
-                if style.hidden:
-                    span = f'<span style="visibility:hidden">{span}</span>'
-                    if background is not None:
-                        span = f'<span style="{background}">{span}</span>'
-                chunks.append(span)
-            lines.append("".join(chunks))
-        lines.append("</pre>")
-        return "\n".join(lines)
 
 
 class _TerminalSink:
@@ -2058,11 +605,6 @@ def _parse_ascii_uint_bytes(raw: bytes, *, max_val: int) -> int | None:
         if acc > max_val:
             return None
     return acc
-
-
-def _format_osc_rgb(rgb: tuple[int, int, int]) -> str:
-    r, g, b = rgb
-    return f"rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}"
 
 
 def _parse_ascii_hex(raw: str) -> int | None:
@@ -3914,13 +2456,13 @@ class Terminal:
         │line 2    │
         └──────────┘
         """
-        mv = _byte_view(data)
-        if not mv:
-            return
-        if self._recorder is not None:
-            self._recorder.record(mv)
-        self._parser.feed_to(mv, self._sink)
-        self._generation += 1
+        with _byte_view(data) as mv:
+            if not mv:
+                return
+            if self._recorder is not None:
+                self._recorder.record(mv)
+            self._parser.feed_to(mv, self._sink)
+            self._generation += 1
 
     def feed_until(
         self,
@@ -3940,74 +2482,74 @@ class Terminal:
         >>> step.stopped_on == StopOn.SYNC_END, term.committed.lines, buf[step.offset:]
         (True, ('frame 1',), b'trailing')
         """
-        mv = _byte_view(data)
-        n = len(mv)
-        if offset < 0 or offset > n:
-            msg = f"offset {offset} out of range for buffer of length {n}"
-            raise ValueError(msg)
-        idx = offset
-        while idx < n:
-            self._step_event = StopOn.NONE
-            state = self._parser.state
+        with _byte_view(data) as mv:
+            n = len(mv)
+            if offset < 0 or offset > n:
+                msg = f"offset {offset} out of range for buffer of length {n}"
+                raise ValueError(msg)
+            idx = offset
+            while idx < n:
+                self._step_event = StopOn.NONE
+                state = self._parser.state
 
-            # Bulk-advance GROUND printable ASCII when StopOn.GROUND is not requested.
-            if (
-                state == ParserState.GROUND
-                and not self._parser.utf8_pending
-                and not (stop & StopOn.GROUND)
-            ):
-                ascii_m = _PRINT_ASCII_RE.match(mv, idx)
-                if ascii_m is not None:
-                    end = ascii_m.end()
-                    span = mv[idx:end]
-                    if self._recorder is not None:
-                        self._recorder.record(span)
-                    self._parser.feed_to(span, self._sink)
-                    idx = end
-                    self._generation += 1
-                    continue
+                # Bulk-advance GROUND printable ASCII unless StopOn.GROUND is set.
+                if (
+                    state == ParserState.GROUND
+                    and not self._parser.utf8_pending
+                    and not (stop & StopOn.GROUND)
+                ):
+                    ascii_m = _PRINT_ASCII_RE.match(mv, idx)
+                    if ascii_m is not None:
+                        end = ascii_m.end()
+                        span = mv[idx:end]
+                        if self._recorder is not None:
+                            self._recorder.record(span)
+                        self._parser.feed_to(span, self._sink)
+                        idx = end
+                        self._generation += 1
+                        continue
 
-            # Bulk-advance interior payload bytes inside OSC / DCS / APC strings.
-            if state in (
-                ParserState.OSC_STRING,
-                ParserState.DCS_PASSTHROUGH,
-                ParserState.SOS_PM_APC_STRING,
-            ):
-                body_re = (
-                    _STR_BODY_LATIN1_RE
-                    if self._parser.encoding == "latin-1"
-                    else _STR_BODY_UTF8_RE
-                )
-                body_m = body_re.match(mv, idx)
-                if body_m is not None:
-                    end = body_m.end()
-                    span = mv[idx:end]
-                    if self._recorder is not None:
-                        self._recorder.record(span)
-                    self._parser.feed_to(span, self._sink)
-                    idx = end
-                    self._generation += 1
-                    continue
+                # Bulk-advance interior payload bytes inside OSC / DCS / APC strings.
+                if state in (
+                    ParserState.OSC_STRING,
+                    ParserState.DCS_PASSTHROUGH,
+                    ParserState.SOS_PM_APC_STRING,
+                ):
+                    body_re = (
+                        _STR_BODY_LATIN1_RE
+                        if self._parser.encoding == "latin-1"
+                        else _STR_BODY_UTF8_RE
+                    )
+                    body_m = body_re.match(mv, idx)
+                    if body_m is not None:
+                        end = body_m.end()
+                        span = mv[idx:end]
+                        if self._recorder is not None:
+                            self._recorder.record(span)
+                        self._parser.feed_to(span, self._sink)
+                        idx = end
+                        self._generation += 1
+                        continue
 
-            one = mv[idx : idx + 1]
-            if self._recorder is not None:
-                self._recorder.record(one)
-            self._parser.feed_to(one, self._sink)
-            idx += 1
-            self._generation += 1
-            matched = self._step_event & stop
-            if (
-                (stop & StopOn.GROUND)
-                and self._parser.state == ParserState.GROUND
-                and not self._parser.utf8_pending
-            ):
-                matched |= StopOn.GROUND
-            if matched:
-                return StepResult(offset=idx, stopped_on=matched)
-        return StepResult(
-            offset=n,
-            stopped_on=StopOn.EOF,
-        )
+                one = mv[idx : idx + 1]
+                if self._recorder is not None:
+                    self._recorder.record(one)
+                self._parser.feed_to(one, self._sink)
+                idx += 1
+                self._generation += 1
+                matched = self._step_event & stop
+                if (
+                    (stop & StopOn.GROUND)
+                    and self._parser.state == ParserState.GROUND
+                    and not self._parser.utf8_pending
+                ):
+                    matched |= StopOn.GROUND
+                if matched:
+                    return StepResult(offset=idx, stopped_on=matched)
+            return StepResult(
+                offset=n,
+                stopped_on=StopOn.EOF,
+            )
 
     # --- Internal sink handlers ---
 
@@ -7547,6 +6089,7 @@ __all__ = [
     "ResyncReason",
     "ScreenDelta",
     "Snapshot",
+    "SnapshotDict",
     "StepResult",
     "StopOn",
     "SyncToken",

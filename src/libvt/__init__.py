@@ -11,13 +11,15 @@ if t.TYPE_CHECKING:
     from libvt.config import Limits, Policy, Profile
     from libvt.events import Event
     from libvt.exc import LibVtError, ProtocolError
-    from libvt.screen import Cell, Screen
+    from libvt.screen import Screen
+    from libvt.snapshot import Snapshot
     from libvt.style import Appearance, Style
-    from libvt.terminal import Snapshot, Terminal, render, strip
+    from libvt.terminal import Terminal, render, strip
+    from libvt.views import Cell
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "Appearance": ("libvt.style", "Appearance"),
-    "Cell": ("libvt.screen", "Cell"),
+    "Cell": ("libvt.views", "Cell"),
     "Event": ("libvt.events", "Event"),
     "LibVtError": ("libvt.exc", "LibVtError"),
     "Limits": ("libvt.config", "Limits"),
@@ -25,7 +27,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "Profile": ("libvt.config", "Profile"),
     "ProtocolError": ("libvt.exc", "ProtocolError"),
     "Screen": ("libvt.screen", "Screen"),
-    "Snapshot": ("libvt.terminal", "Snapshot"),
+    "Snapshot": ("libvt.snapshot", "Snapshot"),
     "Style": ("libvt.style", "Style"),
     "Terminal": ("libvt.terminal", "Terminal"),
     "render": ("libvt.terminal", "render"),

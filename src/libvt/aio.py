@@ -17,6 +17,7 @@ import sys
 import time
 import typing as t
 
+from libvt._util import _byte_view, _parse_ascii_uint
 from libvt.config import (
     DEFAULT_LIMITS,
     DEFAULT_OSC7_HOSTS,
@@ -34,7 +35,7 @@ from libvt.input import (
     MouseTracker,
     PasteEvent,
 )
-from libvt.parser import ParserEncoding, _byte_view, _parse_ascii_uint
+from libvt.parser import ParserEncoding
 from libvt.terminal import FlightRecorder, Snapshot, StopOn, Terminal
 
 type TtyMode = t.Literal["cooked", "cbreak", "raw"]

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from libvt._grid import WidthRole, _Row, raw_width_bits
 from libvt._ucd import display_width
+from libvt._util import _parse_ascii_int, _parse_ascii_uint
 from libvt.config import (
     DEFAULT_LIMITS,
     Limits,
@@ -26,7 +27,7 @@ from libvt.contrib.tmux.profile import (
 )
 from libvt.events import PromptKind, PromptZone
 from libvt.modes import DEC_PRIVATE_MASK, Mode
-from libvt.parser import CsiParams, Parser, _parse_ascii_int, _parse_ascii_uint
+from libvt.parser import CsiParams, Parser
 from libvt.screen import CursorShape, Screen, ScrollRegion
 from libvt.style import DEFAULT_STYLE
 from libvt.terminal import Snapshot, Terminal, strip

@@ -14,6 +14,7 @@ import typing as t
 from dataclasses import dataclass, field
 
 from libvt._ucd import display_width
+from libvt._util import _parse_ascii_uint
 from libvt.config import DEFAULT_LIMITS, Limits, Policy, Profile
 from libvt.contrib.tmux.capture import (
     _TMUX_MAX_DIM,
@@ -35,7 +36,6 @@ from libvt.contrib.tmux.profile import (
     tmux_profile,
 )
 from libvt.modes import Mode
-from libvt.parser import _parse_ascii_uint
 from libvt.screen import Cursor, Screen
 from libvt.style import (
     DEFAULT_STYLE,

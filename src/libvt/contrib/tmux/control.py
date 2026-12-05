@@ -11,8 +11,8 @@ import re
 import typing as t
 from dataclasses import dataclass
 
+from libvt._util import _byte_view
 from libvt.exc import ProtocolError
-from libvt.parser import _byte_view
 
 if t.TYPE_CHECKING:
     from libvt.config import Limits, Policy, Profile
