@@ -43,7 +43,7 @@ immutable {class}`~libvt.terminal.Snapshot` objects, inline
 
 .. py:type:: VtTarget
    :module: libvt.testing
-   :canonical: Terminal | Snapshot | Screen | RegionView | TmuxCaptureResult
+   :canonical: Terminal | Snapshot | Screen | RegionView | SupportsVtTarget
 
-   Terminal, snapshot, screen, region slice, ``tmux`` capture result, or duck-typed pane wrapper (``.terminal``, ``.snapshot()``, or ``.capture_vt()``) accepted by :func:`~libvt.testing.vt_screen` and :func:`~libvt.testing.serialize_vt_snapshot`.
+   Terminal, snapshot, screen, region slice, :class:`~libvt.testing.SupportsVtTarget` provider (such as :class:`~libvt.contrib.tmux.capture.TmuxCaptureResult`, :class:`~libvt.aio.AsyncTerminalStream`, or :class:`~libvt.aio.PtySession`), or pane wrapper exposing ``.terminal``, ``.snapshot``, or ``.capture_vt()`` accepted by :func:`~libvt.testing.vt_screen` and :func:`~libvt.testing.serialize_vt_snapshot`.
 ```

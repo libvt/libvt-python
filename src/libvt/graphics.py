@@ -12,7 +12,7 @@ import typing as t
 import zlib
 from dataclasses import dataclass
 
-from libvt.parser import _parse_ascii_uint
+from libvt._util import _parse_ascii_uint
 
 if t.TYPE_CHECKING:
     from libvt.config import SixelErasePolicy

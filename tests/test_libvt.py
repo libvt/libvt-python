@@ -332,3 +332,84 @@ def test_documented_examples_include_explicit_imports(
             res = doctest.DocTestRunner(optionflags=flags).run(dt, clear_globs=False)
             assert res.failed == 0, f"{rel}[{idx}] failed without implicit imports"
             assert res.attempted >= 1
+
+
+def test_core_split_has_no_screen_to_terminal_cycle_and_keeps_reexports() -> None:
+    """``screen``/``views``/``snapshot``/``format`` never import ``libvt.terminal``."""
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    checked = (
+        "src/libvt/screen.py",
+        "src/libvt/views.py",
+        "src/libvt/_reflow.py",
+        "src/libvt/snapshot.py",
+        "src/libvt/format.py",
+        "src/libvt/_util.py",
+    )
+    for rel in checked:
+        tree = ast.parse((repo_root / rel).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith("libvt.terminal"), rel
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                assert not mod.startswith("libvt.terminal"), rel
+
+    isolation_script = (
+        "import sys; "
+        "from libvt.screen import Screen; "
+        "from libvt.format import OutputFormat; "
+        "s = Screen(rows=2, cols=8); "
+        "s.put_text(0, 0, 'ok'); "
+        "snap = s.snapshot(); "
+        "s.blit(snap); "
+        "assert snap.format(OutputFormat.PLAIN) == 'ok'; "
+        "assert 'libvt.terminal' not in sys.modules; "
+        "assert 'libvt.parser' not in sys.modules; "
+        "assert 'libvt.graphics' not in sys.modules"
+    )
+    proc = subprocess.run(
+        (sys.executable, "-c", isolation_script),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    import libvt._util as util_mod
+    import libvt.format as fmt_mod
+    import libvt.recorder as rec_mod
+    import libvt.screen as screen_mod
+    import libvt.snapshot as snap_mod
+    import libvt.terminal as term_mod
+    import libvt.views as views_mod
+
+    for name in (
+        "BLANK_CELL",
+        "Cell",
+        "Cursor",
+        "CursorShape",
+        "RegionView",
+        "RowRun",
+        "RowView",
+        "ScrollRegion",
+        "format_rows_text",
+        "slice_grid",
+    ):
+        assert getattr(screen_mod, name) is getattr(views_mod, name)
+    for name in (
+        "ResyncReason",
+        "ScreenDelta",
+        "Snapshot",
+        "SnapshotDict",
+        "SyncToken",
+        "SyncView",
+    ):
+        assert getattr(term_mod, name) is getattr(snap_mod, name)
+    for name in ("Formatter", "OutputFormat"):
+        assert getattr(term_mod, name) is getattr(fmt_mod, name)
+    assert term_mod.FlightRecorder is rec_mod.FlightRecorder
+    assert term_mod.TerminalRecorder is rec_mod.TerminalRecorder
+    assert callable(util_mod._byte_view)
+    assert callable(util_mod._parse_ascii_uint)
+    assert callable(util_mod._parse_ascii_int)

@@ -8,7 +8,7 @@ import enum
 import re
 from dataclasses import dataclass
 
-from libvt.parser import _parse_ascii_uint
+from libvt._util import _parse_ascii_uint
 
 _APP_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,32}$")
 _KEY_RE = re.compile(r"^[a-z]{1,16}$")

@@ -1403,6 +1403,14 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     )
     assert sync.phase == TmuxAttachPhase.LIVE
 
+    # Inject guest OSC 10 color and OSC 7501 status before resync to prove no leak.
+    live_term.feed(
+        b"\x1b]10;#ff00aa\x07\x1b]7501;state=working:id=pre-resync:progress=75\x07"
+    )
+    assert live_term.appearance.fg_rgb == (0xFF, 0x00, 0xAA)
+    assert live_term.program_status is not None
+    assert live_term.program_status.id == "pre-resync"
+
     # Flow-control %pause -> %continue resyncs while preserving live_term identity:
     tok_before = live_term.sync_token()
     sync.handle_event(TmuxPause(pane_id="%1"))
@@ -1448,6 +1456,9 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     assert (live_term.rows, live_term.cols) == (3, 12)
     assert live_term.lines == ("RESYNC!", "ROW2", "")
     assert live_term.cursor.shape == CursorShape.UNDERLINE
+    assert live_term.appearance.fg_rgb == live_term.profile.queries.fg_rgb
+    assert live_term.program_status is None
+    assert live_term.program_statuses == {}
     delta = live_term.changes_since(tok_before)
     assert delta.full_resync is True
     assert delta.resync_reason == ResyncReason.EPOCH_CHANGED

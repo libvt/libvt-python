@@ -12,13 +12,13 @@ import typing as t
 import pytest
 
 import libvt
-from libvt._grid import _Row, raw_width_bits
+from libvt._grid import _Row, make_cell_ext, pack_pen_base, raw_width_bits
 from libvt._ucd import WidthRole
 from libvt.config import DEFAULT_PROFILE, Profile, ScreenBehavior, UnicodeBehavior
 from libvt.events import InBandResize
 from libvt.modes import Mode
 from libvt.profiles import GHOSTTY_PROFILE, XTERM_PROFILE
-from libvt.screen import Cursor, Screen
+from libvt.screen import Cursor, RowView, Screen
 from libvt.style import (
     AnsiColor,
     Hyperlink,
@@ -1201,3 +1201,68 @@ def test_sever_dangling_wrap_on_erase_display_erase_line_decaln_and_edit() -> No
         assert post_wide.history[-1][4].width_role == WidthRole.NARROW
         assert t_wide.lines[0] == expected_r0.rstrip(" ")
         _assert_grid_invariants(t_wide)
+
+
+def test_row_view_runs_fast_paths_match_frozen_row() -> None:
+    """``RowView.runs`` fast paths on ``_Row`` match ``FrozenRow`` across slices."""
+    t_default = libvt.Terminal(rows=1, cols=8)
+    t_default.feed(b"hello")
+    assert t_default.screen._rows[0]._attrs is None
+
+    t_bce = libvt.Terminal(rows=1, cols=8)
+    t_bce.feed(b"\x1b[42m\x1b[2J")
+    assert t_bce.screen._rows[0]._attrs is None
+
+    t_green = libvt.Terminal(rows=1, cols=8)
+    t_green.feed(b"\x1b[32m" + b"A" * 8)
+    assert t_green.screen._rows[0]._attrs is not None
+
+    t_multi = libvt.Terminal(rows=1, cols=10)
+    t_multi.feed(b"\x1b[31mAA\x1b[32mBBB\x1b[1;34mCC\x1b[0mDD")
+
+    t_wide = libvt.Terminal(rows=2, cols=7)
+    t_wide.feed("\x1b[32mA日本B日".encode())
+
+    t_ext = libvt.Terminal(rows=1, cols=12)
+    t_ext.feed(
+        b'\x1b[32m\x1b[1"qPP\x1b[0"qUU'
+        b"\x1b]8;;https://a.test\x07LL\x1b]8;;\x07"
+        b"\x1b[58:2::10:20:30mCC\x1b[59mDD"
+    )
+
+    r_uniform_ext = _Row(6)
+    p_ext = make_cell_ext(Style(fg=AnsiColor.GREEN), None, protected=True)
+    r_uniform_ext.reset_blank(6, pack_pen_base(Style(fg=AnsiColor.GREEN)), p_ext)
+
+    r_distinct_ext = _Row(6)
+    e1 = make_cell_ext(Style(), Hyperlink(uri="https://x.test", id="1"))
+    e2 = make_cell_ext(Style(), Hyperlink(uri="https://x.test", id="1"))
+    r_distinct_ext.write_narrow(0, "a", 0, e1)
+    r_distinct_ext.write_narrow(1, "b", 0, e2)
+    r_distinct_ext.write_wide(2, "日", 0, e1)
+    r_distinct_ext.write_narrow(4, "c", 0, None)
+
+    rows = (
+        t_default.screen._rows[0],
+        t_bce.screen._rows[0],
+        t_green.screen._rows[0],
+        t_multi.screen._rows[0],
+        t_wide.screen._rows[0],
+        t_wide.screen._rows[1],
+        t_ext.screen._rows[0],
+        r_uniform_ext,
+        r_distinct_ext,
+    )
+    for row in rows:
+        frozen = row.freeze()
+        for start in range(row.cols + 1):
+            for stop in range(start, row.cols + 1):
+                assert (
+                    RowView(row, range(start, stop)).runs
+                    == RowView(frozen, range(start, stop)).runs
+                )
+    # DECSCA protected cells coalesce with adjacent unprotected cells of equal style.
+    assert t_ext.screen[0].runs[0].text == "PPUU"
+    r_distinct_ext_runs = RowView(r_distinct_ext).runs
+    assert len(r_distinct_ext_runs) == 2
+    assert r_distinct_ext_runs[0].text == "ab日"

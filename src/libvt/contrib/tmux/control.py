@@ -11,8 +11,8 @@ import re
 import typing as t
 from dataclasses import dataclass
 
+from libvt._util import _byte_view
 from libvt.exc import ProtocolError
-from libvt.parser import _byte_view
 
 if t.TYPE_CHECKING:
     from libvt.config import Limits, Policy, Profile
@@ -96,53 +96,7 @@ def _parse_layout_pane_size(layout: str, pane_id: str) -> tuple[int, int] | None
 
 def _adopt_terminal_state(dst: Terminal, src: Terminal) -> None:
     """Replace *dst* screen/mode/parser state from *src* in place and advance epoch."""
-    dst._screens = src._screens
-    dst._screens._on_mutate = dst._on_screen_mutate
-    dst._screens.primary._on_mutate = dst._on_screen_mutate
-    dst._screens.alternate._on_mutate = dst._on_screen_mutate
-    dst._modes._enabled = set(src._modes._enabled)
-    dst._parser = src._parser
-    dst._docs_utf8_active = src._docs_utf8_active
-    dst._saved_docs_charset = src._saved_docs_charset
-    dst._passthrough_parser = src._passthrough_parser
-    dst._style = src._style
-    dst._protected = src._protected
-    dst._hyperlink = src._hyperlink
-    dst._sync_pen_cache()
-    dst._g_sets = list(src._g_sets)
-    dst._gl = src._gl
-    dst._single_shift = src._single_shift
-    dst._saved_primary = src._saved_primary
-    dst._saved_alt = src._saved_alt
-    dst._saved_decsc = src._saved_decsc
-    dst._saved_private_modes = dict(src._saved_private_modes)
-    dst._has_alt_saved = src._has_alt_saved
-    dst._last_printed = src._last_printed
-    dst._last_printed_pos = src._last_printed_pos
-    dst._cluster_state = src._cluster_state
-    dst._cluster_len = src._cluster_len
-    dst._pending_prepend = src._pending_prepend
-    dst._title = src._title
-    dst._icon_title = src._icon_title
-    dst._window_name = src._window_name
-    dst._cwd = src._cwd
-    dst._cwd_uri = src._cwd_uri
-    dst._prompt_zones.clear()
-    dst._prompt_zones.extend(src._prompt_zones)
-    dst._last_prompt_osc_code = src._last_prompt_osc_code
-    dst._last_prompt_zone = src._last_prompt_zone
-    dst._sync_hold_pending = src._sync_hold_pending
-    dst._held_snapshot = None
-    dst._held_sync_token = None
-    if src.synchronized:
-        dst._sync_generation += 1
-    dst._cached_appearance = None
-    dst._appearance_revision += 1
-    dst._aux_revision += 1
-    dst._cached_snapshot = None
-    dst._epoch += 1
-    dst._generation += 1
-    dst._committed_generation += 1
+    dst.replace_from(src)
 
 
 def _tmux_quote(arg: str) -> str:

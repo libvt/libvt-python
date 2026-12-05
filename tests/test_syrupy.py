@@ -185,8 +185,8 @@ def test_configure_lru_cache_and_nested_containers() -> None:
         def __init__(self, snap: Snapshot) -> None:
             self._snap = snap
 
-        def snapshot(self) -> Snapshot:
-            return self._snap
+        def __vt_target__(self) -> tuple[Snapshot, frozenset[str]]:
+            return self._snap, frozenset()
 
     holder = _SnapHolder(t_prev.snapshot())
     inst = c1()
