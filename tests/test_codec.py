@@ -83,3 +83,34 @@ def test_codec_conformance_tables_cover_all_modes_and_documented_osc() -> None:
 
     assert len(_C0_NAMES) >= 9
     assert {"CUP", "SGR", "DECSTBM", "XTWINOPS", "REP"} <= set(_CSI_NAMES.values())
+
+
+@pytest.mark.parametrize("command", ["render", "strip", "explain"])
+def test_cli_reports_missing_input(
+    command: str, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Show the failing path on stderr and retain a nonzero process exit."""
+    path = tmp_path / r"missing\session.vt"
+    with pytest.raises(SystemExit) as exit_info:
+        main([command, str(path)])
+    assert exit_info.value.code == 2
+    out, err = capsys.readouterr()
+    assert not out
+    assert str(path) in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"), [("--rows", "0"), ("--cols", "-1"), ("--cols", "bad-width")]
+)
+def test_cli_rejects_geometry_before_opening_input(
+    flag: str, value: str, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Point to the invalid dimension even when the input path is missing."""
+    missing = tmp_path / "missing.vt"
+    with pytest.raises(SystemExit) as exit_info:
+        main(["render", flag, value, str(missing)])
+    assert exit_info.value.code == 2
+    out, err = capsys.readouterr()
+    assert not out
+    assert flag in err and "positive integer" in err and repr(value) in err
+    assert str(missing) not in err

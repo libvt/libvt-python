@@ -50,6 +50,12 @@ preserving the cell background and occupied width.
 {meth}`~libvt.input.KeyEvent.parse` accepts `"ctrl++"` and other chords that
 end with a literal plus key.
 
+#### Report invalid CLI arguments (#188)
+
+`python -m libvt` reports unreadable input on stderr. The `render`
+command identifies an invalid `--rows` or `--cols` before reading input.
+Both errors exit with status 2.
+
 ### Development
 
 #### Design review and issue skills (#155)
