@@ -289,6 +289,15 @@ Bundles on tmux 3.4 and later require `UNTRIMMED` after `CAPTURE` and
 primary screen. Generate the command and parse its stdout with the same
 {class}`~libvt.contrib.tmux.capture.TmuxCaptureCommand`.
 
+#### Route shared `tmux` command replies to their pane (#161)
+
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.begin_attach`,
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.resync`, and
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.handle_event` can return a
+reply marker and command batch on two lines. Send the complete string with
+a final newline. On a shared control client, a command failure puts only
+the requesting pane sync in `FAILED`.
+
 ## libvt 0.0.1a5 (2026-11-30)
 
 `libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and

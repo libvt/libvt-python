@@ -11,11 +11,12 @@ import re
 import typing as t
 from dataclasses import dataclass
 
+from libvt.exc import ProtocolError
 from libvt.parser import _byte_view
 
 if t.TYPE_CHECKING:
     from libvt.config import Limits, Policy, Profile
-    from libvt.contrib.tmux.capture import TmuxCaptureResult
+    from libvt.contrib.tmux.capture import TmuxCaptureCommand, TmuxCaptureResult
     from libvt.terminal import Terminal
 
 _OCTAL_ESCAPE_RE = re.compile(rb"\\([0-3][0-7]{2})")
@@ -793,11 +794,15 @@ class TmuxAttachPhase(enum.StrEnum):
 class TmuxPaneSync:
     r"""Sans-I/O two-phase ``tmux -C`` / ``-CC`` pane-attachment coordinator.
 
-    Implements the non-pipelined pause barrier (``refresh-client -A '%N:pause'``
-    followed by a nonce-tagged ``display-message`` ack) and a single atomic
+    Implements a pause barrier (``refresh-client -A '%N:pause'`` followed by
+    pane ID verification) and a single atomic
     ``capture-pane`` + ``capture-pane -P -p -C`` + ``refresh-client -A
     '%N:continue'`` command batch so ``tmux`` executes capture and resume in one
     ``cmdq_next`` turn without dropping live PTY bytes.
+
+    On a shared control client, feed each event to every pane sync. Send each
+    returned string in one write followed by a newline. The two lines identify
+    the reply owner and submit its command batch.
 
     Parameters
     ----------
@@ -855,11 +860,11 @@ class TmuxPaneSync:
     """
 
     __slots__ = (
-        "_capture_cmd_obj",
+        "_batch_marker",
+        "_capture_cmd",
         "_collected_blocks",
         "_expected_blocks",
         "_limits",
-        "_pause_marker",
         "_phase",
         "_policy",
         "_profile",
@@ -910,10 +915,10 @@ class TmuxPaneSync:
         self._policy = policy
         self._limits = limits
         self._phase = TmuxAttachPhase.UNATTACHED
-        self._pause_marker = b""
+        self._batch_marker: bytes | None = None
         self._expected_blocks = 0
         self._collected_blocks: list[TmuxCommandBlock] = []
-        self._capture_cmd_obj: object = None
+        self._capture_cmd: TmuxCaptureCommand | None = None
         self.capture_result: TmuxCaptureResult | None = None
         self.terminal: Terminal | None = None
 
@@ -930,13 +935,13 @@ class TmuxPaneSync:
         return self._phase
 
     def begin_attach(self) -> str:
-        r"""Start Phase 1 pause barrier and return the ``tmux -C`` command line.
+        r"""Start the pause barrier and return the control-client input.
 
         Returns
         -------
         str
-            ``;``-chained ``refresh-client -A '%N:pause'`` + nonce barrier line
-            to write (followed by ``\n``) to the control client's stdin.
+            Reply marker and pause batch. Append ``\n`` and write both lines
+            together to the control client's stdin.
 
         Raises
         ------
@@ -946,11 +951,10 @@ class TmuxPaneSync:
         Examples
         --------
         >>> from libvt.contrib.tmux.control import TmuxPaneSync
-        >>> TmuxPaneSync("%2").begin_attach().startswith("refresh-client -A '%2:pause'")
+        >>> "refresh-client -A '%2:pause'" in TmuxPaneSync("%2").begin_attach()
         True
         """
         from libvt.contrib.tmux.profile import parse_tmux_version
-        from libvt.exc import ProtocolError
 
         if parse_tmux_version(self.tmux_version) < (3, 2):
             msg = (
@@ -959,14 +963,11 @@ class TmuxPaneSync:
                 "with capture-pane -N, or capture-pane -p for plain text."
             )
             raise ProtocolError(msg)
-        marker = f"__LIBVT_PAUSED_{os.urandom(6).hex()}__"
-        self._pause_marker = marker.encode("ascii")
-        self._phase = TmuxAttachPhase.PAUSING
-        self._expected_blocks = 0
-        self._collected_blocks.clear()
-        return (
-            f"refresh-client -A '{self.pane_id}:pause' ; "
-            f"display-message -p -t '{self.pane_id}' '{marker}'"
+        self._capture_cmd = None
+        return self._start_batch(
+            TmuxAttachPhase.PAUSING,
+            f"refresh-client -A '{self.pane_id}:pause'",
+            f"display-message -p -t '{self.pane_id}' '#{{pane_id}}'",
         )
 
     def resync(self) -> str:
@@ -981,9 +982,27 @@ class TmuxPaneSync:
         Returns
         -------
         str
-            ``;``-chained Phase 1 pause command line to send on ``tmux -C`` stdin.
+            Reply marker and pause batch, as in :meth:`begin_attach`.
         """
         return self.begin_attach()
+
+    def _start_batch(self, phase: TmuxAttachPhase, *commands: str) -> str:
+        marker = f"__LIBVT_BATCH_{os.urandom(16).hex()}__"
+        self._batch_marker = marker.encode("ascii")
+        self._phase = phase
+        self._expected_blocks = len(commands)
+        self._collected_blocks.clear()
+        # tmux parses the entire command line before executing its first command.
+        # A separate guard owns even a parse error for the next line.
+        return f"display-message -p {marker}\n" + " ; ".join(commands)
+
+    def _batch_error(self, detail: str) -> ProtocolError:
+        stage = "pause" if self._phase is TmuxAttachPhase.PAUSING else "capture"
+        self._phase = TmuxAttachPhase.FAILED
+        self._expected_blocks = 0
+        self._collected_blocks.clear()
+        self._capture_cmd = None
+        return ProtocolError(f"tmux {stage} failed for {self.pane_id}: {detail}")
 
     def _build_capture_batch(self) -> str:
         from libvt.contrib.tmux.capture import build_tmux_capture_command
@@ -993,7 +1012,7 @@ class TmuxPaneSync:
             tmux_version=self.tmux_version,
             history_lines=self.history_lines,
         )
-        self._capture_cmd_obj = cap_cmd
+        self._capture_cmd = cap_cmd
         subcmds: list[list[str]] = [[]]
         for tok in cap_cmd.argv:
             if tok == ";":
@@ -1003,9 +1022,54 @@ class TmuxPaneSync:
         subcmds = [s for s in subcmds if s]
         subcmds.append(["capture-pane", "-P", "-p", "-C", "-t", self.pane_id])
         subcmds.append(["refresh-client", "-A", f"{self.pane_id}:continue"])
-        self._expected_blocks = len(subcmds)
+        return self._start_batch(
+            TmuxAttachPhase.CAPTURING,
+            *(" ".join(_tmux_quote(arg) for arg in sub) for sub in subcmds),
+        )
+
+    def _finish_capture(self) -> None:
+        from libvt.config import DEFAULT_LIMITS
+        from libvt.contrib.tmux.profile import TMUX_OBSERVER_POLICY
+
+        cap_cmd = self._capture_cmd
+        assert cap_cmd is not None
+        cap_blocks = self._collected_blocks[:-2]
+        pend_block = self._collected_blocks[-2]
+        combined_lines = [
+            line.decode("utf-8", errors="surrogateescape")
+            for block in cap_blocks
+            for line in block.lines
+        ]
+        policy = TMUX_OBSERVER_POLICY if self._policy is None else self._policy
+        limits = DEFAULT_LIMITS if self._limits is None else self._limits
+        try:
+            result = cap_cmd.parse(
+                combined_lines,
+                scrollback=self.scrollback,
+                profile=self._profile,
+                policy=policy,
+                limits=limits,
+            )
+        except ValueError as exc:
+            raise self._batch_error(str(exc)) from exc
+        if pend_block.lines:
+            pending = unescape_tmux_control_output(b"".join(pend_block.lines))
+            if pending:
+                result.terminal.feed(pending)
+        if self.terminal is not None:
+            _adopt_terminal_state(self.terminal, result.terminal)
+            result = dataclasses.replace(
+                result,
+                terminal=self.terminal,
+                snapshot=self.terminal.snapshot(),
+            )
+        else:
+            self.terminal = result.terminal
+        self.capture_result = result
+        self._capture_cmd = None
         self._collected_blocks.clear()
-        return " ; ".join(" ".join(_tmux_quote(arg) for arg in sub) for sub in subcmds)
+        self._expected_blocks = 0
+        self._phase = TmuxAttachPhase.LIVE
 
     def handle_event(self, event: TmuxControlEvent) -> str | None:
         """Advance attachment state on *event*; return next command or ``None``.
@@ -1018,23 +1082,30 @@ class TmuxPaneSync:
         Returns
         -------
         str | None
-            Next ``tmux`` command batch to send on stdin, or ``None``.
+            Next reply marker and command batch to send as one write, or
+            ``None``.
 
         Raises
         ------
         libvt.exc.ProtocolError
-            If ``tmux`` returns ``%error`` or a truncated capture block during
-            attachment (setting :attr:`phase` to ``TmuxAttachPhase.FAILED``).
+            If this pane's batch fails or gives an incomplete reply, setting
+            :attr:`phase` to ``TmuxAttachPhase.FAILED``.
 
         Examples
         --------
         >>> from libvt.contrib.tmux.control import TmuxCommandBlock, TmuxPaneSync
         >>> sync = TmuxPaneSync("%0")
         >>> cmd1 = sync.begin_attach()
-        >>> marker = cmd1.rsplit("'", 2)[1].encode("ascii")
+        >>> marker = cmd1.splitlines()[0].rsplit(" ", 1)[1].encode("ascii")
+        >>> sync.handle_event(TmuxCommandBlock(
+        ...     timestamp=1, command_number=1, flags=1, lines=(marker,)
+        ... ))
+        >>> sync.handle_event(TmuxCommandBlock(
+        ...     timestamp=1, command_number=2, flags=1, lines=()
+        ... ))
         >>> cmd2 = sync.handle_event(
         ...     TmuxCommandBlock(
-        ...         timestamp=1, command_number=2, flags=1, lines=(marker,)
+        ...         timestamp=1, command_number=3, flags=1, lines=(b"%0",)
         ...     )
         ... )
         >>> "capture-pane" in (cmd2 or "") and ":continue" in (cmd2 or "")
@@ -1073,83 +1144,38 @@ class TmuxPaneSync:
                         self.terminal.resize(rows=new_rows, cols=new_cols)
             return None
 
-        if not isinstance(event, TmuxCommandBlock) or event.flags != 1:
+        if (
+            not isinstance(event, TmuxCommandBlock)
+            or event.flags != 1
+            or not self._expected_blocks
+        ):
+            return None
+
+        if self._batch_marker is not None:
+            if (
+                not event.is_error
+                and not event.truncated
+                and event.lines == (self._batch_marker,)
+            ):
+                self._batch_marker = None
+            return None
+
+        if event.is_error:
+            detail = b"\n".join(event.lines).decode("utf-8", errors="replace")
+            raise self._batch_error(detail)
+        if event.truncated:
+            detail = "truncated command reply"
+            raise self._batch_error(detail)
+        self._collected_blocks.append(event)
+        if len(self._collected_blocks) < self._expected_blocks:
             return None
 
         if self._phase == TmuxAttachPhase.PAUSING:
-            if event.is_error:
-                from libvt.exc import ProtocolError
-
-                self._phase = TmuxAttachPhase.FAILED
-                err_txt = b"\n".join(event.lines).decode("utf-8", errors="replace")
-                msg = f"tmux pause failed for {self.pane_id}: {err_txt}"
-                raise ProtocolError(msg)
-            if event.lines != (self._pause_marker,):
-                return None
-            self._phase = TmuxAttachPhase.CAPTURING
+            if event.lines != (self.pane_id.encode("ascii"),):
+                detail = "target pane is unavailable"
+                raise self._batch_error(detail)
             return self._build_capture_batch()
-
-        if self._phase == TmuxAttachPhase.CAPTURING:
-            from libvt.config import DEFAULT_LIMITS
-            from libvt.contrib.tmux.capture import TmuxCaptureCommand
-            from libvt.contrib.tmux.profile import TMUX_OBSERVER_POLICY
-            from libvt.exc import ProtocolError
-
-            cap_cmd = t.cast("TmuxCaptureCommand", self._capture_cmd_obj)
-            if not self._collected_blocks:
-                if event.is_error:
-                    self._phase = TmuxAttachPhase.FAILED
-                    err_txt = b"\n".join(event.lines).decode("utf-8", errors="replace")
-                    msg = f"tmux capture failed for {self.pane_id}: {err_txt}"
-                    raise ProtocolError(msg)
-                pre_prefix = f"{cap_cmd.nonce}:PRE:".encode("ascii")
-                if not event.lines or not event.lines[0].startswith(pre_prefix):
-                    return None
-            if event.is_error or event.truncated:
-                self._phase = TmuxAttachPhase.FAILED
-                err_txt = b"\n".join(event.lines).decode("utf-8", errors="replace")
-                msg = f"tmux capture incomplete/error for {self.pane_id}: {err_txt}"
-                raise ProtocolError(msg)
-
-            self._collected_blocks.append(event)
-            if len(self._collected_blocks) < self._expected_blocks:
-                return None
-
-            cap_blocks = self._collected_blocks[:-2]
-            pend_block = self._collected_blocks[-2]
-            combined_lines = [
-                ln.decode("utf-8", errors="surrogateescape")
-                for blk in cap_blocks
-                for ln in blk.lines
-            ]
-            eff_policy = TMUX_OBSERVER_POLICY if self._policy is None else self._policy
-            eff_limits = DEFAULT_LIMITS if self._limits is None else self._limits
-            res = cap_cmd.parse(
-                combined_lines,
-                scrollback=self.scrollback,
-                profile=self._profile,
-                policy=eff_policy,
-                limits=eff_limits,
-            )
-            if pend_block.lines:
-                pending_raw = unescape_tmux_control_output(b"".join(pend_block.lines))
-                if pending_raw:
-                    res.terminal.feed(pending_raw)
-            if self.terminal is not None:
-                _adopt_terminal_state(self.terminal, res.terminal)
-                res = dataclasses.replace(
-                    res,
-                    terminal=self.terminal,
-                    snapshot=self.terminal.snapshot(),
-                )
-            else:
-                self.terminal = res.terminal
-            self.capture_result = res
-            self._collected_blocks.clear()
-            self._expected_blocks = 0
-            self._phase = TmuxAttachPhase.LIVE
-            return None
-
+        self._finish_capture()
         return None
 
 
