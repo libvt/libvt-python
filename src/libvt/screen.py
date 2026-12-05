@@ -410,6 +410,10 @@ def _format_display_row(row: RowLike, start_c: int, stop_c: int) -> str:
 class RowView(collections.abc.Sequence[Cell]):
     r"""Read-only sequence view over one live viewport or scrollback row.
 
+    A whole live row follows its backing row's width. A slice retains its
+    selected columns and clips them to the live width. Frozen rows keep their
+    captured width.
+
     Examples
     --------
     >>> term = Terminal(rows=2, cols=8)
@@ -432,13 +436,46 @@ class RowView(collections.abc.Sequence[Cell]):
         self._row = row
         self._screen = screen
         self._row_idx = row_idx
-        total_cols = screen.cols if screen is not None else row.cols
-        self._col_range = range(total_cols) if col_range is None else col_range
+        self._col_range = col_range
 
     def _current_row(self) -> RowLike:
         if self._screen is not None and 0 <= self._row_idx < len(self._screen._rows):
             return self._screen._rows[self._row_idx]
         return self._row
+
+    def _columns_for(self, row: RowLike) -> range:
+        cols = self._col_range
+        if cols is None:
+            return range(row.cols)
+        if isinstance(row, _Row) and cols.stop > row.cols:
+            return range(cols.start, row.cols, cols.step)
+        return cols
+
+    @property
+    def columns(self) -> range:
+        """Return the source columns currently visible through this row."""
+        return self._columns_for(self._current_row())
+
+    @property
+    def used(self) -> int:
+        """Return the number of visible columns through the last written cell."""
+        row = self._current_row()
+        cols = self._columns_for(row)
+        return max(0, min(cols.stop, row.used) - cols.start)
+
+    @property
+    def text_used(self) -> int:
+        """Return the visible text extent, excluding trailing background-only cells."""
+        row = self._current_row()
+        cols = self._columns_for(row)
+        return max(0, min(cols.stop, row.text_used) - cols.start)
+
+    @property
+    def full_row(self) -> RowView:
+        """Return the uncropped row with the same live or frozen backing."""
+        if self._col_range is None:
+            return self
+        return RowView(self._current_row(), screen=self._screen, row_idx=self._row_idx)
 
     @property
     def wrapped(self) -> bool:
@@ -449,34 +486,37 @@ class RowView(collections.abc.Sequence[Cell]):
     def text(self) -> str:
         """Return right-trimmed rendered text for this row slice."""
         row = self._current_row()
+        cols = self._columns_for(row)
         row_t_used = (
             row.text_used
             if isinstance(row, _Row)
             else (len(row.cells) if row.cells is not None else len(row.text))
         )
-        if self._col_range.start == 0 and self._col_range.stop >= row_t_used:
+        if cols.start == 0 and cols.stop >= row_t_used:
             return row.rstrip_text()
-        limit = min(self._col_range.stop, row_t_used)
-        if limit <= self._col_range.start:
+        limit = min(cols.stop, row_t_used)
+        if limit <= cols.start:
             return ""
         if isinstance(row, _Row):
-            raw = row.slice_text(self._col_range.start, limit)
+            raw = row.slice_text(cols.start, limit)
         else:
-            raw = "".join(row.char_at(c) for c in range(self._col_range.start, limit))
+            raw = "".join(row.char_at(c) for c in range(cols.start, limit))
         return raw.rstrip(" ")
 
     @property
     def display_text(self) -> str:
         """Return space-padded text spanning ``len(self)`` terminal columns."""
         row = self._current_row()
-        return _format_display_row(row, self._col_range.start, self._col_range.stop)
+        cols = self._columns_for(row)
+        return _format_display_row(row, cols.start, cols.stop)
 
     @property
     def runs(self) -> tuple[RowRun, ...]:
         """Return coalesced ``(style, hyperlink)`` spans up to ``used`` columns."""
         row = self._current_row()
-        limit = min(self._col_range.stop, row.used)
-        start_c = self._col_range.start
+        cols = self._columns_for(row)
+        limit = min(cols.stop, row.used)
+        start_c = cols.start
         if limit <= start_c:
             return ()
         if isinstance(row, FrozenRow):
@@ -527,7 +567,7 @@ class RowView(collections.abc.Sequence[Cell]):
 
     def __len__(self) -> int:
         """Return column count in this view."""
-        return len(self._col_range)
+        return len(self._columns_for(self._current_row()))
 
     @t.overload
     def __getitem__(self, index: int) -> Cell: ...
@@ -538,17 +578,18 @@ class RowView(collections.abc.Sequence[Cell]):
     def __getitem__(self, index: int | slice) -> Cell | RowView:
         """Index one :class:`Cell` or slice a sub-range :class:`RowView`."""
         row = self._current_row()
+        cols = self._columns_for(row)
         if isinstance(index, slice):
-            sub = _slice_indices(index, len(self._col_range))
-            base = self._col_range.start
+            sub = _slice_indices(index, len(cols))
+            base = cols.start
             return RowView(
                 row,
                 range(base + sub.start, base + sub.stop),
                 screen=self._screen,
                 row_idx=self._row_idx,
             )
-        norm = _normalize_index(index, len(self._col_range), axis="col")
-        return _materialize_cell(row, self._col_range.start + norm)
+        norm = _normalize_index(index, len(cols), axis="col")
+        return _materialize_cell(row, cols.start + norm)
 
     def __eq__(self, other: object) -> bool:
         """Compare two :class:`RowView` instances by wrapped state and cells."""
@@ -556,20 +597,18 @@ class RowView(collections.abc.Sequence[Cell]):
             return True
         if not isinstance(other, RowView):
             return NotImplemented
-        if len(self._col_range) != len(other._col_range):
-            return False
         r1 = self._current_row()
         r2 = other._current_row()
-        if r1 is r2 and self._col_range == other._col_range:
+        c1 = self._columns_for(r1)
+        c2 = other._columns_for(r2)
+        if len(c1) != len(c2):
+            return False
+        if r1 is r2 and c1 == c2:
             return True
-        if (
-            self._col_range == other._col_range
-            and self._col_range.start == 0
-            and self._col_range.step == 1
-        ):
+        if c1 == c2 and c1.start == 0 and c1.step == 1:
             f1 = r1.freeze() if isinstance(r1, _Row) else r1
             f2 = r2.freeze() if isinstance(r2, _Row) else r2
-            if self._col_range.stop >= max(f1.used, f2.used):
+            if c1.stop >= max(f1.used, f2.used):
                 return _frozen_content_key(f1) == _frozen_content_key(f2)
         if r1.wrapped != r2.wrapped:
             return False
@@ -599,9 +638,9 @@ def _row_view_to_full_frozen(value: object) -> tuple[int, FrozenRow] | None:
         return None
     r = value._current_row()
     fr = r.freeze() if isinstance(r, _Row) else r
-    v_cols = len(value._col_range)
-    if value._col_range.start == 0 and value._col_range.step == 1 and v_cols >= fr.used:
-        return v_cols, fr
+    cols = value._columns_for(r)
+    if cols.start == 0 and cols.step == 1 and len(cols) >= fr.used:
+        return len(cols), fr
     return None
 
 
@@ -788,6 +827,9 @@ class _HistoryView(collections.abc.Sequence[RowView]):
 class RegionView(collections.abc.Sequence[RowView]):
     r"""Read-only 2D rectangular slice view over ``(rows, cols)``.
 
+    A live region follows the width of its retained rows. Regions from a
+    snapshot or its viewport use the geometry captured with the frame.
+
     Examples
     --------
     >>> from libvt.testing import serialize_vt_snapshot
@@ -804,13 +846,39 @@ class RegionView(collections.abc.Sequence[RowView]):
       r0[0..6]: bold
     """
 
-    __slots__ = ("_col_range", "_rows")
+    __slots__ = ("_col_range", "_live_rows", "_parent_cols", "_rows")
 
     def __init__(
-        self, rows: collections.abc.Sequence[RowLike], col_range: range
+        self,
+        rows: collections.abc.Sequence[RowLike],
+        col_range: range,
+        *,
+        parent_cols: int | None = None,
+        live: bool = True,
     ) -> None:
         self._rows = tuple(rows)
+        self._live_rows = (
+            tuple(row for row in self._rows if isinstance(row, _Row)) if live else ()
+        )
         self._col_range = col_range
+        self._parent_cols = (
+            max((row.cols for row in self._rows), default=col_range.stop)
+            if parent_cols is None
+            else parent_cols
+        )
+
+    def _source_width(self) -> int:
+        if self._live_rows:
+            return min(row.cols for row in self._live_rows)
+        return self._parent_cols
+
+    @property
+    def columns(self) -> range:
+        """Return the selected column coordinates in the source grid."""
+        columns = self._col_range
+        if self._live_rows and (width := self._source_width()) < columns.stop:
+            return range(columns.start, width, columns.step)
+        return columns
 
     @property
     def rows(self) -> int:
@@ -820,19 +888,17 @@ class RegionView(collections.abc.Sequence[RowView]):
     @property
     def cols(self) -> int:
         """Return width of this region in columns."""
-        return len(self._col_range)
+        return len(self.columns)
 
     @property
     def lines(self) -> tuple[str, ...]:
         """Return right-trimmed text for each row in the region."""
-        return tuple(RowView(r, self._col_range).text for r in self._rows)
+        return tuple(row.text for row in self)
 
     @property
     def display_lines(self) -> tuple[str, ...]:
         """Return space-padded text of width ``cols`` for each row in the region."""
-        start_c = self._col_range.start
-        stop_c = self._col_range.stop
-        return tuple(_format_display_row(r, start_c, stop_c) for r in self._rows)
+        return tuple(row.display_text for row in self)
 
     @property
     def text(self) -> str:
@@ -842,6 +908,11 @@ class RegionView(collections.abc.Sequence[RowView]):
             lines.pop()
         return "\n".join(lines)
 
+    def __iter__(self) -> collections.abc.Iterator[RowView]:
+        """Iterate over rows using the current rectangular extent."""
+        columns = self.columns
+        return (RowView(row, columns) for row in self._rows)
+
     def __len__(self) -> int:
         """Return number of rows in this region."""
         return len(self._rows)
@@ -850,26 +921,32 @@ class RegionView(collections.abc.Sequence[RowView]):
     def __getitem__(self, key: int) -> RowView: ...
 
     @t.overload
-    def __getitem__(self, key: slice) -> RegionView: ...
+    def __getitem__(self, key: tuple[int, int]) -> Cell: ...
 
     @t.overload
-    def __getitem__(self, key: tuple[int, int]) -> Cell: ...
+    def __getitem__(
+        self,
+        key: slice | tuple[int, slice] | tuple[slice, int] | tuple[slice, slice],
+    ) -> RegionView: ...
+
+    @t.overload
+    def __getitem__(
+        self,
+        key: tuple[slice | int, slice | int],
+    ) -> Cell | RegionView: ...
 
     def __getitem__(
         self,
-        key: int | slice | tuple[int, int],
-    ) -> RowView | RegionView | Cell:
-        """Index a row, sub-region, or ``(row, col)`` cell within this region."""
-        if isinstance(key, tuple):
-            r_idx, c_idx = key
-            nr = _normalize_index(r_idx, len(self._rows), axis="row")
-            nc = _normalize_index(c_idx, len(self._col_range), axis="col")
-            return _materialize_cell(self._rows[nr], self._col_range.start + nc)
-        if isinstance(key, slice):
-            sub = _slice_indices(key, len(self._rows))
-            return RegionView(self._rows[sub.start : sub.stop], self._col_range)
-        nr = _normalize_index(key, len(self._rows), axis="row")
-        return RowView(self._rows[nr], self._col_range)
+        key: int | slice | tuple[slice | int, slice | int],
+    ) -> RowView | Cell | RegionView:
+        """Index a row, single ``(row, col)`` cell, or 2D region view."""
+        return slice_grid(
+            self._rows,
+            self._source_width(),
+            key,
+            columns=self.columns,
+            live=bool(self._live_rows),
+        )
 
 
 def format_rows_text(rows: collections.abc.Sequence[RowLike]) -> str:
@@ -880,41 +957,45 @@ def format_rows_text(rows: collections.abc.Sequence[RowLike]) -> str:
     return "\n".join(lines)
 
 
+def _grid_span(index: int | slice, size: int, *, axis: str) -> slice:
+    if isinstance(index, slice):
+        span = _slice_indices(index, size)
+        return slice(span.start, span.stop)
+    if isinstance(index, int):
+        at = _normalize_index(index, size, axis=axis)
+        return slice(at, at + 1)
+    msg = f"unsupported {axis} index {index!r}"
+    raise TypeError(msg)
+
+
 def slice_grid(
     rows: collections.abc.Sequence[RowLike],
     cols: int,
     key: int | slice | tuple[slice | int, slice | int],
     *,
     screen: Screen | None = None,
+    columns: range | None = None,
+    live: bool = False,
 ) -> RowView | Cell | RegionView:
-    """Implement ``grid[r]``, ``grid[r, c]``, and ``grid[r1:r2, c1:c2]``."""
+    """Index a grid or a rectangular view in its own coordinates."""
     height = len(rows)
     if isinstance(key, int):
         nr = _normalize_index(key, height, axis="row")
-        return RowView(rows[nr], screen=screen, row_idx=nr)
-    if isinstance(key, slice):
-        r_range = _slice_indices(key, height)
-        return RegionView(rows[r_range.start : r_range.stop], range(cols))
-
-    r_key, c_key = key
+        return RowView(rows[nr], columns, screen=screen, row_idx=nr)
+    visible = range(cols) if columns is None else columns
+    r_key, c_key = (key, slice(None)) if isinstance(key, slice) else key
     if isinstance(r_key, int) and isinstance(c_key, int):
         nr = _normalize_index(r_key, height, axis="row")
-        nc = _normalize_index(c_key, cols, axis="col")
-        return _materialize_cell(rows[nr], nc)
-    if isinstance(r_key, int) and isinstance(c_key, slice):
-        nr = _normalize_index(r_key, height, axis="row")
-        c_range = _slice_indices(c_key, cols)
-        return RegionView((rows[nr],), c_range)
-    if isinstance(r_key, slice) and isinstance(c_key, int):
-        r_range = _slice_indices(r_key, height)
-        nc = _normalize_index(c_key, cols, axis="col")
-        return RegionView(rows[r_range.start : r_range.stop], range(nc, nc + 1))
-    if isinstance(r_key, slice) and isinstance(c_key, slice):
-        r_range = _slice_indices(r_key, height)
-        c_range = _slice_indices(c_key, cols)
-        return RegionView(rows[r_range.start : r_range.stop], c_range)
-    msg = f"unsupported grid index {key!r}"
-    raise TypeError(msg)
+        nc = _normalize_index(c_key, len(visible), axis="col")
+        return _materialize_cell(rows[nr], visible[nc])
+    row_span = _grid_span(r_key, height, axis="row")
+    col_span = _grid_span(c_key, len(visible), axis="col")
+    return RegionView(
+        rows[row_span],
+        visible[col_span],
+        parent_cols=cols,
+        live=screen is not None or live,
+    )
 
 
 class Screen:
@@ -1020,6 +1101,16 @@ class Screen:
         self._gen_counter = counter
         for r in self._rows:
             r.bind_counter(counter, stamp=False)
+
+    @property
+    def profile(self) -> Profile:
+        """Return the profile used to interpret cells on this screen."""
+        return self._profile
+
+    @property
+    def is_alt(self) -> bool:
+        """Return whether this grid belongs to the alternate screen."""
+        return self._is_alt
 
     @property
     def rows(self) -> int:
@@ -1986,8 +2077,9 @@ class Screen:
             src_cols = source._cols
         elif isinstance(source, RegionView):
             src_rows = source._rows
-            src_col_base = source._col_range.start
-            src_cols = len(source._col_range)
+            cols_range = source.columns
+            src_col_base = cols_range.start
+            src_cols = len(cols_range)
         else:
             from libvt.terminal import Snapshot as _Snapshot
 

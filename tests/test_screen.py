@@ -12,7 +12,7 @@ import typing as t
 import pytest
 
 import libvt
-from libvt._grid import raw_width_bits
+from libvt._grid import _Row, raw_width_bits
 from libvt._ucd import WidthRole
 from libvt.config import DEFAULT_PROFILE, Profile, ScreenBehavior, UnicodeBehavior
 from libvt.events import InBandResize
@@ -243,6 +243,123 @@ def test_resize_active_geometry_invalidates_grapheme_anchor() -> None:
     term.resize(rows=2, cols=8)
     term.feed_str("\u0301")
     assert (term.cols, term[0, 0].text, term.cursor.col) == (8, "e", 1)
+
+
+def test_retained_live_row_follows_current_columns() -> None:
+    """Keep full, sliced, and frozen row widths consistent after resizing."""
+    term = libvt.Terminal(rows=2, cols=6)
+    term.feed(b"b\x1b[31mana\x1b[0mna")
+    live = term[0]
+    part = live[1:5]
+    tail = term.screen[0][4:6]
+    frozen = term.committed[0]
+
+    term.resize(rows=2, cols=3, reflow=False)
+    assert len(live) == len(tuple(live)) == 3
+    assert live == term[0]
+    assert live[-1].text == "n"
+    assert live.display_text == "ban"
+    assert part == live[1:]
+    assert (len(part), part.display_text, part[-1].text) == (2, "an", "n")
+    assert [(run.start_col, run.end_col, run.style.fg) for run in part.runs] == [
+        (1, 3, AnsiColor.RED),
+    ]
+    assert len(tail) == 0
+    assert tail.display_text == ""
+    with pytest.raises(IndexError):
+        _ = live[3]
+    with pytest.raises(IndexError):
+        _ = part[-3]
+
+    term.resize(rows=2, cols=8, reflow=False)
+    assert len(live) == len(tuple(live)) == 8
+    assert live.display_text == "ban     "
+    assert live[7].text == " "
+    assert part.display_text == "an  "
+    assert tail.display_text == "  "
+    assert (len(frozen), frozen.display_text) == (6, "banana")
+    assert frozen[3].style.fg == AnsiColor.RED
+
+
+def test_nested_region_slices_preserve_coordinates_and_styles() -> None:
+    """A nested rectangle indexes cells relative to its parent crop."""
+    term = libvt.Terminal(rows=3, cols=6)
+    term.feed(b"A\x1b[31mBCD\x1b[0mEF\r\nghijkl\r\nmnopqr")
+    frame = term.committed
+    outer = frame[:, 1:5]
+    inner = outer[:2, 1:-1]
+
+    assert inner.display_lines == ("CD", "ij")
+    assert inner[0, 0] == frame[0, 2]
+    assert outer[-1, 1:3].display_lines == ("op",)
+    assert outer[:2, -1].display_lines == ("E", "k")
+    assert outer[1:2, 1:1].cols == 0
+    assert outer[1:1, :].rows == 0
+    assert inner.columns == inner[0].columns == range(2, 4)
+    assert inner[0].full_row == frame[0]
+    assert (inner[0].used, inner[0].text_used) == (2, 2)
+    term.feed(b"\r\nnew")
+    assert inner.display_lines == ("CD", "ij")
+    with pytest.raises(ValueError, match="step=1"):
+        _ = outer[:, ::2]
+
+    term.feed(b"\x1b[44m\x1b[2K")
+    background = term.screen[-1, 1:4][0]
+    assert (background.used, background.text_used) == (3, 0)
+    assert term.screen.profile is term.committed.profile is term.profile
+    assert term.screen.is_alt == term.committed.active_is_alt
+
+
+def test_row_from_live_region_clips_to_its_backing_width() -> None:
+    """Keep a region's mutable row indexable after shrinking the grid."""
+    term = libvt.Terminal(rows=2, cols=6)
+    term.feed_str("ab界cd")
+    region = term[:, :]
+    row = region[0]
+    tail = region[:1][0][1:]
+    frozen = term.committed[:, :][0]
+
+    term.resize(rows=2, cols=3, reflow=False)
+    assert len(row) == len(tuple(row)) == len(term[0]) == 3
+    assert row.display_text == "ab "
+    assert row[-3].text == "a"
+    assert row[2].text == row[-1].text == " "
+    assert row[1:] == tail == term[0][1:]
+    assert tail.display_text == "b "
+    assert region[0, -1] == row[-1]
+    assert region[:, -2].display_lines == ("b", " ")
+    assert region.columns == row.columns == range(3)
+    assert region.display_lines == ("ab ", "   ")
+    dst = Screen(rows=2, cols=6)
+    dst.put_text(0, 0, "XXXXXX")
+    dst.blit(region)
+    assert dst[0].text == "ab XXX"
+    with pytest.raises(IndexError, match="col index 3 out of range for size 3"):
+        _ = region[0, 3]
+    with pytest.raises(IndexError):
+        _ = row[3]
+    with pytest.raises(IndexError):
+        _ = row[-4]
+    assert len(frozen) == 6
+    assert frozen.display_text == "ab界cd"
+
+
+def test_snapshot_region_shape_uses_frame_geometry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading captured coordinates does not consult individual row widths."""
+    term = libvt.Terminal(rows=2, cols=6)
+    term.feed(b"one\r\ntwo\r\nthree")
+    snapshot = term.committed
+
+    def read_row_width(_row: _Row) -> int:
+        pytest.fail("captured geometry read a backing row's width")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Row, "cols", property(read_row_width))
+        for region in (snapshot[:, :], snapshot.viewport(), snapshot.viewport(1)):
+            assert region.columns == range(6)
+            assert region[:, 1:4].cols == 3
 
 
 def test_row_wide_healing_decslrm_scroll_and_rle_history() -> None:

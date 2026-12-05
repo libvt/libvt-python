@@ -145,6 +145,28 @@ styles:
   r0[0..2]: bold fg=green
 ```
 
+### Crop a region again
+
+A region accepts the same row and column indices as its source. Nested indices
+are relative to the crop. Read `columns` to locate it in the source grid. A
+live region clips to its retained rows after a resize. A snapshot region keeps
+its captured dimensions.
+
+```python
+>>> from libvt import Terminal
+>>> term = Terminal(rows=2, cols=6)
+>>> term.feed(b"ABCDEF\r\nghijkl")
+>>> outer = term.committed[:, 1:5]
+>>> inner = outer[:, 1:-1]
+>>> inner.display_lines, inner.columns
+(('CD', 'ij'), range(2, 4))
+>>> inner[0].full_row.text
+'ABCDEF'
+```
+
+A row's `used` extent includes written background-only cells. Its `text_used`
+extent ends with the text. Both are measured from the start of the row view.
+
 ## Stateless scrollback paging (`viewport()`)
 
 Primary-screen snapshots retain frozen scrollback alongside the active

@@ -9,7 +9,6 @@ import textwrap
 import typing as t
 from dataclasses import dataclass
 
-from libvt._grid import raw_width_bits
 from libvt._ucd import (
     WidthRole,
     display_width,
@@ -35,34 +34,22 @@ if t.TYPE_CHECKING:
     from libvt.contrib.tmux.capture import TmuxCaptureResult
 
 
-def _format_row_cells(snap: Snapshot, row_idx: int, width: int) -> str:
-    row = snap._rows[row_idx]
-    parts: list[str] = []
-    cols_used = 0
-    c = 0
-    limit = min(width, snap.cols)
-    while c < limit and cols_used < width:
-        word = row.attr_at(c)
-        rb = raw_width_bits(word)
-        if rb == int(WidthRole.SPACER_TAIL):
-            c += 1
-            continue
-        if rb == int(WidthRole.SPACER_HEAD):
-            parts.append(" ")
-            cols_used += 1
-            c += 1
-            continue
-        cell_w = 2 if rb == int(WidthRole.WIDE) else 1
-        if cols_used + cell_w > width:
-            parts.append(" ")
-            cols_used += 1
-            break
-        parts.append(sanitize_terminal_text(row.char_at(c)))
-        cols_used += cell_w
-        c += 1
-    if cols_used < width:
-        parts.append(" " * (width - cols_used))
-    return "".join(parts)
+def _box_row_cells(row: RowView) -> list[str]:
+    """Project the row slice as one string per captured column."""
+    cells: list[str] = []
+    width = len(row)
+    for col in range(row.used):
+        cell = row[col]
+        if cell.width_role == WidthRole.SPACER_TAIL:
+            cells.append(" " if col == 0 else "")
+        elif cell.width_role == WidthRole.SPACER_HEAD or (
+            cell.width_role == WidthRole.WIDE and col + 1 == width
+        ):
+            cells.append(" ")
+        else:
+            cells.append(sanitize_terminal_text(cell.text))
+    cells.extend([" "] * (width - len(cells)))
+    return cells
 
 
 def _pad_expected_line(
@@ -150,8 +137,8 @@ def format_screen_box(
     border_h = "─" * w
     out = [f"┌{border_h}┐"]
     for r in range(h):
-        content = _format_row_cells(snap, r, w)
-        wrap_mark = "W" if snap._rows[r].wrapped else ""
+        content = "".join(_box_row_cells(snap[r][:w]))
+        wrap_mark = "W" if snap[r].wrapped else ""
         out.append(f"│{content}│{wrap_mark}")
     out.append(f"└{border_h}┘")
     return "\n".join(out)
@@ -266,7 +253,7 @@ def assert_screen(
         return
 
     preview_rows = min(snap.rows, max(len(exp_lines), len(act_lines), 1))
-    prof = target.profile if isinstance(target, Terminal) else snap._profile
+    prof = snap.profile
     mode_2027 = Mode.GRAPHEME_CLUSTERING in snap.modes
     max_exp_w = max(
         (display_width(x, mode_2027=mode_2027, profile=prof) for x in exp_lines),
@@ -362,7 +349,7 @@ def assert_screen_box(
         raise ValueError(msg)
 
     snap = target.snapshot() if isinstance(target, Terminal) else target
-    prof = target.profile if isinstance(target, Terminal) else snap._profile
+    prof = snap.profile
     mode_2027 = Mode.GRAPHEME_CLUSTERING in snap.modes
 
     norm_lines = [top]
@@ -934,10 +921,8 @@ def _slice_extracted(
         return extracted
     view, unexposed = extracted
     r0, r1, c0, c1 = region
-    if isinstance(view, (Snapshot, Screen)):
+    if isinstance(view, (Snapshot, Screen, RegionView)):
         return view[r0:r1, c0:c1], unexposed
-    if isinstance(view, RegionView):
-        return RegionView(view._rows[r0:r1], view._col_range[c0:c1]), unexposed
     return extracted
 
 
@@ -1068,9 +1053,10 @@ def _serialize_extracted(
     compiled = _compile_scrubbers(scrubbers)
 
     if isinstance(view, RegionView):
+        cols_n = view.cols
         box, style_lines, _ = _render_fixed_rows(
-            [view[r] for r in range(view.rows)],
-            cols_n=view.cols,
+            view,
+            cols_n=cols_n,
             compiled=compiled,
             cur_row=None,
             cur_col=0,
@@ -1079,22 +1065,22 @@ def _serialize_extracted(
             mode_2027=True,
             profile=DEFAULT_PROFILE,
         )
-        out = f"size={view.cols}x{view.rows} region=True\n{box}"
+        out = f"size={cols_n}x{view.rows} region=True\n{box}"
         return f"{out}\nstyles:\n" + "\n".join(style_lines) if style_lines else out
 
     if isinstance(view, Screen):
-        rows_n, cols_n, alt = view.rows, view.cols, view._is_alt
+        rows_n, cols_n, alt = view.rows, view.cols, view.is_alt
         cur_row, cur_col = view.cursor.row, view.cursor.col
         cur_vis, cur_shape = view.cursor.visible, view.cursor.shape
         modes_set: frozenset[Mode] = frozenset({Mode.DECAWM, Mode.GRAPHEME_CLUSTERING})
-        profile = DEFAULT_PROFILE
+        profile = view.profile
     else:
         assert isinstance(view, Snapshot)
         rows_n, cols_n, alt = view.rows, view.cols, view.active_is_alt
         cur_row, cur_col = view.cursor.row, view.cursor.col
         cur_vis, cur_shape = view.cursor.visible, view.cursor.shape
         modes_set = view.modes
-        profile = view._profile
+        profile = view.profile
 
     vp_rows = [view[r] for r in range(rows_n)]
     hist_rows = list(view.history) if not alt else []
