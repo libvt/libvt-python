@@ -79,42 +79,130 @@ def test_package_metadata_and_pep562_root_exports() -> None:
 
 
 def test_import_libvt_and_pytest_plugin_leave_subsystems_unloaded() -> None:
-    """Fresh ``import libvt`` and ``import libvt.pytest_plugin`` stay cold."""
+    """Fresh ``import libvt`` and ``pytest11`` entry points stay cold."""
     root_script = (
         "import sys, libvt; "
-        "assert 'libvt.terminal' not in sys.modules, list(sys.modules); "
-        "assert 'libvt._ucd' not in sys.modules, list(sys.modules); "
-        "assert 'libvt.codec' not in sys.modules, list(sys.modules); "
-        "assert 'asyncio' not in sys.modules, list(sys.modules); "
-        "assert 'pty' not in sys.modules, list(sys.modules); "
-        "assert 'termios' not in sys.modules, list(sys.modules); "
-        "assert 'pytest' not in sys.modules, list(sys.modules)"
+        "loaded = {m for m in sys.modules if m == 'libvt' or m.startswith('libvt.')}; "
+        "assert loaded == {'libvt', 'libvt.__about__'}, sorted(loaded); "
+        "ext = {'asyncio', 'pty', 'termios', 'pytest', 'syrupy'} & sys.modules.keys(); "
+        "assert not ext, sorted(ext); "
+        "assert 'Terminal' not in vars(libvt); "
+        "term_cls = libvt.Terminal; "
+        "assert 'Terminal' in vars(libvt); "
+        "assert vars(libvt)['Terminal'] is term_cls; "
+        "req = {'libvt.terminal', 'libvt.parser', 'libvt.screen', "
+        "'libvt.format', 'libvt.input', 'libvt._ucd'}; "
+        "assert req <= sys.modules.keys(), sorted(req - sys.modules.keys()); "
+        "leaked = {'asyncio', 'pty', 'termios', 'pytest', 'syrupy'} "
+        "& sys.modules.keys(); "
+        "assert not leaked, sorted(leaked)"
+    )
+    render_script = (
+        "import sys, libvt; "
+        "assert 'render' not in vars(libvt); "
+        "assert 'libvt.terminal' not in sys.modules; "
+        "assert 'libvt.format' not in sys.modules; "
+        "fn = libvt.render; "
+        "assert vars(libvt)['render'] is fn; "
+        "assert {'libvt.terminal', 'libvt.format'} <= sys.modules.keys(); "
+        "leaked = {'asyncio', 'pty', 'termios', 'pytest', 'syrupy'} "
+        "& sys.modules.keys(); "
+        "assert not leaked, sorted(leaked)"
+    )
+    strip_script = (
+        "import sys, libvt; "
+        "assert 'strip' not in vars(libvt); "
+        "assert 'libvt.terminal' not in sys.modules; "
+        "assert 'libvt.format' not in sys.modules; "
+        "fn = libvt.strip; "
+        "assert vars(libvt)['strip'] is fn; "
+        "assert {'libvt.terminal', 'libvt.format'} <= sys.modules.keys(); "
+        "leaked = {'asyncio', 'pty', 'termios', 'pytest', 'syrupy'} "
+        "& sys.modules.keys(); "
+        "assert not leaked, sorted(leaked)"
+    )
+    snapshot_script = (
+        "import sys, libvt; "
+        "assert 'Snapshot' not in vars(libvt); "
+        "cls = libvt.Snapshot; "
+        "assert vars(libvt)['Snapshot'] is cls; "
+        "req = {'libvt.snapshot', 'libvt.format', 'libvt.views', "
+        "'libvt._grid', 'libvt._ucd'}; "
+        "assert req <= sys.modules.keys(), sorted(req - sys.modules.keys()); "
+        "forbidden = {'libvt.screen', 'libvt.input', 'libvt.terminal', "
+        "'libvt.parser', 'asyncio', 'pty', 'termios', 'pytest', 'syrupy'}; "
+        "leaked = forbidden & sys.modules.keys(); "
+        "assert not leaked, sorted(leaked)"
+    )
+    screen_script = (
+        "import sys, libvt; "
+        "assert 'Screen' not in vars(libvt); "
+        "cls = libvt.Screen; "
+        "assert vars(libvt)['Screen'] is cls; "
+        "req = {'libvt.screen', 'libvt.views', 'libvt.snapshot', "
+        "'libvt.format', 'libvt.input', 'libvt._grid', 'libvt._ucd'}; "
+        "assert req <= sys.modules.keys(), sorted(req - sys.modules.keys()); "
+        "forbidden = {'libvt.terminal', 'libvt.parser', 'asyncio', "
+        "'pty', 'termios', 'pytest', 'syrupy'}; "
+        "leaked = forbidden & sys.modules.keys(); "
+        "assert not leaked, sorted(leaked)"
     )
     plugin_script = (
         "import sys, libvt.pytest_plugin; "
-        "assert 'libvt.terminal' not in sys.modules, list(sys.modules); "
-        "assert 'libvt._ucd' not in sys.modules, list(sys.modules); "
-        "assert 'syrupy' not in sys.modules, list(sys.modules); "
-        "assert 'libvt.contrib.syrupy' not in sys.modules, list(sys.modules); "
-        "assert 'asyncio' not in sys.modules, list(sys.modules); "
-        "assert 'pty' not in sys.modules, list(sys.modules)"
+        "loaded = {m for m in sys.modules if m == 'libvt' or m.startswith('libvt.')}; "
+        "assert loaded == {'libvt', 'libvt.__about__', 'libvt.pytest_plugin'}, "
+        "sorted(loaded); "
+        "ext = {'asyncio', 'pty', 'termios', 'syrupy'} & sys.modules.keys(); "
+        "assert not ext, sorted(ext)"
     )
     syrupy_contrib_script = (
         "import sys, libvt.contrib.syrupy; "
-        "assert 'libvt.terminal' not in sys.modules, list(sys.modules); "
-        "assert 'libvt.testing' not in sys.modules, list(sys.modules); "
-        "assert 'libvt._ucd' not in sys.modules, list(sys.modules); "
-        "assert 'syrupy' not in sys.modules, list(sys.modules); "
-        "assert 'pytest' not in sys.modules, list(sys.modules)"
+        "loaded = {m for m in sys.modules if m == 'libvt' or m.startswith('libvt.')}; "
+        "assert loaded == {'libvt', 'libvt.__about__', "
+        "'libvt.contrib', 'libvt.contrib.syrupy'}, sorted(loaded); "
+        "ext = {'asyncio', 'pty', 'termios', 'pytest', 'syrupy'} & sys.modules.keys(); "
+        "assert not ext, sorted(ext)"
     )
-    for snippet in (root_script, plugin_script, syrupy_contrib_script):
+    pytest11_entry_points_script = (
+        "import importlib.metadata, sys; "
+        "eps = importlib.metadata.distribution('libvt')"
+        ".entry_points.select(group='pytest11'); "
+        "assert sorted(ep.name for ep in eps) == ['libvt', 'libvt_syrupy'], "
+        "[ep.name for ep in eps]; "
+        "[ep.load() for ep in eps]; "
+        "loaded = {m for m in sys.modules if m == 'libvt' or m.startswith('libvt.')}; "
+        "assert loaded == {'libvt', 'libvt.__about__', 'libvt.pytest_plugin', "
+        "'libvt.contrib', 'libvt.contrib.syrupy'}, sorted(loaded); "
+        "forbidden = {'libvt.terminal', 'libvt.screen', 'libvt.parser', "
+        "'libvt._ucd', 'libvt.testing', 'asyncio', 'pty', 'termios', 'syrupy'}; "
+        "leaked = forbidden & sys.modules.keys(); "
+        "assert not leaked, sorted(leaked)"
+    )
+    aio_script = (
+        "import sys, libvt.aio; "
+        "assert {'asyncio', 'libvt.terminal'} <= sys.modules.keys(); "
+        "forbidden = {'pty', 'termios', 'pytest', 'syrupy'}; "
+        "leaked = forbidden & sys.modules.keys(); "
+        "assert not leaked, sorted(leaked)"
+    )
+    for label, snippet in (
+        ("root", root_script),
+        ("render", render_script),
+        ("strip", strip_script),
+        ("snapshot", snapshot_script),
+        ("screen", screen_script),
+        ("pytest_plugin", plugin_script),
+        ("contrib.syrupy", syrupy_contrib_script),
+        ("pytest11_entry_points", pytest11_entry_points_script),
+        ("aio", aio_script),
+    ):
         proc = subprocess.run(
             (sys.executable, "-c", snippet),
             capture_output=True,
             text=True,
             check=False,
         )
-        assert proc.returncode == 0, proc.stderr
+        assert proc.returncode == 0, f"{label}: {proc.stderr}"
 
 
 def test_top_level_render_strip_and_unicode_helpers() -> None:
