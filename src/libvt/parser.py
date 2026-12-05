@@ -835,25 +835,27 @@ class Parser:
             sink.on_osc(_parse_osc_code(raw[:semi]), raw[semi + 1 :], terminator)
 
     def _dispatch_dcs(self, sink: ActionSink) -> None:
-        if not self._str_overflow:
-            sink.on_dcs(
-                self._csi_prefix,
-                self._dcs_params,
-                bytes(self._intermediates),
-                self._dcs_final,
-                bytes(self._str_buf),
-            )
+        if self._str_overflow:
+            self._abort_string()
+            return
+        prefix, params, final = self._csi_prefix, self._dcs_params, self._dcs_final
+        intermediates, payload = bytes(self._intermediates), bytes(self._str_buf)
         self._abort_string()
+        sink.on_dcs(prefix, params, intermediates, final, payload)
 
     def _dispatch_apc(self, sink: ActionSink) -> None:
-        if not self._str_overflow:
-            if self._str_kind == 0x5F:
-                sink.on_apc(bytes(self._str_buf))
-            elif self._str_kind == 0x6B:
-                cb = getattr(sink, "on_window_rename", None)
-                if cb is not None:
-                    cb(bytes(self._str_buf))
+        kind = self._str_kind
+        if self._str_overflow or kind not in (0x5F, 0x6B):
+            self._abort_string()
+            return
+        payload = bytes(self._str_buf)
         self._abort_string()
+        if kind == 0x5F:
+            sink.on_apc(payload)
+        else:
+            callback = getattr(sink, "on_window_rename", None)
+            if callback is not None:
+                callback(payload)
 
     def _enter_dcs_passthrough(self, final_byte: int) -> None:
         self._dcs_params = self._finalize_params()
@@ -1001,11 +1003,11 @@ class Parser:
                 b = mv[pos]
                 pos += 1
                 if b == 0x07:
+                    self._state = ParserState.GROUND
                     self._dispatch_osc(sink, b"\x07")
-                    self._state = ParserState.GROUND
                 elif latin1 and b == 0x9C:
-                    self._dispatch_osc(sink, b"\x9c")
                     self._state = ParserState.GROUND
+                    self._dispatch_osc(sink, b"\x9c")
                 elif latin1 and 0x80 <= b <= 0x9F:
                     self._handle_c1_anywhere(b, sink)
                 elif b == 0x1B:
@@ -1040,8 +1042,8 @@ class Parser:
                 if b == 0x7F:
                     continue
                 if latin1 and b == 0x9C:
-                    self._dispatch_dcs(sink)
                     self._state = ParserState.GROUND
+                    self._dispatch_dcs(sink)
                 elif latin1 and 0x80 <= b <= 0x9F:
                     self._handle_c1_anywhere(b, sink)
                 elif b == 0x1B:
@@ -1076,8 +1078,8 @@ class Parser:
                 b = mv[pos]
                 pos += 1
                 if latin1 and b == 0x9C:
-                    self._dispatch_apc(sink)
                     self._state = ParserState.GROUND
+                    self._dispatch_apc(sink)
                 elif latin1 and 0x80 <= b <= 0x9F:
                     self._handle_c1_anywhere(b, sink)
                 elif b == 0x1B:
@@ -1093,6 +1095,7 @@ class Parser:
                 pos += 1
                 origin = self._str_esc_origin
                 if b == 0x5C:  # 'ESC \' -> 7-bit ST
+                    self._state = ParserState.GROUND
                     if origin == ParserState.OSC_STRING:
                         self._dispatch_osc(sink, b"\x1b\\")
                     elif origin == ParserState.DCS_PASSTHROUGH:
@@ -1101,7 +1104,6 @@ class Parser:
                         self._dispatch_apc(sink)
                     else:
                         self._abort_string()
-                    self._state = ParserState.GROUND
                     continue
                 if (
                     b == 0x1B
@@ -1120,15 +1122,16 @@ class Parser:
                     continue
                 # Non-'\' byte exits string state; opt-in abort_dispatch_osc commits OSC
                 # except on CAN/SUB (0x18/0x1A), else abort-and-drop per DEC STD 070.
+                self._intermediates.clear()
                 if (
                     origin == ParserState.OSC_STRING
                     and self._abort_dispatch_osc
                     and b not in (0x18, 0x1A)
                 ):
+                    self._state = ParserState.GROUND
                     self._dispatch_osc(sink, b"\x1b\\")
                 else:
                     self._abort_string()
-                self._intermediates.clear()
                 self._state = ParserState.ESCAPE
                 pos -= 1
                 continue
@@ -1183,8 +1186,8 @@ class Parser:
                     self._str_kind = b
                     self._state = ParserState.SOS_PM_APC_STRING
                 elif 0x30 <= b <= 0x7E:
-                    sink.on_esc(b"", b)
                     self._state = ParserState.GROUND
+                    sink.on_esc(b"", b)
                 else:
                     self._state = ParserState.GROUND
 
@@ -1200,9 +1203,9 @@ class Parser:
                         and b in (0x40, 0x47)
                     ):
                         self.set_encoding("latin-1" if b == 0x40 else "utf-8")
-                    sink.on_esc(inter_b, b)
                     self._intermediates.clear()
                     self._state = ParserState.GROUND
+                    sink.on_esc(inter_b, b)
                 else:
                     self._state = ParserState.GROUND
 
@@ -1228,13 +1231,13 @@ class Parser:
                     self._state = ParserState.CSI_INTERMEDIATE
                 elif 0x40 <= b <= 0x7E:
                     params = self._finalize_params()
+                    self._state = ParserState.GROUND
                     sink.on_csi(
                         self._csi_prefix,
                         params,
                         bytes(self._intermediates),
                         b,
                     )
-                    self._state = ParserState.GROUND
                 else:
                     self._state = ParserState.CSI_IGNORE
 
@@ -1244,13 +1247,13 @@ class Parser:
                         self._intermediates.append(b)
                 elif 0x40 <= b <= 0x7E:
                     params = self._finalize_params()
+                    self._state = ParserState.GROUND
                     sink.on_csi(
                         self._csi_prefix,
                         params,
                         bytes(self._intermediates),
                         b,
                     )
-                    self._state = ParserState.GROUND
                 else:
                     self._state = ParserState.CSI_IGNORE
 
