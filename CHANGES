@@ -37,6 +37,16 @@ Deleting an attribute on {class}`~libvt.snapshot.Snapshot` now raises
 
 ### Documentation
 
+#### Document lazy root imports and module boundaries
+
+{ref}`topics-architecture` documents PEP 562 lazy root resolution on
+{doc}`api/libvt`, showing which root attributes load {mod}`libvt.terminal`
+versus grid, snapshot, and screen modules. It also covers cold `pytest11`
+discovery for {mod}`libvt.pytest_plugin` and {mod}`libvt.contrib.syrupy`,
+`asyncio` and `pty` loading in {mod}`libvt.aio`, and module boundaries across
+{mod}`libvt.views`, {mod}`libvt.snapshot`, {mod}`libvt.format`,
+{mod}`libvt.recorder`, and {mod}`libvt.contrib`.
+
 #### Document working and committed assertion frames
 
 Clarify that {func}`~libvt.testing.assert_screen`,
