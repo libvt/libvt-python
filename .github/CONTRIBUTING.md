@@ -15,11 +15,11 @@ in [AGENTS.md](../AGENTS.md).
 Install [git] and [uv].
 
 ```console
-$ git clone https://github.com/tmux-python/libvt.git
+$ git clone https://github.com/libvt/libvt-python.git
 ```
 
 ```console
-$ cd libvt
+$ cd libvt-python
 ```
 
 ```console
@@ -208,4 +208,4 @@ Based on [Ruby's Community Conduct Guideline](https://www.ruby-lang.org/en/condu
 
 Please do not open a public issue for a vulnerability. Report it
 privately via
-[GitHub Security Advisories](https://github.com/tmux-python/libvt/security/advisories/new).
+[GitHub Security Advisories](https://github.com/libvt/libvt-python/security/advisories/new).

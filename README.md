@@ -1,8 +1,8 @@
 # libvt
 
 [![PyPI version](https://img.shields.io/pypi/v/libvt.svg)](https://pypi.org/project/libvt/)
-[![tests](https://github.com/tmux-python/libvt/actions/workflows/tests.yml/badge.svg)](https://github.com/tmux-python/libvt/actions/workflows/tests.yml)
-[![license](https://img.shields.io/badge/license-MIT-blue)](https://github.com/tmux-python/libvt/blob/master/LICENSE)
+[![tests](https://github.com/libvt/libvt-python/actions/workflows/tests.yml/badge.svg)](https://github.com/libvt/libvt-python/actions/workflows/tests.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue)](https://github.com/libvt/libvt-python/blob/master/LICENSE)
 
 `libvt` is a headless terminal emulator and VT parser for Python. Feed it
 terminal output to inspect screen contents, cursor positions, and cell styles,

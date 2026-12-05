@@ -73,5 +73,5 @@ api/index
 project/index
 history
 migration
-GitHub <https://github.com/tmux-python/libvt>
+GitHub <https://github.com/libvt/libvt-python>
 ```
