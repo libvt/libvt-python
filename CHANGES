@@ -28,6 +28,11 @@ returned by {meth}`~libvt.snapshot.Snapshot.to_dict`.
 
 ### Fixes
 
+#### Include `examples/` in source distributions (#196)
+
+`pyproject.toml` source distribution builds include `examples/` files
+referenced by tests and documentation. Wheels continue shipping only `libvt`.
+
 #### Reduce full-display erase overhead (#199)
 
 Full-row display erases (`ED 0`, `ED 1`, `ED 2`, and `ED 22`) and `DECCOLM`
