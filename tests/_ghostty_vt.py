@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import libvt
 from libvt.config import DEFAULT_PROFILE, Profile
 from libvt.modes import Mode
+from libvt.style import AnsiColor, Color, IndexedColor, RgbColor, Style, UnderlineStyle
 
 GHOSTTY_SUCCESS = 0
 GHOSTTY_POINT_TAG_ACTIVE = 0
@@ -80,6 +81,107 @@ class _GhosttySelection(ctypes.Structure):
     )
 
 
+class _GhosttyStyleColorValue(ctypes.Union):
+    _fields_ = (
+        ("palette", ctypes.c_uint8),
+        ("rgb", _GhosttyColorRgb),
+    )
+
+
+class _GhosttyStyleColor(ctypes.Structure):
+    _fields_ = (
+        ("tag", ctypes.c_uint8),
+        ("value", _GhosttyStyleColorValue),
+    )
+
+
+class _GhosttyStyle(ctypes.Structure):
+    _fields_ = (
+        ("fg_color", _GhosttyStyleColor),
+        ("bg_color", _GhosttyStyleColor),
+        ("underline_color", _GhosttyStyleColor),
+        ("flags", ctypes.c_uint16),
+        ("reserved", ctypes.c_uint16),
+    )
+
+
+type _NormalizedColor = tuple[str, int] | tuple[str, int, int, int] | None
+type _NormalizedStyle = tuple[
+    _NormalizedColor,
+    _NormalizedColor,
+    _NormalizedColor,
+    bool,
+    bool,
+    bool,
+    int,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+]
+
+
+def _normalize_ghostty_color(color: _GhosttyStyleColor) -> _NormalizedColor:
+    if color.tag == 0:
+        return None
+    if color.tag == 1:
+        return ("palette", int(color.value.palette))
+    if color.tag == 2:
+        rgb = color.value.rgb
+        return ("rgb", int(rgb.r), int(rgb.g), int(rgb.b))
+    msg = f"unsupported GhosttyStyleColor tag: {color.tag}"
+    raise ValueError(msg)
+
+
+def _normalize_ghostty_style(style: _GhosttyStyle) -> _NormalizedStyle:
+    flags = int(style.flags)
+    return (
+        _normalize_ghostty_color(style.fg_color),
+        _normalize_ghostty_color(style.bg_color),
+        _normalize_ghostty_color(style.underline_color),
+        bool(flags & (1 << 0)),
+        bool(flags & (1 << 2)),
+        bool(flags & (1 << 1)),
+        (flags >> 8) & 0x7,
+        bool(flags & (1 << 3)),
+        bool(flags & (1 << 4)),
+        bool(flags & (1 << 5)),
+        bool(flags & (1 << 6)),
+        bool(flags & (1 << 7)),
+    )
+
+
+def _normalize_libvt_color(color: Color) -> _NormalizedColor:
+    if color is None:
+        return None
+    if isinstance(color, AnsiColor):
+        return ("palette", int(color))
+    if isinstance(color, IndexedColor):
+        return ("palette", color.index)
+    if isinstance(color, RgbColor):
+        return ("rgb", color.r, color.g, color.b)
+    msg = f"unsupported libvt color: {color!r}"
+    raise ValueError(msg)
+
+
+def _normalize_libvt_style(style: Style) -> _NormalizedStyle:
+    return (
+        _normalize_libvt_color(style.fg),
+        _normalize_libvt_color(style.bg),
+        _normalize_libvt_color(style.underline_color),
+        style.bold,
+        style.dim,
+        style.italic,
+        int(UnderlineStyle(style.underline)),
+        style.blink,
+        style.reverse,
+        style.hidden,
+        style.strikethrough,
+        style.overline,
+    )
+
+
 def pack_ghostty_mode(value: int, *, ansi: bool = False) -> int:
     """Pack a mode number and ANSI/DEC flag into a 16-bit ``GhosttyMode``.
 
@@ -121,10 +223,25 @@ class TraceStep:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RecordedTrace:
+    """Named differential session trace loaded from ``.jsonl`` fixtures."""
+
+    name: str
+    rows: int
+    cols: int
+    steps: tuple[TraceStep, ...]
+    scrollback: int = 200
+    profile: Profile = DEFAULT_PROFILE
+    compare_scrollback: bool = True
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class OracleSnapshot:
     """Normalized state read from ``libvt`` or ``libghostty-vt`` at ground."""
 
     lines: tuple[str, ...]
+    wraps: tuple[bool, ...]
+    styles: tuple[tuple[_NormalizedStyle, ...], ...]
     scrollback_rows: int
     cursor_row: int
     cursor_col: int
@@ -180,6 +297,33 @@ class GhosttyVtLibrary:
             ctypes.POINTER(_GhosttyGridRef),
         ]
         lib.ghostty_terminal_grid_ref.restype = ctypes.c_int
+        lib.ghostty_grid_ref_style.argtypes = [
+            ctypes.POINTER(_GhosttyGridRef),
+            ctypes.POINTER(_GhosttyStyle),
+        ]
+        lib.ghostty_grid_ref_style.restype = ctypes.c_int
+        lib.ghostty_grid_ref_cell.argtypes = [
+            ctypes.POINTER(_GhosttyGridRef),
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        lib.ghostty_grid_ref_cell.restype = ctypes.c_int
+        lib.ghostty_grid_ref_row.argtypes = [
+            ctypes.POINTER(_GhosttyGridRef),
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        lib.ghostty_grid_ref_row.restype = ctypes.c_int
+        lib.ghostty_cell_get.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_int,
+            ctypes.c_void_p,
+        ]
+        lib.ghostty_cell_get.restype = ctypes.c_int
+        lib.ghostty_row_get.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_int,
+            ctypes.c_void_p,
+        ]
+        lib.ghostty_row_get.restype = ctypes.c_int
         lib.ghostty_terminal_vt_write.argtypes = [
             ctypes.c_void_p,
             ctypes.POINTER(ctypes.c_uint8),
@@ -551,8 +695,115 @@ class GhosttyVtSession:
         padded = tuple(
             split_lines[r] if r < len(split_lines) else "" for r in range(rows.value)
         )
+        grid_styles: list[tuple[_NormalizedStyle, ...]] = []
+        row_wraps: list[bool] = []
+        cell_ref = _GhosttyGridRef()
+        cell_style = _GhosttyStyle()
+        cell_val = ctypes.c_uint64(0)
+        row_val = ctypes.c_uint64(0)
+        wrap_val = ctypes.c_bool(False)
+        content_tag = ctypes.c_int(0)
+        bg_palette = ctypes.c_uint8(0)
+        bg_rgb = _GhosttyColorRgb()
+        cell_data_tag = lw.enum_val("GhosttyCellData", "CONTENT_TAG", 2)
+        cell_data_pal = lw.enum_val("GhosttyCellData", "COLOR_PALETTE", 10)
+        cell_data_rgb = lw.enum_val("GhosttyCellData", "COLOR_RGB", 11)
+        tag_bg_pal = lw.enum_val("GhosttyCellContentTag", "BG_COLOR_PALETTE", 2)
+        tag_bg_rgb = lw.enum_val("GhosttyCellContentTag", "BG_COLOR_RGB", 3)
+        row_data_wrap = lw.enum_val("GhosttyRowData", "WRAP", 1)
+        default_flags = (False, False, False, 0, False, False, False, False, False)
+        for r in range(rows.value):
+            row_styles: list[_NormalizedStyle] = []
+            for c in range(cols.value):
+                pt = _GhosttyPoint(
+                    tag=GHOSTTY_POINT_TAG_ACTIVE,
+                    value=_GhosttyPointValue(
+                        coordinate=_GhosttyPointCoordinate(x=c, y=r),
+                    ),
+                )
+                self._check(
+                    self._lib.ghostty_terminal_grid_ref(
+                        self._handle,
+                        pt,
+                        ctypes.byref(cell_ref),
+                    ),
+                    f"ghostty_terminal_grid_ref({r},{c})",
+                )
+                if c == 0:
+                    self._check(
+                        self._lib.ghostty_grid_ref_row(
+                            ctypes.byref(cell_ref),
+                            ctypes.byref(row_val),
+                        ),
+                        f"ghostty_grid_ref_row({r})",
+                    )
+                    self._check(
+                        self._lib.ghostty_row_get(
+                            row_val,
+                            row_data_wrap,
+                            ctypes.byref(wrap_val),
+                        ),
+                        f"ghostty_row_get(WRAP, {r})",
+                    )
+                    row_wraps.append(bool(wrap_val.value))
+                self._check(
+                    self._lib.ghostty_grid_ref_cell(
+                        ctypes.byref(cell_ref),
+                        ctypes.byref(cell_val),
+                    ),
+                    f"ghostty_grid_ref_cell({r},{c})",
+                )
+                self._check(
+                    self._lib.ghostty_cell_get(
+                        cell_val,
+                        cell_data_tag,
+                        ctypes.byref(content_tag),
+                    ),
+                    f"ghostty_cell_get(CONTENT_TAG, {r},{c})",
+                )
+                if content_tag.value == tag_bg_pal:
+                    self._check(
+                        self._lib.ghostty_cell_get(
+                            cell_val,
+                            cell_data_pal,
+                            ctypes.byref(bg_palette),
+                        ),
+                        f"ghostty_cell_get(COLOR_PALETTE, {r},{c})",
+                    )
+                    row_styles.append(
+                        (None, ("palette", int(bg_palette.value)), None, *default_flags)
+                    )
+                elif content_tag.value == tag_bg_rgb:
+                    self._check(
+                        self._lib.ghostty_cell_get(
+                            cell_val,
+                            cell_data_rgb,
+                            ctypes.byref(bg_rgb),
+                        ),
+                        f"ghostty_cell_get(COLOR_RGB, {r},{c})",
+                    )
+                    row_styles.append(
+                        (
+                            None,
+                            ("rgb", int(bg_rgb.r), int(bg_rgb.g), int(bg_rgb.b)),
+                            None,
+                            *default_flags,
+                        )
+                    )
+                else:
+                    self._check(
+                        self._lib.ghostty_grid_ref_style(
+                            ctypes.byref(cell_ref),
+                            ctypes.byref(cell_style),
+                        ),
+                        f"ghostty_grid_ref_style({r},{c})",
+                    )
+                    row_styles.append(_normalize_ghostty_style(cell_style))
+            grid_styles.append(tuple(row_styles))
         return OracleSnapshot(
             lines=padded,
+            wraps=tuple(row_wraps),
+            styles=tuple(grid_styles),
             scrollback_rows=sb_rows.value,
             cursor_row=cy.value,
             cursor_col=cx.value,
@@ -564,14 +815,218 @@ class GhosttyVtSession:
 
 
 def load_optional_ghostty_vt() -> GhosttyVtLibrary | None:
-    """Load ``libghostty-vt`` when ``LIBGHOSTTY_VT_PATH`` points to a library."""
+    """Load ``libghostty-vt`` when ``LIBGHOSTTY_VT_PATH`` is configured.
+
+    Returns ``None`` when ``LIBGHOSTTY_VT_PATH`` is unset or blank so local
+    runs without a native toolchain skip optional differential tests. Raises
+    :exc:`FileNotFoundError` when ``LIBGHOSTTY_VT_PATH`` is set to a missing
+    path so configured parity jobs cannot silently skip.
+    """
     raw = os.environ.get("LIBGHOSTTY_VT_PATH", "").strip()
     if not raw:
         return None
     path = pathlib.Path(raw)
     if not path.is_file():
-        return None
+        msg = f"LIBGHOSTTY_VT_PATH does not point to an existing file: {path}"
+        raise FileNotFoundError(msg)
     return GhosttyVtLibrary(path)
+
+
+def _require_int(
+    raw: dict[str, object],
+    key: str,
+    *,
+    minimum: int,
+    default: int | None = None,
+) -> int:
+    if key not in raw:
+        if default is not None:
+            return default
+        msg = f"missing required integer field {key!r} in {raw!r}"
+        raise ValueError(msg)
+    val = raw[key]
+    if isinstance(val, bool) or not isinstance(val, int) or val < minimum:
+        msg = f"field {key!r} must be an int >= {minimum}, got {val!r}"
+        raise ValueError(msg)
+    return val
+
+
+def _require_nonempty_str(raw: dict[str, object], key: str) -> str:
+    val = raw.get(key)
+    if not isinstance(val, str) or not val.strip():
+        msg = f"field {key!r} must be a non-empty string, got {val!r}"
+        raise ValueError(msg)
+    return val
+
+
+def _require_bool(raw: dict[str, object], key: str, *, default: bool) -> bool:
+    if key not in raw:
+        return default
+    val = raw[key]
+    if not isinstance(val, bool):
+        msg = f"field {key!r} must be a bool, got {val!r}"
+        raise TypeError(msg)
+    return val
+
+
+def _parse_step(raw: object) -> TraceStep:
+    if not isinstance(raw, dict):
+        msg = f"trace step must be a JSON object, got {raw!r}"
+        raise TypeError(msg)
+    kind = raw.get("type")
+    if kind == "write":
+        has_hex = "hex" in raw
+        has_utf8 = "utf8" in raw
+        if has_hex == has_utf8:
+            msg = f"write step requires exactly one of 'hex' or 'utf8', got {raw!r}"
+            raise ValueError(msg)
+        if has_hex:
+            hex_str = raw["hex"]
+            if not isinstance(hex_str, str):
+                msg = f"write step 'hex' must be a string, got {hex_str!r}"
+                raise ValueError(msg)
+            return TraceStep(kind="write", data=bytes.fromhex(hex_str))
+        utf8_str = raw["utf8"]
+        if not isinstance(utf8_str, str):
+            msg = f"write step 'utf8' must be a string, got {utf8_str!r}"
+            raise ValueError(msg)
+        return TraceStep(kind="write", data=utf8_str.encode("utf-8"))
+    if kind == "resize":
+        rows = _require_int(raw, "rows", minimum=1)
+        cols = _require_int(raw, "cols", minimum=1)
+        return TraceStep(kind="resize", rows=rows, cols=cols)
+    if kind == "checkpoint":
+        return TraceStep(kind="checkpoint")
+    msg = f"unsupported trace step kind: {kind!r}"
+    raise ValueError(msg)
+
+
+def _resolve_profile(name: object) -> Profile:
+    if name is None or name == "default":
+        return DEFAULT_PROFILE
+    if name == "ghostty":
+        from libvt.profiles import GHOSTTY_PROFILE
+
+        return GHOSTTY_PROFILE
+    msg = f"unsupported trace profile: {name!r}"
+    raise ValueError(msg)
+
+
+def _build_trace(header: dict[str, object], raw_steps: list[object]) -> RecordedTrace:
+    steps = tuple(_parse_step(item) for item in raw_steps)
+    if not any(step.kind == "checkpoint" for step in steps):
+        msg = f"trace {header.get('name')!r} must include at least one checkpoint step"
+        raise ValueError(msg)
+    return RecordedTrace(
+        name=_require_nonempty_str(header, "name"),
+        rows=_require_int(header, "rows", minimum=1),
+        cols=_require_int(header, "cols", minimum=1),
+        scrollback=_require_int(header, "scrollback", minimum=0, default=200),
+        profile=_resolve_profile(header.get("profile")),
+        compare_scrollback=_require_bool(header, "compare_scrollback", default=True),
+        steps=steps,
+    )
+
+
+def load_jsonl_trace(path: pathlib.Path) -> RecordedTrace:
+    """Load one multi-line ``.jsonl`` trace file (header + step lines)."""
+    records = [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if (
+        not records
+        or not isinstance(records[0], dict)
+        or records[0].get("type") != "header"
+    ):
+        msg = f"{path}: first JSONL record must be an object with type='header'"
+        raise ValueError(msg)
+    return _build_trace(records[0], records[1:])
+
+
+def load_corpus_jsonl(path: pathlib.Path) -> tuple[RecordedTrace, ...]:
+    """Load a multi-session ``.jsonl`` file (one session record per line)."""
+    traces: list[RecordedTrace] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if not isinstance(rec, dict):
+            msg = f"{path}: corpus line must be a JSON object, got {rec!r}"
+            raise TypeError(msg)
+        raw_steps = rec.get("steps")
+        if not isinstance(raw_steps, list):
+            msg = f"{path}: corpus record requires a 'steps' list, got {rec!r}"
+            raise TypeError(msg)
+        traces.append(_build_trace(rec, raw_steps))
+    return tuple(traces)
+
+
+def assert_ghostty_differential_parity(
+    library: GhosttyVtLibrary,
+    trace: RecordedTrace,
+    *,
+    chunk_sizes: tuple[int | None, ...] = (None, 1),
+) -> None:
+    """Verify ``libvt`` matches ``libghostty-vt`` across whole and split feeds."""
+    for chunk_size in chunk_sizes:
+        vt = libvt.Terminal(
+            rows=trace.rows,
+            cols=trace.cols,
+            scrollback=trace.scrollback,
+            profile=trace.profile,
+        )
+        with GhosttyVtSession(
+            library,
+            rows=trace.rows,
+            cols=trace.cols,
+            scrollback=trace.scrollback,
+            profile=trace.profile,
+        ) as gh:
+            cp_idx = 0
+            for step in trace.steps:
+                if step.kind == "write":
+                    if chunk_size is None or chunk_size <= 0:
+                        vt.feed(step.data)
+                        gh.feed(step.data)
+                    else:
+                        for idx in range(0, len(step.data), chunk_size):
+                            chunk = step.data[idx : idx + chunk_size]
+                            vt.feed(chunk)
+                            gh.feed(chunk)
+                elif step.kind == "resize":
+                    vt.resize(rows=step.rows, cols=step.cols)
+                    gh.resize(rows=step.rows, cols=step.cols)
+                elif step.kind == "checkpoint":
+                    ctx = f"{trace.name} chunk_size={chunk_size} cp={cp_idx}"
+                    gh_snap = gh.snapshot()
+                    vt_snap = vt.snapshot()
+                    vt_styles = tuple(
+                        tuple(_normalize_libvt_style(cell.style) for cell in vt_snap[r])
+                        for r in range(vt_snap.rows)
+                    )
+                    assert gh_snap.at_ground == vt.at_ground_state, ctx
+                    assert gh_snap.alt_screen == (
+                        vt.screens.active is vt.screens.alternate
+                    ), ctx
+                    assert gh_snap.lines == vt.lines, ctx
+                    assert gh_snap.wraps == tuple(
+                        vt_snap[r].wrapped for r in range(vt_snap.rows)
+                    ), ctx
+                    assert gh_snap.styles == vt_styles, ctx
+                    if trace.compare_scrollback:
+                        assert gh_snap.scrollback_rows == len(
+                            vt.screens.active.history
+                        ), ctx
+                    assert (gh_snap.cursor_row, gh_snap.cursor_col) == (
+                        vt.cursor.row,
+                        vt.cursor.col,
+                    ), ctx
+                    assert gh_snap.pending_wrap == vt.cursor.pending_wrap, ctx
+                    assert gh_snap.replies == vt.drain_replies(), ctx
+                    cp_idx += 1
+            assert cp_idx > 0, f"{trace.name}: trace executed zero checkpoints"
 
 
 def _snapshot_signature(snap: libvt.Snapshot) -> object:
@@ -594,9 +1049,11 @@ def _run_libvt_trace(
     *,
     rows: int,
     cols: int,
+    scrollback: int = 200,
+    profile: Profile = DEFAULT_PROFILE,
     chunk_size: int | None,
 ) -> list[tuple[object, object, tuple[int, int, bool], bytes]]:
-    term = libvt.Terminal(rows=rows, cols=cols, scrollback=200)
+    term = libvt.Terminal(rows=rows, cols=cols, scrollback=scrollback, profile=profile)
     checkpoints: list[tuple[object, object, tuple[int, int, bool], bytes]] = []
     replies = bytearray()
     for step in steps:
@@ -632,12 +1089,43 @@ def assert_prefix_determinism(
     *,
     rows: int,
     cols: int,
+    scrollback: int = 200,
+    profile: Profile = DEFAULT_PROFILE,
 ) -> None:
     """Assert whole-write, 1-byte, and prime-chunk feeds yield identical states."""
-    whole = _run_libvt_trace(steps, rows=rows, cols=cols, chunk_size=None)
-    bytewise = _run_libvt_trace(steps, rows=rows, cols=cols, chunk_size=1)
-    prime_3 = _run_libvt_trace(steps, rows=rows, cols=cols, chunk_size=3)
-    prime_7 = _run_libvt_trace(steps, rows=rows, cols=cols, chunk_size=7)
+    whole = _run_libvt_trace(
+        steps,
+        rows=rows,
+        cols=cols,
+        scrollback=scrollback,
+        profile=profile,
+        chunk_size=None,
+    )
+    bytewise = _run_libvt_trace(
+        steps,
+        rows=rows,
+        cols=cols,
+        scrollback=scrollback,
+        profile=profile,
+        chunk_size=1,
+    )
+    prime_3 = _run_libvt_trace(
+        steps,
+        rows=rows,
+        cols=cols,
+        scrollback=scrollback,
+        profile=profile,
+        chunk_size=3,
+    )
+    prime_7 = _run_libvt_trace(
+        steps,
+        rows=rows,
+        cols=cols,
+        scrollback=scrollback,
+        profile=profile,
+        chunk_size=7,
+    )
+    assert len(whole) > 0, "trace must include at least one checkpoint step"
     assert bytewise == whole
     assert prime_3 == whole
     assert prime_7 == whole

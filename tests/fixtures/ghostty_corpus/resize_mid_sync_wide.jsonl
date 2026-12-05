@@ -1,0 +1,9 @@
+{"type":"header","name":"resize_mid_sync_wide","rows":4,"cols":12,"scrollback":200}
+{"type":"write","hex":"30313233343536373839e697a5e69cac0d0af09f9a80e29ca8e6bca2e5ad97210d0a"}
+{"type":"checkpoint"}
+{"type":"write","hex":"1b5b3f32303236681b5b313b31487265647261772d6d6964"}
+{"type":"resize","rows":4,"cols":8}
+{"type":"write","hex":"e5ae8c1b5b3f323032366c"}
+{"type":"checkpoint"}
+{"type":"resize","rows":5,"cols":16}
+{"type":"checkpoint"}
