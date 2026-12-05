@@ -77,7 +77,28 @@ one mistake that silently removes a test, are in
 [WRITING.md](WRITING.md#documented-examples-that-run).
 
 Use the [test bite gate](../REVIEW.md#4-test-bite) to prove a regression
-fails for the reason it claims to catch.
+fails for the reason it claims to catch. For bug fixes and behavioral
+changes, verify new or updated `pytest` regressions fail inside the real
+owner call when modified production files are restored to `<base>` and
+newly added production files are removed temporarily:
+
+```console
+$ mapfile -t mod_py < <(
+    git diff --name-only -M --diff-filter=MDR <base>..HEAD -- '*.py' |
+      rg -v '(^|/)tests?/|(^|/)conftest\.py$|(^|/)test_[^/]*\.py$|_test\.py$'
+  ) &&
+  mapfile -t add_py < <(
+    git diff --name-only -M --diff-filter=A <base>..HEAD -- '*.py' |
+      rg -v '(^|/)tests?/|(^|/)conftest\.py$|(^|/)test_[^/]*\.py$|_test\.py$'
+  ) &&
+  test $(( ${#mod_py[@]} + ${#add_py[@]} )) -gt 0 &&
+  { [ "${#mod_py[@]}" -eq 0 ] ||
+      git restore --source=<base> --worktree -- "${mod_py[@]}"; } &&
+  { [ "${#add_py[@]}" -eq 0 ] || rm -f -- "${add_py[@]}"; } &&
+  ! uv run pytest -x &&
+  git restore --source=HEAD --worktree -- "${mod_py[@]}" "${add_py[@]}" &&
+  uv run pytest
+```
 
 ### Clean-room provenance
 
