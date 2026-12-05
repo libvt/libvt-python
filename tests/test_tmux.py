@@ -1191,6 +1191,11 @@ def test_tmux_shared_client_command_error_leaves_other_pane_live(
         missing = run("split-window", *pane_format, "sleep 30")
         if stage == "pause":
             run("kill-pane", "-t", missing)
+        ready_deadline = time.monotonic() + 5
+        while "READY中" not in run("capture-pane", "-p", "-t", healthy):
+            if time.monotonic() >= ready_deadline:
+                pytest.fail(f"timed out waiting for tmux pane {healthy} output")
+            time.sleep(0.02)
         run("set-hook", "-g", "after-display-message", "display-message -p hook")
         good, bad = (
             TmuxPaneSync(healthy, tmux_version=version),
