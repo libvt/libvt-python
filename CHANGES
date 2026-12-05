@@ -33,6 +33,21 @@ returned by {meth}`~libvt.snapshot.Snapshot.to_dict`.
 Use the coordinates to click or inspect labels that include wide or
 combined graphemes.
 
+#### Replay failed pytest terminal tests (#139)
+
+Run pytest with `--vt-replay-dir` to save the bytes fed to the terminal,
+resizes, initial encoding, and the observed screen from a failed test. Run
+`python -m libvt replay` on the saved file to check the final rows, wraps,
+styles, and cursor offline. See {ref}`replaying-pytest-failures`.
+
+### Fixes
+
+#### Identify hidden screen assertion differences (#139)
+
+{func}`~libvt.testing.assert_screen` reports the first differing row or
+column even when box padding hides a written space or expected text lies
+beyond the viewport.
+
 ### Documentation
 
 #### Split API reference into per-module pages

@@ -164,7 +164,10 @@ styles:
 
 [`libvt.pytest_plugin`][pytest_plugin] (`libvt[pytest]`) provides `vt_terminal`
 (wired to a 4 KiB `FlightRecorder`), `vt_factory`, `vt_recorder`, `vt_parser`,
-and POSIX `vt_pty` fixtures with no snapshot-tool dependencies:
+and POSIX `vt_pty` fixtures with no snapshot-tool dependencies.
+
+Use `--vt-replay-dir` to [replay a failed terminal test][pytest_replay]
+from the bytes and resizes saved by pytest.
 
 ```python
 >>> import libvt
@@ -256,6 +259,7 @@ MIT License. See [LICENSE](LICENSE).
 [assert_screen_box]: https://libvt.git-pull.com/api/testing/#libvt.testing.assert_screen_box
 [contrib_syrupy]: https://libvt.git-pull.com/api/contrib/syrupy/
 [pytest_plugin]: https://libvt.git-pull.com/api/pytest_plugin/
+[pytest_replay]: https://libvt.git-pull.com/topics/testing/#replay-a-failed-terminal-test
 [vt_snapshot]: https://libvt.git-pull.com/api/contrib/syrupy/#libvt.contrib.syrupy.vt_snapshot
 [vt_screen]: https://libvt.git-pull.com/api/testing/#libvt.testing.vt_screen
 [serialize_vt_snapshot]: https://libvt.git-pull.com/api/testing/#libvt.testing.serialize_vt_snapshot
