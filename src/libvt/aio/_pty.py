@@ -321,6 +321,11 @@ class PtySession(_SessionCore):
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._frame_event.wait(), timeout=wait_slice)
 
+    def _start_reading(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        loop.add_reader(self._master_fd, self._on_readable)
+        self._reader_registered = True
+
     def _remove_reader(self) -> None:
         if self._loop is not None and self._reader_registered:
             self._reader_registered = False
@@ -678,6 +683,89 @@ class PtySession(_SessionCore):
         return self.process.returncode or 0
 
 
+def _resolve_python_executable(
+    python_executable: str | os.PathLike[str] | None,
+    *,
+    caller: str = "open_pty",
+) -> str:
+    if python_executable is None:
+        if getattr(sys, "frozen", False) or not sys.executable:
+            msg = (
+                f"{caller} requires python_executable in frozen or embedded "
+                "Python runtimes"
+            )
+            raise RuntimeError(msg)
+        return sys.executable
+    return os.fspath(python_executable)
+
+
+def _make_pty_terminal(
+    *,
+    rows: int,
+    cols: int,
+    scrollback: int,
+    profile: Profile,
+    policy: Policy,
+    limits: Limits,
+    encoding: ParserEncoding = "utf-8",
+    record_events: bool = False,
+) -> Terminal:
+    recorder = FlightRecorder(max_bytes=limits.max_recorder_bytes)
+    eff_policy = policy
+    if policy.osc7_hosts is None:
+        fqdn = socket.gethostname().lower()
+        short = fqdn.partition(".")[0]
+        eff_policy = dataclasses.replace(
+            policy,
+            osc7_hosts=DEFAULT_OSC7_HOSTS | frozenset({fqdn, short}),
+        )
+    return Terminal(
+        rows=rows,
+        cols=cols,
+        scrollback=scrollback,
+        profile=profile,
+        policy=eff_policy,
+        limits=limits,
+        encoding=encoding,
+        record_events=record_events,
+        recorder=recorder,
+    )
+
+
+def _prepare_pty_fds(
+    master_fd: int,
+    slave_fd: int,
+    *,
+    rows: int,
+    cols: int,
+    profile: Profile,
+    tty_mode: TtyMode = "cooked",
+) -> None:
+    if sys.platform == "win32":
+        msg = "POSIX PTY setup requires termios"
+        raise NotImplementedError(msg)
+    import fcntl
+    import termios
+    import tty
+
+    fcntl.ioctl(
+        slave_fd,
+        termios.TIOCSWINSZ,
+        _pack_winsize(rows, cols, profile),
+    )
+    if tty_mode == "cbreak":
+        tty.setcbreak(slave_fd)
+    elif tty_mode == "raw":
+        tty.setraw(slave_fd)
+    os.set_blocking(master_fd, False)
+
+
+def _child_pty_env(env: collections.abc.Mapping[str, str] | None) -> dict[str, str]:
+    child_env = dict(os.environ if env is None else env)
+    child_env.setdefault("TERM", "xterm-256color")
+    return child_env
+
+
 @contextlib.asynccontextmanager
 async def open_pty(
     argv: collections.abc.Sequence[str],
@@ -778,44 +866,19 @@ async def open_pty(
         raise ValueError(msg)
     _validate_nonneg_seconds(sync_timeout, "sync_timeout")
     eff_hw, eff_max = _resolve_write_limits(write_high_water, max_write_buffer)
-    recorder = FlightRecorder(max_bytes=limits.max_recorder_bytes)
-
-    if python_executable is None:
-        if getattr(sys, "frozen", False) or not sys.executable:
-            msg = (
-                "open_pty requires python_executable in frozen or embedded "
-                "Python runtimes"
-            )
-            raise RuntimeError(msg)
-        py_bin = sys.executable
-    else:
-        py_bin = os.fspath(python_executable)
-
-    eff_policy = policy
-    if policy.osc7_hosts is None:
-        fqdn = socket.gethostname().lower()
-        short = fqdn.partition(".")[0]
-        eff_policy = dataclasses.replace(
-            policy,
-            osc7_hosts=DEFAULT_OSC7_HOSTS | frozenset({fqdn, short}),
-        )
-
-    terminal = Terminal(
+    py_bin = _resolve_python_executable(python_executable, caller="open_pty")
+    terminal = _make_pty_terminal(
         rows=rows,
         cols=cols,
         scrollback=scrollback,
         profile=profile,
-        policy=eff_policy,
+        policy=policy,
         limits=limits,
         encoding=encoding,
         record_events=record_events,
-        recorder=recorder,
     )
 
-    import fcntl
     import pty
-    import termios
-    import tty
 
     loop = asyncio.get_running_loop()
     master_fd, slave_fd = pty.openpty()
@@ -827,19 +890,16 @@ async def open_pty(
     proc: asyncio.subprocess.Process | None = None
     try:
         receiver, sender = socket.socketpair()
-        fcntl.ioctl(
+        _prepare_pty_fds(
+            master_fd,
             slave_fd,
-            termios.TIOCSWINSZ,
-            _pack_winsize(rows, cols, profile),
+            rows=rows,
+            cols=cols,
+            profile=profile,
+            tty_mode=tty_mode,
         )
-        if tty_mode == "cbreak":
-            tty.setcbreak(slave_fd)
-        elif tty_mode == "raw":
-            tty.setraw(slave_fd)
-        os.set_blocking(master_fd, False)
         receiver.setblocking(False)
-        child_env = dict(os.environ if env is None else env)
-        child_env.setdefault("TERM", "xterm-256color")
+        child_env = _child_pty_env(env)
         launch_fd = sender.fileno()
         proc = await asyncio.create_subprocess_exec(
             py_bin,
@@ -900,8 +960,7 @@ async def open_pty(
                 os.close(master_fd)
 
     try:
-        loop.add_reader(master_fd, session._on_readable)
-        session._reader_registered = True
+        session._start_reading(loop)
         yield session
     finally:
         await session.aclose()

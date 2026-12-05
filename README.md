@@ -239,6 +239,8 @@ styles:
   (`?2026`).
 - Encode keyboard, mouse, focus, and paste events according to the active
   terminal modes.
+- Drive [terminal processes](https://libvt.git-pull.com/api/contrib/subprocess/)
+  synchronously on POSIX or Windows.
 - Run terminal programs on POSIX PTYs or connect to `asyncio` streams (see the
   [fzf cookbook][fzf_cookbook] for driving a live picker and verifying Enter,
   Escape, and Ctrl-C outcomes).

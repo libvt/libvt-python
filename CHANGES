@@ -8,6 +8,20 @@ _Notes on the upcoming release will go here._
 
 ### What's new
 
+#### Drive terminal processes synchronously (#142)
+
+{func}`~libvt.contrib.subprocess.open_terminal` opens an interactive child on a
+POSIX PTY or Windows ConPTY, returning a
+{class}`~libvt.contrib.subprocess.TerminalProcess` handle. Use
+{func}`~libvt.contrib.subprocess.run_terminal` to collect a child's exit
+status, final viewport, and bounded output in a
+{class}`~libvt.contrib.subprocess.CompletedTerminal` result. Both
+{class}`~libvt.contrib.subprocess.TerminalProcess` and
+{class}`~libvt.contrib.subprocess.Capture` implement
+{class}`~libvt.testing.SupportsVtTarget` for
+{func}`~libvt.testing.vt_screen` and
+{func}`~libvt.testing.serialize_vt_snapshot`.
+
 #### Recorder protocol, target protocol, and state replacement (#203)
 
 Pass any {class}`~libvt.recorder.TerminalRecorder` implementation to

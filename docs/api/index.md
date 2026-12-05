@@ -92,6 +92,12 @@ Import-light `vt_terminal`, `vt_factory`, `vt_recorder`, `vt_parser`, and
 Decoupled `tmux` `profile`, `capture`, `window`, and `control` submodules.
 :::
 
+:::{grid-item-card} `libvt.contrib.subprocess`
+:link: contrib/subprocess
+:link-type: doc
+Synchronous child processes on POSIX PTYs and Windows ConPTY.
+:::
+
 :::{grid-item-card} `libvt.contrib.syrupy`
 :link: contrib/syrupy
 :link-type: doc
