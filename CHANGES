@@ -28,6 +28,13 @@ returned by {meth}`~libvt.snapshot.Snapshot.to_dict`.
 
 ### Fixes
 
+#### Reduce full-display erase overhead (#199)
+
+Full-row display erases (`ED 0`, `ED 1`, `ED 2`, and `ED 22`) and `DECCOLM`
+clears on {class}`~libvt.terminal.Terminal` now check incoming wrap boundaries
+once per erased span rather than per cleared row. `DECCOLM` clears also sever
+incoming scrollback wraps when clearing the display.
+
 #### Reject attribute deletion on snapshots (#198)
 
 Deleting an attribute on {class}`~libvt.snapshot.Snapshot` now raises
