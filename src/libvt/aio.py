@@ -467,7 +467,7 @@ class AsyncTerminalStream:
         self._read_task: asyncio.Task[bool] | None = None
         self._read_waiters = 0
         self._writer_task: asyncio.Task[None] | None = None
-        self._frame_drain_task: asyncio.Task[None] | None = None
+        self._close_task: asyncio.Task[None] | None = None
         if self.terminal._on_reply_queued is None:
             self.terminal._on_reply_queued = self._flush_terminal_replies
 
@@ -1181,29 +1181,13 @@ class AsyncTerminalStream:
             self._cancel_sync_timer()
             self._frame_event.set()
 
-    async def _finish_received_frames(self) -> None:
-        """Share delivery of the bytes received before stream close."""
-        task = self._frame_drain_task
-        if task is None:
-            if self._read_pending is None and not self._eof_pending:
-                return
-            task = self._frame_drain_task = asyncio.create_task(
-                self._finish_pending_read()
-            )
-        try:
-            await _join_close_task(task)
-        finally:
-            if self._frame_drain_task is task and task.done():
-                self._frame_drain_task = None
-                self._read_pending = None
-                self._eof_pending = False
-
     def start(self) -> asyncio.Task[None]:
         """Start background stream pumping on the running event loop."""
-        if self._closed and (self._read_pending is not None or self._eof_pending):
-            msg = "Cannot start a stream while delivering frames from its last read"
+        if self._close_task is not None and not self._close_task.done():
+            msg = "Cannot start a stream while it is closing"
             raise RuntimeError(msg)
         if self._task is None or self._task.done():
+            self._close_task = None
             self._closed = False
             self._task = asyncio.create_task(self._pump_loop())
         if self._write_queue or self._writer_draining:
@@ -1211,41 +1195,57 @@ class AsyncTerminalStream:
         return self._task
 
     async def aclose(self) -> None:
-        """Close the stream and deliver pending frames from its last read.
+        """Join owned tasks, close the writer and expire any held frame.
 
-        Concurrent closes share the drain of frames already received.
+        Concurrent callers share cleanup. A cancelled caller receives
+        :exc:`asyncio.CancelledError` once cleanup finishes.
         """
-        self._closed = True
+        task = self._close_task
+        if task is None:
+            if self._closed:
+                return
+            self._closed = True
+            task = self._close_task = asyncio.create_task(self._close_stream())
+        try:
+            await _join_close_task(task)
+        finally:
+            if self._close_task is task and task.done():
+                self._close_task = None
+
+    async def _close_stream(self) -> None:
+        """Close the writer after both owned tasks have stopped."""
         self._write_wakeup.set()
         self._drain_event.set()
         self._cancel_sync_timer()
         try:
-            if self._read_task is not None:
-                if not self._read_task.cancelling():
-                    self._read_task.cancel()
-                await asyncio.gather(self._read_task, return_exceptions=True)
-            if self._task is not None:
-                self._task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await self._task
-                self._task = None
-            if self._writer_task is not None:
-                self._writer_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await self._writer_task
-                self._writer_task = None
+            tasks = [
+                task
+                for task in (self._task, self._writer_task, self._read_task)
+                if task is not None
+            ]
+            for task in tasks:
+                if not task.cancelling():
+                    task.cancel()
+            results = await asyncio.gather(*tasks, return_exceptions=True)
             if self.writer is not None:
                 self.writer.close()
                 with contextlib.suppress(OSError):
                     await self.writer.wait_closed()
+            for result in results:
+                if isinstance(result, BaseException) and not isinstance(
+                    result, asyncio.CancelledError
+                ):
+                    raise result
         finally:
             if self.terminal._on_reply_queued == self._flush_terminal_replies:
                 self.terminal._on_reply_queued = None
             self._task = None
             self._writer_task = None
             try:
-                await self._finish_received_frames()
+                await self._finish_pending_read()
             finally:
+                self._read_pending = None
+                self._eof_pending = False
                 self._write_queue.clear()
                 self._write_buffered_bytes = 0
                 self._writer_draining = False

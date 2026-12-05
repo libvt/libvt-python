@@ -1270,3 +1270,136 @@ async def test_stream_close_cancelled_during_received_frame_drain() -> None:
         await stream.aclose()
         if closers:
             await asyncio.gather(*closers, return_exceptions=True)
+
+
+class _ClosingWriter(_MemoryWriter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.close_calls = 0
+        self.wait_calls = 0
+
+    def close(self) -> None:
+        self.close_calls += 1
+        super().close()
+
+    async def wait_closed(self) -> None:
+        self.wait_calls += 1
+        await super().wait_closed()
+
+
+async def test_failed_pump_closes_writer_and_preserves_read_error() -> None:
+    """Return the original read error after closing the independent writer."""
+    reader = asyncio.StreamReader()
+    writer = _ClosingWriter()
+    stream = AsyncTerminalStream(reader, writer)
+    pumping = stream.start()
+    error = OSError("read failed")
+    reader.set_exception(error)
+    with pytest.raises(OSError, match="read failed") as pump_error:
+        await pumping
+    with pytest.raises(OSError, match="read failed") as close_error:
+        await stream.aclose()
+    assert pump_error.value is close_error.value is error
+    assert (writer.close_calls, writer.wait_calls) == (1, 1)
+    assert stream.terminal._on_reply_queued is None
+    await stream.aclose()
+    assert (writer.close_calls, writer.wait_calls) == (1, 1)
+
+
+async def test_cancelled_closer_waits_for_the_pump_and_writer() -> None:
+    """Deliver owner cancellation after the read and write endpoints unwind."""
+    reading = asyncio.Event()
+    unwinding = asyncio.Event()
+    release = asyncio.Event()
+
+    class Reader(asyncio.StreamReader):
+        async def read(self, n: int = -1) -> bytes:
+            reading.set()
+            try:
+                return await super().read(n)
+            finally:
+                unwinding.set()
+                await release.wait()
+
+    writer = _ClosingWriter()
+    stream = AsyncTerminalStream(Reader(), writer)
+    stream.start()
+    await reading.wait()
+    owner = asyncio.create_task(stream.aclose())
+    await unwinding.wait()
+    owner.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert (writer.close_calls, writer.wait_calls) == (1, 1)
+    assert stream.terminal._on_reply_queued is None
+
+
+async def test_concurrent_close_waits_for_writer_and_releases_held_frame() -> None:
+    """Concurrent closes wait for one writer and publish one final frame."""
+    closing = asyncio.Event()
+    finish = asyncio.Event()
+
+    class Writer(_ClosingWriter):
+        async def wait_closed(self) -> None:
+            await super().wait_closed()
+            closing.set()
+            await finish.wait()
+
+    writer = Writer()
+    stream = AsyncTerminalStream(asyncio.StreamReader(), writer, rows=2, cols=4)
+    stream.terminal.feed(b"base")
+    before = stream.terminal.committed
+    stream.terminal.feed(b"\x1b[?2026h\r\x1b[32m" + "界Z ".encode())
+    first = asyncio.create_task(stream.aclose())
+    await closing.wait()
+    second = asyncio.create_task(stream.aclose())
+    try:
+        await asyncio.sleep(0)
+        assert not second.done()
+        assert stream.terminal.synchronized
+        assert stream.terminal.committed.lines == before.lines == ("base", "")
+    finally:
+        finish.set()
+        await asyncio.gather(first, second)
+    snap = stream.terminal.committed
+    assert snap.lines == ("界Z ", "")
+    assert (snap.cursor.row, snap.cursor.col, snap[0].wrapped) == (0, 3, False)
+    assert [cell.style.fg for cell in snap[0]] == [2, 2, 2, 2]
+    assert before.lines == ("base", "")
+    assert (writer.close_calls, writer.wait_calls) == (1, 1)
+
+
+async def test_close_joins_a_pump_cancelled_by_its_caller() -> None:
+    """Finish a publicly cancelled pump before closing the writer."""
+    reading = asyncio.Event()
+    unwinding = asyncio.Event()
+    release = asyncio.Event()
+    released = asyncio.Event()
+
+    class Reader(asyncio.StreamReader):
+        async def read(self, n: int = -1) -> bytes:
+            reading.set()
+            try:
+                return await super().read(n)
+            finally:
+                unwinding.set()
+                await release.wait()
+                released.set()
+
+    writer = _ClosingWriter()
+    stream = AsyncTerminalStream(Reader(), writer)
+    pump = stream.start()
+    await reading.wait()
+    pump.cancel()
+    await unwinding.wait()
+    closing = asyncio.create_task(stream.aclose())
+    try:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not writer.closed
+    finally:
+        release.set()
+        await closing
+    assert released.is_set()
+    assert (writer.close_calls, writer.wait_calls) == (1, 1)
