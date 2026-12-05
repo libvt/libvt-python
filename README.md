@@ -208,7 +208,9 @@ styles:
   (`?2026`).
 - Encode keyboard, mouse, focus, and paste events according to the active
   terminal modes.
-- Run terminal programs on POSIX PTYs or connect to `asyncio` streams.
+- Run terminal programs on POSIX PTYs or connect to `asyncio` streams (see the
+  [fzf cookbook][fzf_cookbook] for driving a live picker and verifying Enter,
+  Escape, and Ctrl-C outcomes).
 
 Read `tmux` captures as screen cells and decode control-mode output with
 [`libvt.contrib.tmux`](https://libvt.git-pull.com/api/contrib/tmux/). Full
@@ -231,3 +233,4 @@ MIT License. See [LICENSE](LICENSE).
 [render]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.render
 [strip]: https://libvt.git-pull.com/api/terminal/#libvt.terminal.strip
 [explain]: https://libvt.git-pull.com/api/codec/#libvt.codec.explain
+[fzf_cookbook]: https://libvt.git-pull.com/topics/testing/#topics-testing-fzf

@@ -66,6 +66,12 @@ Deleting an attribute on {class}`~libvt.snapshot.Snapshot` now raises
 
 ### Documentation
 
+#### Test selection and cancellation in fzf (#138)
+
+The {ref}`fzf recipe <topics-testing-fzf>` drives a live picker in a private
+PTY and verifies the highlighted item, alternate-screen restore, selected
+output, and exit status for Enter, Escape, and Ctrl-C.
+
 #### Document lazy root imports and module boundaries
 
 {ref}`topics-architecture` documents PEP 562 lazy root resolution on

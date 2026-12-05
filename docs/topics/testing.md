@@ -519,6 +519,42 @@ with no dependency on `syrupy` or any other snapshot tool:
 
 ---
 
+(topics-testing-fzf)=
+
+## Select or cancel in fzf
+
+[fzf](https://github.com/junegunn/fzf) reads candidates from standard input,
+draws its picker on the controlling terminal, and writes the accepted record
+to standard output. Use {func}`~libvt.aio.open_pty` for the screen and redirect
+the records to files in the test directory. The picker gets an 8-row,
+40-column PTY and uses that directory for temporary files.
+
+{meth}`~libvt.aio.PtySession.wait_for` evaluates committed frames across
+`fzf`'s `?2026` synchronized redraws; see
+{ref}`testing-working-and-committed-frames`. Passing the returned
+{class}`~libvt.snapshot.Snapshot` (or `picker.terminal.committed` after exit)
+to {func}`~libvt.testing.assert_screen` checks that exact committed frame,
+including `?1049` alternate-screen entry and primary-screen restoration.
+
+The test uses [pytest-asyncio](https://pytest-asyncio.readthedocs.io/).
+Install `fzf` on a POSIX host, then run all outcomes from the repository root.
+
+```console
+$ uv run pytest tests/test_fzf_cookbook.py
+```
+
+```{literalinclude} ../../tests/test_fzf_cookbook.py
+:language: python
+:start-at: import asyncio
+:end-before: test_select_or_cancel =
+```
+
+Down highlights the second Cedar record on the alternate screen. Enter returns
+that line with a newline. Escape and Ctrl-C exit with status 130 and leave the
+selection file empty, restoring the primary screen on exit.
+
+---
+
 ## Syrupy `.ambr` adapter (`libvt.contrib.syrupy`)
 
 Install the optional `syrupy` extra when storing golden snapshots in `.ambr`
