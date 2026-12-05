@@ -378,6 +378,7 @@ def test_core_split_has_no_screen_to_terminal_cycle_and_keeps_reexports() -> Non
 
     import libvt._util as util_mod
     import libvt.format as fmt_mod
+    import libvt.recorder as rec_mod
     import libvt.screen as screen_mod
     import libvt.snapshot as snap_mod
     import libvt.terminal as term_mod
@@ -407,6 +408,8 @@ def test_core_split_has_no_screen_to_terminal_cycle_and_keeps_reexports() -> Non
         assert getattr(term_mod, name) is getattr(snap_mod, name)
     for name in ("Formatter", "OutputFormat"):
         assert getattr(term_mod, name) is getattr(fmt_mod, name)
+    assert term_mod.FlightRecorder is rec_mod.FlightRecorder
+    assert term_mod.TerminalRecorder is rec_mod.TerminalRecorder
     assert callable(util_mod._byte_view)
     assert callable(util_mod._parse_ascii_uint)
     assert callable(util_mod._parse_ascii_int)

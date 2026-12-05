@@ -5,6 +5,8 @@ from __future__ import annotations
 import collections.abc
 import enum
 
+from libvt.config import DeccolmBehavior, Profile, ScreenBehavior
+
 DEC_PRIVATE_MASK = 0x8000
 
 
@@ -91,6 +93,98 @@ _DEFAULT_ENABLED_MODES: frozenset[Mode] = frozenset(
 )
 
 _RECOGNIZED_MODES: frozenset[int] = frozenset(int(m) for m in Mode)
+
+
+def private_mode_unsupported_status(
+    mode: Mode,
+    screen: ScreenBehavior,
+) -> DecrpmValue | None:
+    """Return forced ``DECRPM`` status when *mode* is unsupported, else ``None``.
+
+    Single source of truth for profile-gated DEC private modes across
+    :meth:`ModeState.set_mode` interception, ``DECSET``/``DECRST``,
+    ``XTSAVE``/``XTRESTORE``, and ``DECRQM`` queries.
+
+    Parameters
+    ----------
+    mode : Mode
+        DEC private mode to evaluate.
+    screen : ScreenBehavior
+        Active profile screen behavior configuration.
+
+    Returns
+    -------
+    DecrpmValue | None
+        :attr:`DecrpmValue.PERMANENTLY_RESET` or
+        :attr:`DecrpmValue.NOT_RECOGNIZED` when *screen* disables *mode*,
+        otherwise ``None``.
+
+    References
+    ----------
+    - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
+      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L81-L95>`__
+    - `tmux/tmux input.c (3.8)
+      <https://github.com/tmux/tmux/blob/3.8/input.c#L1945-L1993>`__
+
+    Examples
+    --------
+    >>> from libvt.config import DeccolmBehavior, ScreenBehavior
+    >>> from libvt.modes import DecrpmValue, Mode, private_mode_unsupported_status
+    >>> private_mode_unsupported_status(
+    ...     Mode.DECCOLM, ScreenBehavior(deccolm=DeccolmBehavior.CLEAR_ONLY)
+    ... )
+    <DecrpmValue.PERMANENTLY_RESET: 4>
+    >>> private_mode_unsupported_status(Mode.DECLRMM, ScreenBehavior()) is None
+    True
+    """
+    if mode == Mode.DECCOLM:
+        if screen.deccolm == DeccolmBehavior.CLEAR_ONLY:
+            return DecrpmValue.PERMANENTLY_RESET
+        if screen.deccolm == DeccolmBehavior.IGNORE:
+            return DecrpmValue.NOT_RECOGNIZED
+        return None
+    if mode in (Mode.ALLOW_80_132, Mode.DECNCSM):
+        if screen.deccolm in (DeccolmBehavior.IGNORE, DeccolmBehavior.CLEAR_ONLY):
+            return DecrpmValue.NOT_RECOGNIZED
+        return None
+    if mode == Mode.DECLRMM and not screen.declrmm_enabled:
+        return DecrpmValue.NOT_RECOGNIZED
+    if mode == Mode.DECSC_1048 and screen.separate_alt_save_cursor:
+        return DecrpmValue.NOT_RECOGNIZED
+    if mode == Mode.MOUSE_SGR_PIXELS and (
+        screen.cell_width_px <= 0 or screen.cell_height_px <= 0
+    ):
+        return DecrpmValue.NOT_RECOGNIZED
+    return None
+
+
+def is_private_mode_supported(mode: Mode, profile: Profile) -> bool:
+    """Return ``True`` when DEC private *mode* is supported by *profile*.
+
+    Parameters
+    ----------
+    mode : Mode
+        DEC private mode candidate.
+    profile : Profile
+        Active terminal profile.
+
+    Returns
+    -------
+    bool
+        ``True`` when :func:`private_mode_unsupported_status` returns ``None``.
+
+    Examples
+    --------
+    >>> from libvt.config import DEFAULT_PROFILE, Profile, ScreenBehavior
+    >>> from libvt.modes import Mode, is_private_mode_supported
+    >>> is_private_mode_supported(Mode.DECLRMM, DEFAULT_PROFILE)
+    True
+    >>> is_private_mode_supported(
+    ...     Mode.DECLRMM, Profile(screen=ScreenBehavior(declrmm_enabled=False))
+    ... )
+    False
+    """
+    return private_mode_unsupported_status(mode, profile.screen) is None
 
 
 class ModeState:
@@ -182,6 +276,7 @@ class ModeState:
         *,
         private: bool,
         active_is_alt: bool | None = None,
+        screen: ScreenBehavior | None = None,
     ) -> DecrpmValue:
         """Return the ``DECRPM`` status value for raw mode number *code*."""
         if not (0 <= code < DEC_PRIVATE_MASK):
@@ -190,6 +285,10 @@ class ModeState:
         if raw not in _RECOGNIZED_MODES:
             return DecrpmValue.NOT_RECOGNIZED
         mode = Mode(raw)
+        if private and screen is not None:
+            forced = private_mode_unsupported_status(mode, screen)
+            if forced is not None:
+                return forced
         if mode in ALT_SCREEN_MODES and active_is_alt is False:
             return DecrpmValue.RESET
         return DecrpmValue.SET if mode in self._enabled else DecrpmValue.RESET
@@ -212,4 +311,6 @@ __all__ = [
     "DecrpmValue",
     "Mode",
     "ModeState",
+    "is_private_mode_supported",
+    "private_mode_unsupported_status",
 ]

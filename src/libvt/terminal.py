@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import collections
 import collections.abc
 import dataclasses
@@ -31,20 +29,25 @@ from libvt._ucd import (
     SAFE_NARROW_BMP_RE,
     WidthRole,
     char_width,
-    display_width,
     init_cluster_state,
     sanitize_terminal_text,
     step_cluster,
     ucd_lookup,
 )
-from libvt._util import _byte_view, _parse_ascii_int, _parse_ascii_uint
+from libvt._util import _byte_view
+from libvt._vt_dispatch import (
+    _cap_sanitized_bytes,
+    handle_csi,
+    handle_dcs,
+    handle_esc,
+    handle_osc,
+)
 from libvt.config import (
     DEFAULT_LIMITS,
     DEFAULT_OSC7_HOSTS,
     DEFAULT_POLICY,
     DEFAULT_PROFILE,
     Charset,
-    ClipboardReadPolicy,
     ColorScheme,
     DeccolmBehavior,
     Limits,
@@ -65,7 +68,6 @@ from libvt.events import (
     KittyGraphic,
     KnownEvent,
     Notification,
-    NotificationSource,
     NotificationUrgency,
     Passthrough,
     ProgramStatusChanged,
@@ -77,7 +79,6 @@ from libvt.events import (
     ScreenErased,
     ShellCommandReported,
     ShellPropertyChanged,
-    SixelData,
     SixelGraphic,
     TitleChanged,
     TitleTarget,
@@ -85,39 +86,24 @@ from libvt.events import (
     WorkingDirectoryChanged,
 )
 from libvt.exc import ProtocolError
-from libvt.format import (
-    Formatter,
-    OutputFormat,
-    _format_osc_rgb,
-    _style_to_sgr,
-    _VtPen,
-)
+from libvt.format import Formatter, OutputFormat, _VtPen
 from libvt.input import InputEvent, KittyKeyboardFlags, encode_input
 from libvt.modes import (
     ALT_SCREEN_MODES,
     DEC_PRIVATE_MASK,
     TRANSIENT_SNAPSHOT_MODES,
-    DecrpmValue,
     Mode,
     ModeState,
+    is_private_mode_supported,
 )
 from libvt.parser import (
     CsiParams,
     Parser,
     ParserEncoding,
     ParserState,
-    parse_sgr,
 )
-from libvt.screen import (
-    Cell,
-    Cursor,
-    CursorShape,
-    RegionView,
-    RowView,
-    Screen,
-    ScreenSet,
-    ScrollRegion,
-)
+from libvt.recorder import CompositeRecorder, FlightRecorder, TerminalRecorder
+from libvt.screen import Screen, ScreenSet, ScrollRegion
 from libvt.snapshot import (
     ResyncReason,
     ScreenDelta,
@@ -127,6 +113,7 @@ from libvt.snapshot import (
     SyncView,
     _make_snapshot,
     _make_sync_token,
+    _SavedCursor,
     _SyncState,
 )
 from libvt.status import ProgramStatus, ProgramStatusStore
@@ -138,6 +125,7 @@ from libvt.style import (
     Style,
     _resolve_color_rgb,
 )
+from libvt.views import Cell, Cursor, CursorShape, RegionView, RowView
 
 if t.TYPE_CHECKING:
     from libvt.graphics import ImageMeta, ImagePlacement
@@ -251,105 +239,6 @@ class StepResult:
     stopped_on: StopOn
 
 
-class FlightRecorder:
-    r"""Bounded raw-byte ring buffer capturing recent VT traffic for diagnostics.
-
-    Set ``max_bytes`` to the number of input bytes to retain. Zero counts
-    input in :attr:`total_bytes` without retaining the payload.
-
-    Examples
-    --------
-    >>> from libvt.terminal import FlightRecorder, Terminal
-    >>> rec = FlightRecorder(max_bytes=128)
-    >>> term = Terminal(rows=2, cols=10, recorder=rec)
-    >>> term.feed(b"\x1b[1;32mREADY\x1b[0m")
-    >>> rec.total_bytes, rec.tail()
-    (16, b'\x1b[1;32mREADY\x1b[0m')
-    """
-
-    __slots__ = ("_buf", "_max_bytes", "_total_bytes")
-
-    def __init__(self, *, max_bytes: int = 4_096) -> None:
-        if (
-            isinstance(max_bytes, bool)
-            or not isinstance(max_bytes, int)
-            or max_bytes < 0
-        ):
-            msg = f"max_bytes must be a nonnegative integer, got {max_bytes!r}"
-            raise ValueError(msg)
-        self._max_bytes = max_bytes
-        self._buf = bytearray()
-        self._total_bytes = 0
-
-    @property
-    def total_bytes(self) -> int:
-        """Return total byte count observed since initialization or ``clear()``."""
-        return self._total_bytes
-
-    def record(self, data: collections.abc.Buffer) -> None:
-        """Append *data*, retaining at most ``max_bytes`` trailing bytes."""
-        with _byte_view(data) as mv:
-            n = len(mv)
-            if n == 0:
-                return
-            self._total_bytes += n
-            if n >= self._max_bytes:
-                self._buf[:] = mv[n - self._max_bytes :]
-                return
-            overflow = len(self._buf) + n - self._max_bytes
-            if overflow > 0:
-                del self._buf[:overflow]
-            self._buf.extend(mv)
-
-    def tail(self, max_bytes: int = 256) -> bytes:
-        """Return up to *max_bytes* of the most recently recorded input bytes."""
-        if max_bytes <= 0 or not self._buf:
-            return b""
-        return bytes(self._buf[-max_bytes:])
-
-    def clear(self) -> None:
-        """Clear recorded bytes and reset ``total_bytes``."""
-        self._buf.clear()
-        self._total_bytes = 0
-
-
-@dataclass(frozen=True, slots=True)
-class _SavedCursor:
-    """Internal ``DECSC`` per-screen saved cursor and charset state.
-
-    Attributes
-    ----------
-    row : int
-        Saved zero-based row.
-    col : int
-        Saved zero-based column.
-    pending_wrap : bool
-        Saved pending-wrap state.
-    style : Style
-        Saved SGR pen.
-    decom : bool
-        Saved ``DECOM`` origin-mode flag.
-    g_sets : tuple[Charset, Charset, Charset, Charset]
-        Saved ``G0``..``G3`` character-set designations.
-    gl : int
-        Saved active locking-shift slot index (``0..3``).
-    single_shift : int | None
-        Saved pending single-shift slot (``2`` for ``SS2``, ``3`` for ``SS3``).
-    protected : bool
-        Saved ``DECSCA`` character-protection pen attribute.
-    """
-
-    row: int = 0
-    col: int = 0
-    pending_wrap: bool = False
-    style: Style = DEFAULT_STYLE
-    decom: bool = False
-    g_sets: tuple[Charset, Charset, Charset, Charset] = ("B", "B", "B", "B")
-    gl: int = 0
-    single_shift: int | None = None
-    protected: bool = False
-
-
 class _TerminalSink:
     """Private ``ActionSink`` forwarding parser actions into :class:`Terminal`."""
 
@@ -365,7 +254,7 @@ class _TerminalSink:
         self._term._handle_execute(byte)
 
     def on_esc(self, intermediates: bytes, final: int) -> None:
-        self._term._handle_esc(intermediates, final)
+        handle_esc(self._term, intermediates, final)
 
     def on_csi(
         self,
@@ -374,10 +263,10 @@ class _TerminalSink:
         intermediates: bytes,
         final: int,
     ) -> None:
-        self._term._handle_csi(prefix, params, intermediates, final)
+        handle_csi(self._term, prefix, params, intermediates, final)
 
     def on_osc(self, code: int, data: bytes, terminator: bytes) -> None:
-        self._term._handle_osc(code, data, terminator)
+        handle_osc(self._term, code, data, terminator)
 
     def on_dcs(
         self,
@@ -387,7 +276,7 @@ class _TerminalSink:
         final: int,
         data: bytes,
     ) -> None:
-        self._term._handle_dcs(prefix, params, intermediates, final, data)
+        handle_dcs(self._term, prefix, params, intermediates, final, data)
 
     def on_apc(self, data: bytes) -> None:
         self._term._handle_apc(data)
@@ -594,190 +483,6 @@ def _event_byte_cost(event: Event) -> int:
     return 32 + _value_byte_cost(event)
 
 
-def _parse_ascii_uint_bytes(raw: bytes, *, max_val: int) -> int | None:
-    if not raw:
-        return None
-    acc = 0
-    for b in raw:
-        if not (0x30 <= b <= 0x39):
-            return None
-        acc = acc * 10 + (b - 0x30)
-        if acc > max_val:
-            return None
-    return acc
-
-
-def _parse_ascii_hex(raw: str) -> int | None:
-    if not raw:
-        return None
-    acc = 0
-    for ch in raw:
-        code = ord(ch)
-        if 0x30 <= code <= 0x39:
-            digit = code - 0x30
-        elif 0x41 <= code <= 0x46:
-            digit = code - 0x41 + 10
-        elif 0x61 <= code <= 0x66:
-            digit = code - 0x61 + 10
-        else:
-            return None
-        acc = (acc << 4) | digit
-    return acc
-
-
-def _parse_osc_rgb(spec: bytes) -> tuple[int, int, int] | None:
-    try:
-        text = spec.decode("ascii").strip()
-    except UnicodeDecodeError:
-        return None
-    if text.startswith("#") and len(text) == 7:
-        r = _parse_ascii_hex(text[1:3])
-        g = _parse_ascii_hex(text[3:5])
-        b = _parse_ascii_hex(text[5:7])
-        if r is None or g is None or b is None:
-            return None
-        return (r, g, b)
-    if text.lower().startswith("rgb:"):
-        parts = text[4:].split("/")
-        if len(parts) != 3:
-            return None
-        vals: list[int] = []
-        for comp in parts:
-            if not (1 <= len(comp) <= 4):
-                return None
-            raw = _parse_ascii_hex(comp)
-            if raw is None:
-                return None
-            scale = (1 << (4 * len(comp))) - 1
-            vals.append((raw * 255) // scale)
-        return (vals[0], vals[1], vals[2])
-    return None
-
-
-_OSC52_SELECTION_BYTES: frozenset[int] = frozenset(b"cpqs01234567")
-
-
-def _parse_osc52_selection(raw: bytes) -> str | None:
-    r"""Validate an ``OSC 52`` selection designator token against ``[cpqs0-7]*``.
-
-    Parameters
-    ----------
-    raw : bytes
-        Bytes preceding the first ``;`` inside an ``OSC 52`` payload.
-
-    Returns
-    -------
-    str | None
-        Validated ASCII selection string (``"c"`` when *raw* is empty), or
-        ``None`` if *raw* exceeds ``16`` bytes or contains any byte outside
-        ``cpqs01234567``.
-
-    References
-    ----------
-    - `xterm Control Sequences — Manipulate Selection Data (OSC 52)
-      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
-    - `tmux/tmux input.c — input_osc_52 (3.8)
-      <https://github.com/tmux/tmux/blob/3.8/input.c#L3376-L3392>`__
-
-    Examples
-    --------
-    >>> from libvt.terminal import _parse_osc52_selection
-    >>> _parse_osc52_selection(b""), _parse_osc52_selection(b"pc")
-    ('c', 'pc')
-    >>> _parse_osc52_selection(b"\x00evil"), _parse_osc52_selection(b"\xff")
-    (None, None)
-    """
-    if not raw:
-        return "c"
-    if len(raw) > 16 or any(b not in _OSC52_SELECTION_BYTES for b in raw):
-        return None
-    return raw.decode("ascii")
-
-
-def _hex_encode(text: str) -> str:
-    return text.encode("utf-8").hex()
-
-
-def _unescape_osc_633(raw: str) -> str:
-    r"""Decode ``OSC 633`` backslash and ``\xAB`` hex-byte escape sequences.
-
-    VS Code shell-integration scripts serialize ``\`` as ``\\`` and ``;`` plus
-    control bytes ``0x00..0x20`` as ``\xAB`` so semicolons inside command text
-    or paths never collide with ``OSC 633`` field delimiters. Split ``OSC 633``
-    fields on ``;`` first, then pass each field through :func:`_unescape_osc_633`.
-    Consecutive ``\xAB`` escapes are buffered and decoded together as UTF-8.
-
-    Parameters
-    ----------
-    raw : str
-        Single semicolon-delimited ``OSC 633`` field before unescaping.
-
-    Returns
-    -------
-    str
-        Unescaped field string.
-
-    References
-    ----------
-    - `VS Code Terminal Shell Integration — Escaping values
-      <https://code.visualstudio.com/docs/terminal/shell-integration>`__
-    - `microsoft/vscode osc633Parser.ts (1.148.0)
-      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/agentHost/node/osc633Parser.ts#L86-L97>`__
-    - `microsoft/vscode shellIntegrationAddon.ts (1.148.0)
-      <https://github.com/microsoft/vscode/blob/1.148.0/src/vs/platform/terminal/common/xterm/shellIntegrationAddon.ts#L812-L835>`__
-
-    Examples
-    --------
-    >>> from libvt.terminal import _unescape_osc_633
-    >>> _unescape_osc_633(r"printf \\x3b\x3becho\x0aok")
-    'printf \\x3b;echo\nok'
-    >>> _unescape_osc_633(r"/tmp/\xe6\x97\xa5\xe6\x9c\xac")
-    '/tmp/日本'
-    """
-    if "\\" not in raw:
-        return raw
-    out: list[str] = []
-    hex_buf = bytearray()
-    i = 0
-    n = len(raw)
-    while i < n:
-        if raw[i] == "\\" and i + 1 < n:
-            nxt = raw[i + 1]
-            if nxt in ("x", "X") and i + 3 < n:
-                hv = _parse_ascii_hex(raw[i + 2 : i + 4])
-                if hv is not None:
-                    hex_buf.append(hv)
-                    i += 4
-                    continue
-            if hex_buf:
-                out.append(hex_buf.decode("utf-8", errors="replace"))
-                hex_buf.clear()
-            if nxt == "\\":
-                out.append("\\")
-                i += 2
-                continue
-        if hex_buf:
-            out.append(hex_buf.decode("utf-8", errors="replace"))
-            hex_buf.clear()
-        out.append(raw[i])
-        i += 1
-    if hex_buf:
-        out.append(hex_buf.decode("utf-8", errors="replace"))
-    return "".join(out)
-
-
-_TERMINFO_CAPS: dict[str, str] = {
-    "TN": "xterm-256color",
-    "Co": "256",
-    "colors": "256",
-    "RGB": "8/8/8",
-    "Tc": "",
-    "Smulx": "\x1b[4:%p1%dm",
-    "Setulc": "\x1b[58:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%dm",
-    "Sync": "\x1b[?2026%?%p1%{1}%-%tl%eh%;",
-}
-
-
 def _validate_rgb_triplet(
     val: tuple[int, int, int],
     label: str,
@@ -824,6 +529,180 @@ class Terminal:
       r0[0..5]: bold fg=green
     """
 
+    __slots__ = (
+        "_active_recorder",
+        "_appearance_revision",
+        "_aux_revision",
+        "_cached_appearance",
+        "_cached_row_gen",
+        "_cached_snapshot",
+        "_cell_ext",
+        "_cluster_len",
+        "_cluster_state",
+        "_committed_generation",
+        "_cwd",
+        "_cwd_uri",
+        "_docs_utf8_active",
+        "_encoding",
+        "_epoch",
+        "_event_bytes",
+        "_events",
+        "_g_sets",
+        "_generation",
+        "_gl",
+        "_guest_bg_rgb",
+        "_guest_cursor_rgb",
+        "_guest_fg_rgb",
+        "_guest_palette",
+        "_has_alt_saved",
+        "_held_snapshot",
+        "_held_sync_token",
+        "_host_bg_rgb",
+        "_host_cursor_rgb",
+        "_host_fg_rgb",
+        "_host_palette",
+        "_host_scheme",
+        "_hyperlink",
+        "_icon_title",
+        "_icon_title_stack",
+        "_last_printed",
+        "_last_printed_pos",
+        "_last_prompt_osc_code",
+        "_last_prompt_zone",
+        "_limits",
+        "_modes",
+        "_newline_mode",
+        "_on_event",
+        "_on_pty_write",
+        "_on_reply_queued",
+        "_parser",
+        "_passthrough_depth",
+        "_passthrough_parser",
+        "_pen_word",
+        "_pending_osc99",
+        "_pending_prepend",
+        "_policy",
+        "_profile",
+        "_prompt_zones",
+        "_protected",
+        "_record_events",
+        "_recorder",
+        "_replies",
+        "_saved_alt",
+        "_saved_decsc",
+        "_saved_docs_charset",
+        "_saved_primary",
+        "_saved_private_modes",
+        "_screens",
+        "_sgr_memo",
+        "_single_shift",
+        "_sink",
+        "_sixel_color_registers",
+        "_sixel_geometry_px",
+        "_status_store",
+        "_step_event",
+        "_style",
+        "_sync_generation",
+        "_sync_hold_pending",
+        "_terminal_id",
+        "_title",
+        "_title_stack",
+        "_window_name",
+    )
+
+    _REPLACE_TRANSFERRED_SLOTS: t.ClassVar[frozenset[str]] = frozenset(
+        {
+            "_cell_ext",
+            "_cluster_len",
+            "_cluster_state",
+            "_cwd",
+            "_cwd_uri",
+            "_docs_utf8_active",
+            "_g_sets",
+            "_gl",
+            "_guest_bg_rgb",
+            "_guest_cursor_rgb",
+            "_guest_fg_rgb",
+            "_guest_palette",
+            "_has_alt_saved",
+            "_hyperlink",
+            "_icon_title",
+            "_icon_title_stack",
+            "_last_printed",
+            "_last_printed_pos",
+            "_last_prompt_osc_code",
+            "_last_prompt_zone",
+            "_modes",
+            "_parser",
+            "_passthrough_parser",
+            "_pen_word",
+            "_pending_osc99",
+            "_pending_prepend",
+            "_prompt_zones",
+            "_protected",
+            "_saved_alt",
+            "_saved_decsc",
+            "_saved_docs_charset",
+            "_saved_primary",
+            "_saved_private_modes",
+            "_screens",
+            "_single_shift",
+            "_sixel_color_registers",
+            "_sixel_geometry_px",
+            "_status_store",
+            "_style",
+            "_sync_hold_pending",
+            "_title",
+            "_title_stack",
+            "_window_name",
+        },
+    )
+
+    _REPLACE_PRESERVED_SLOTS: t.ClassVar[frozenset[str]] = frozenset(
+        {
+            "_active_recorder",
+            "_encoding",
+            "_event_bytes",
+            "_events",
+            "_host_bg_rgb",
+            "_host_cursor_rgb",
+            "_host_fg_rgb",
+            "_host_palette",
+            "_host_scheme",
+            "_limits",
+            "_newline_mode",
+            "_on_event",
+            "_on_pty_write",
+            "_on_reply_queued",
+            "_passthrough_depth",
+            "_policy",
+            "_profile",
+            "_record_events",
+            "_recorder",
+            "_replies",
+            "_sgr_memo",
+            "_sink",
+            "_terminal_id",
+        },
+    )
+
+    _REPLACE_RESET_SLOTS: t.ClassVar[frozenset[str]] = frozenset(
+        {
+            "_appearance_revision",
+            "_aux_revision",
+            "_cached_appearance",
+            "_cached_row_gen",
+            "_cached_snapshot",
+            "_committed_generation",
+            "_epoch",
+            "_generation",
+            "_held_snapshot",
+            "_held_sync_token",
+            "_step_event",
+            "_sync_generation",
+        },
+    )
+
     def __init__(
         self,
         *,
@@ -836,7 +715,7 @@ class Terminal:
         on_event: collections.abc.Callable[[Event], None] | None = None,
         on_pty_write: collections.abc.Callable[[bytes], None] | None = None,
         record_events: bool = False,
-        recorder: FlightRecorder | None = None,
+        recorder: TerminalRecorder | None = None,
         encoding: ParserEncoding = "utf-8",
         newline_mode: bool = False,
     ) -> None:
@@ -850,6 +729,7 @@ class Terminal:
         self._on_reply_queued: collections.abc.Callable[[], None] | None = None
         self._record_events = record_events
         self._recorder = recorder
+        self._active_recorder = recorder
         self._events: collections.deque[Event] = collections.deque()
         self._event_bytes: int = 0
         self._terminal_id: int = _alloc_terminal_id()
@@ -1052,9 +932,16 @@ class Terminal:
         )
 
     @property
-    def recorder(self) -> FlightRecorder | None:
-        """Return attached :class:`FlightRecorder`, if any."""
+    def recorder(self) -> TerminalRecorder | None:
+        """Return attached :class:`~libvt.recorder.TerminalRecorder`, if any."""
         return self._recorder
+
+    def _attach_recorder(self, recorder: TerminalRecorder) -> None:
+        """Attach an auxiliary recorder without altering :attr:`recorder`."""
+        if self._active_recorder is None:
+            self._active_recorder = recorder
+        else:
+            self._active_recorder = CompositeRecorder(self._active_recorder, recorder)
 
     @property
     def screen(self) -> Screen:
@@ -1946,7 +1833,8 @@ class Terminal:
         >>> term.drain_replies()
         b'\x1b]52;c;aGVsbG8=\x1b\\'
         """
-        payload = bytes(data)
+        with _byte_view(data) as mv:
+            payload = mv.tobytes()
         if not payload:
             return
         if self._on_pty_write is not None:
@@ -1956,6 +1844,20 @@ class Terminal:
             self._replies.extend(payload)
             if self._on_reply_queued is not None:
                 self._on_reply_queued()
+
+    def _attach_reply_sink(
+        self,
+        callback: collections.abc.Callable[[], None],
+    ) -> collections.abc.Callable[[], None]:
+        """Attach *callback* if unset and return an idempotent ownership-safe detach."""
+        if self._on_reply_queued is None:
+            self._on_reply_queued = callback
+
+        def _detach() -> None:
+            if self._on_reply_queued == callback:
+                self._on_reply_queued = None
+
+        return _detach
 
     def encode(self, event: InputEvent, /) -> bytes:
         r"""Encode *event* into outbound PTY bytes using active terminal modes.
@@ -2065,9 +1967,114 @@ class Terminal:
         )
 
     def _bce_pair(self) -> tuple[int, _CellExt | None]:
-        if self._style.bg is None:
-            return 0, None
-        return pack_pen_base(Style(bg=self._style.bg)), None
+        return self._pen_word & _PEN_BG_MASK, None
+
+    def replace_from(self, other: Terminal) -> None:
+        r"""Replace emulated screen, mode, parser, and guest state from *other*.
+
+        Preserves host identity and wiring (``_terminal_id``, callbacks,
+        ``recorder``, host theme, policy, and limits) while transferring live
+        emulated state from donor *other* in place and advancing the sync epoch
+        so existing :class:`SyncToken` consumers receive
+        :attr:`ResyncReason.EPOCH_CHANGED`.
+
+        Ownership of *other*'s internal screen buffers and parser transfers to
+        ``self``; do not continue mutating *other* afterwards.
+
+        Parameters
+        ----------
+        other : Terminal
+            Donor terminal whose emulated guest state replaces ``self``.
+
+        Raises
+        ------
+        TypeError
+            If *other* is not a :class:`Terminal`.
+
+        Examples
+        --------
+        >>> from libvt.terminal import ResyncReason, Terminal
+        >>> dst = Terminal(rows=2, cols=10)
+        >>> dst.feed(b"\x1b]10;#ff0000\x07old")
+        >>> tok = dst.sync_token()
+        >>> src = Terminal(rows=2, cols=10)
+        >>> src.feed(b"fresh")
+        >>> dst.replace_from(src)
+        >>> dst.lines[0], dst.changes_since(tok).resync_reason
+        ('fresh', <ResyncReason.EPOCH_CHANGED: 'epoch_changed'>)
+        """
+        if not isinstance(other, Terminal):
+            msg = f"other must be Terminal, got {type(other).__name__}"
+            raise TypeError(msg)
+        if other is self:
+            return
+        self._screens = other._screens
+        self._screens._on_mutate = self._on_screen_mutate
+        self._screens.primary._on_mutate = functools.partial(
+            self._on_screen_mutate, screen=self._screens.primary
+        )
+        self._screens.alternate._on_mutate = functools.partial(
+            self._on_screen_mutate, screen=self._screens.alternate
+        )
+        self._modes._enabled = set(other._modes._enabled)
+        self._parser = other._parser
+        self._docs_utf8_active = other._docs_utf8_active
+        self._saved_docs_charset = other._saved_docs_charset
+        self._passthrough_parser = other._passthrough_parser
+        self._style = other._style
+        self._protected = other._protected
+        self._hyperlink = other._hyperlink
+        self._sync_pen_cache()
+        self._g_sets = list(other._g_sets)
+        self._gl = other._gl
+        self._single_shift = other._single_shift
+        self._saved_primary = other._saved_primary
+        self._saved_alt = other._saved_alt
+        self._saved_decsc = other._saved_decsc
+        self._saved_private_modes = dict(other._saved_private_modes)
+        self._has_alt_saved = other._has_alt_saved
+        self._last_printed = other._last_printed
+        self._last_printed_pos = other._last_printed_pos
+        self._cluster_state = other._cluster_state
+        self._cluster_len = other._cluster_len
+        self._pending_prepend = other._pending_prepend
+        self._title = other._title
+        self._icon_title = other._icon_title
+        self._window_name = other._window_name
+        self._title_stack = list(other._title_stack)
+        self._icon_title_stack = list(other._icon_title_stack)
+        self._cwd = other._cwd
+        self._cwd_uri = other._cwd_uri
+        self._prompt_zones.clear()
+        self._prompt_zones.extend(other._prompt_zones)
+        self._last_prompt_osc_code = other._last_prompt_osc_code
+        self._last_prompt_zone = other._last_prompt_zone
+        self._guest_fg_rgb = other._guest_fg_rgb
+        self._guest_bg_rgb = other._guest_bg_rgb
+        self._guest_cursor_rgb = other._guest_cursor_rgb
+        self._guest_palette = dict(other._guest_palette)
+        self._sixel_color_registers = other._sixel_color_registers
+        self._sixel_geometry_px = other._sixel_geometry_px
+        self._status_store._records = dict(other._status_store._records)
+        self._status_store._native_7501_seen = other._status_store._native_7501_seen
+        self._pending_osc99 = {
+            k: (bytearray(t_b), bytearray(b_b), urg, used)
+            for k, (t_b, b_b, urg, used) in other._pending_osc99.items()
+        }
+        self._sync_hold_pending = other._sync_hold_pending or other.synchronized
+        self._held_snapshot = None
+        self._held_sync_token = None
+        if other.synchronized:
+            self._sync_generation += 1
+        self._step_event = StopOn.NONE
+        self._cached_appearance = None
+        self._cached_snapshot = None
+        self._cached_row_gen = -1
+        self._appearance_revision += 1
+        self._aux_revision += 1
+        self._epoch += 1
+        self._generation += 1
+        self._committed_generation += 1
 
     def _notify_erase(self, rect: Rect, cause: EraseCause) -> None:
         if (
@@ -2111,13 +2118,24 @@ class Terminal:
             msg = f"rows and cols must be >= 1, got ({rows!r}, {cols!r})"
             raise ValueError(msg)
         eff_reflow = self._profile.screen.reflow_on_resize if reflow is None else reflow
+        if self._active_recorder is not None:
+            self._active_recorder.on_resize(rows, cols, eff_reflow)
+        self._resize_internal(rows=rows, cols=cols, reflow=eff_reflow)
+
+    def _resize_internal(
+        self,
+        *,
+        rows: int,
+        cols: int,
+        reflow: bool,
+    ) -> None:
         self._before_mutate()
         old_zones = tuple(self._prompt_zones)
         zone_pins = tuple((z.abs_row, z.col) for z in old_zones)
         remapped_pins = self._screens._resize_with_pins(
             rows=rows,
             cols=cols,
-            reflow=eff_reflow,
+            reflow=reflow,
             primary_pins=zone_pins,
         )
         if old_zones and len(remapped_pins) == len(old_zones):
@@ -2376,23 +2394,8 @@ class Terminal:
                 self._bump_appearance()
             return True
         if (
-            mode == Mode.DECLRMM
-            and not self._profile.screen.declrmm_enabled
-            and enabled
-        ):
-            return True
-        if mode == Mode.DECSC_1048 and self._profile.screen.separate_alt_save_cursor:
-            return True
-        if (
-            mode in (Mode.DECCOLM, Mode.ALLOW_80_132, Mode.DECNCSM)
-            and enabled
-            and not self._is_private_mode_supported(mode)
-        ):
-            return True
-        if mode == Mode.MOUSE_SGR_PIXELS and (
-            self._profile.screen.cell_width_px <= 0
-            or self._profile.screen.cell_height_px <= 0
-        ):
+            enabled or mode in (Mode.DECSC_1048, Mode.MOUSE_SGR_PIXELS)
+        ) and not is_private_mode_supported(mode, self._profile):
             return True
         if mode == Mode.DECTCEM:
             self._screens.primary._cur_visible = enabled
@@ -2459,10 +2462,10 @@ class Terminal:
         with _byte_view(data) as mv:
             if not mv:
                 return
-            if self._recorder is not None:
-                self._recorder.record(mv)
+            if self._active_recorder is not None:
+                self._active_recorder.on_feed(mv)
             self._parser.feed_to(mv, self._sink)
-            self._generation += 1
+        self._generation += 1
 
     def feed_until(
         self,
@@ -2483,16 +2486,27 @@ class Terminal:
         (True, ('frame 1',), b'trailing')
         """
         with _byte_view(data) as mv:
-            n = len(mv)
-            if offset < 0 or offset > n:
-                msg = f"offset {offset} out of range for buffer of length {n}"
-                raise ValueError(msg)
-            idx = offset
+            return self._feed_until_mv(mv, offset=offset, stop=stop)
+
+    def _feed_until_mv(
+        self,
+        mv: memoryview,
+        *,
+        offset: int,
+        stop: StopOn,
+    ) -> StepResult:
+        n = len(mv)
+        if offset < 0 or offset > n:
+            msg = f"offset {offset} out of range for buffer of length {n}"
+            raise ValueError(msg)
+        idx = offset
+        consumed = offset
+        try:
             while idx < n:
                 self._step_event = StopOn.NONE
                 state = self._parser.state
 
-                # Bulk-advance GROUND printable ASCII unless StopOn.GROUND is set.
+                # Bulk-advance GROUND printable ASCII when StopOn.GROUND is unset.
                 if (
                     state == ParserState.GROUND
                     and not self._parser.utf8_pending
@@ -2501,10 +2515,9 @@ class Terminal:
                     ascii_m = _PRINT_ASCII_RE.match(mv, idx)
                     if ascii_m is not None:
                         end = ascii_m.end()
-                        span = mv[idx:end]
-                        if self._recorder is not None:
-                            self._recorder.record(span)
-                        self._parser.feed_to(span, self._sink)
+                        with mv[idx:end] as span:
+                            consumed = end
+                            self._parser.feed_to(span, self._sink)
                         idx = end
                         self._generation += 1
                         continue
@@ -2523,18 +2536,16 @@ class Terminal:
                     body_m = body_re.match(mv, idx)
                     if body_m is not None:
                         end = body_m.end()
-                        span = mv[idx:end]
-                        if self._recorder is not None:
-                            self._recorder.record(span)
-                        self._parser.feed_to(span, self._sink)
+                        with mv[idx:end] as span:
+                            consumed = end
+                            self._parser.feed_to(span, self._sink)
                         idx = end
                         self._generation += 1
                         continue
 
-                one = mv[idx : idx + 1]
-                if self._recorder is not None:
-                    self._recorder.record(one)
-                self._parser.feed_to(one, self._sink)
+                with mv[idx : idx + 1] as one:
+                    consumed = idx + 1
+                    self._parser.feed_to(one, self._sink)
                 idx += 1
                 self._generation += 1
                 matched = self._step_event & stop
@@ -2550,6 +2561,10 @@ class Terminal:
                 offset=n,
                 stopped_on=StopOn.EOF,
             )
+        finally:
+            if consumed > offset and self._active_recorder is not None:
+                with mv[offset:consumed] as rec_span:
+                    self._active_recorder.on_feed(rec_span)
 
     # --- Internal sink handlers ---
 
@@ -3405,120 +3420,7 @@ class Terminal:
         self._apply_saved_cursor(saved)
 
     def _handle_esc(self, intermediates: bytes, final: int) -> None:
-        self._interrupt_rep()
-        scr = self._screens.active
-        if not intermediates:
-            if final == 0x37:  # ESC 7 DECSC
-                self._save_cursor()
-            elif final == 0x38:  # ESC 8 DECRC
-                self._restore_cursor()
-            elif final == 0x44:  # ESC D IND
-                self._linefeed(scr)
-            elif final == 0x45:  # ESC E NEL
-                self._linefeed(scr, carriage_return=True)
-            elif final == 0x48:  # ESC H HTS
-                scr.add_tabstop(scr._cur_col)
-            elif final == 0x4D:  # ESC M RI
-                self._before_mutate()
-                top, bottom, left, right = self._effective_margins(scr)
-                keep_wrap = (
-                    self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap
-                )
-                if scr._cur_row == top and left <= scr._cur_col <= right:
-                    bce_w, _ = self._bce_pair()
-                    scr.scroll_down(
-                        1,
-                        top=top,
-                        bottom=bottom,
-                        left=left,
-                        right=right,
-                        bce_word=bce_w,
-                    )
-                    self._notify_erase(
-                        Rect(top, left, 1, right - left + 1),
-                        EraseCause.SCROLL,
-                    )
-                    self._clear_cluster_anchor()
-                elif scr._cur_row > 0:
-                    self._set_cursor(
-                        scr,
-                        scr._cur_row - 1,
-                        scr._cur_col,
-                        pending_wrap=keep_wrap,
-                    )
-            elif final == 0x4E:  # ESC N SS2 -> G2
-                self._single_shift = 2
-            elif final == 0x4F:  # ESC O SS3 -> G3
-                self._single_shift = 3
-            elif final == 0x6E:  # ESC n LS2 -> G2
-                self._gl = 2
-            elif final == 0x6F:  # ESC o LS3 -> G3
-                self._gl = 3
-            elif final == 0x63:  # ESC c RIS
-                self.reset(soft=False)
-            elif final == 0x3D:  # ESC = DECKPAM
-                self._apply_mode(66, private=True, enabled=True)
-            elif final == 0x3E:  # ESC > DECKPNM
-                self._apply_mode(66, private=True, enabled=False)
-            else:
-                self._unhandled("esc", f"ESC {chr(final)}")
-        elif intermediates in (b"(", b")", b"*", b"+"):
-            slot = {b"(": 0, b")": 1, b"*": 2, b"+": 3}[intermediates]
-            desig = chr(final)
-            if desig in ("0", "A", "B", "U"):
-                self._g_sets[slot] = desig
-            else:
-                self._g_sets[slot] = "B"
-        elif intermediates == b"%" and final in (0x40, 0x47):  # ISO-2022 DOCS
-            if self._profile.screen.allow_encoding_switch:
-                if final == 0x47:  # ESC % G -> UTF-8
-                    if not self._docs_utf8_active:
-                        self._before_mutate()
-                        self._saved_docs_charset = (
-                            (
-                                self._g_sets[0],
-                                self._g_sets[1],
-                                self._g_sets[2],
-                                self._g_sets[3],
-                            ),
-                            self._gl,
-                            self._single_shift,
-                        )
-                        self._g_sets = [
-                            "B",
-                            self._profile.screen.default_g1_charset,
-                            "B",
-                            "B",
-                        ]
-                        self._gl = 0
-                        self._single_shift = None
-                        self._docs_utf8_active = True
-                elif self._docs_utf8_active:  # ESC % @ -> legacy 8-bit
-                    self._before_mutate()
-                    if self._saved_docs_charset is not None:
-                        saved_g, saved_gl, saved_ss = self._saved_docs_charset
-                        self._g_sets = list(saved_g)
-                        self._gl = saved_gl
-                        self._single_shift = saved_ss
-                        self._saved_docs_charset = None
-                    self._docs_utf8_active = False
-        elif intermediates == b"#" and final == 0x38:  # DECALN
-            self._before_mutate()
-            scr._sever_incoming_wrap(0)
-            fill = "E" * scr.cols
-            for r in scr._rows:
-                r.reset_blank(scr.cols)
-                r.write_ascii_slice(0, fill, 0, None)
-            scr.scroll_region = ScrollRegion(
-                top=0,
-                bottom=scr.rows - 1,
-                left=0,
-                right=scr.cols - 1,
-            )
-            self._set_cursor(scr, 0, 0, pending_wrap=False)
-        else:
-            inter_s = intermediates.decode("ascii", errors="replace")
-            self._unhandled("esc", f"ESC {inter_s}{chr(final)}")
+        handle_esc(self, intermediates, final)
 
     def _is_private_mode_supported(self, mode: Mode) -> bool:
         """Return ``True`` when DEC private *mode* is supported by the active profile.
@@ -3552,307 +3454,7 @@ class Terminal:
         >>> Terminal(profile=tmux_profile())._is_private_mode_supported(Mode.DECLRMM)
         False
         """
-        deccolm_cfg = self._profile.screen.deccolm
-        if mode in (Mode.DECCOLM, Mode.ALLOW_80_132, Mode.DECNCSM) and deccolm_cfg in (
-            DeccolmBehavior.IGNORE,
-            DeccolmBehavior.CLEAR_ONLY,
-        ):
-            return False
-        if mode == Mode.DECLRMM and not self._profile.screen.declrmm_enabled:
-            return False
-        if mode == Mode.DECSC_1048 and self._profile.screen.separate_alt_save_cursor:
-            return False
-        return not (
-            mode == Mode.MOUSE_SGR_PIXELS
-            and (
-                self._profile.screen.cell_width_px <= 0
-                or self._profile.screen.cell_height_px <= 0
-            )
-        )
-
-    def _handle_xtsmgraphics(self, params: CsiParams) -> None:
-        r"""Handle ``XTSMGRAPHICS`` (``CSI ? Pi ; Pa ; Pv S``) register queries.
-
-        Supports color-register count (``Pi = 1``) and ``SIXEL`` pixel geometry
-        (``Pi = 2``) across read (``Pa = 1``), reset (``Pa = 2``), set
-        (``Pa = 3``), and read-maximum (``Pa = 4``), clamped by
-        :attr:`~libvt.config.Limits.max_image_dimension` and
-        :attr:`~libvt.config.QueryBehavior.max_sixel_color_registers`. Replies
-        ``CSI ? Pi ; 3 S`` when disabled or unsupported so ``SIXEL`` clients
-        never stall.
-
-        References
-        ----------
-        - `xterm Control Sequences — XTSMGRAPHICS (CSI ? Pi ; Pa ; Pv S)
-          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
-        - `tmux/tmux input.c — input_csi_dispatch_sm_graphics (3.8)
-          <https://github.com/tmux/tmux/blob/3.8/input.c#L2103-L2120>`__
-
-        Examples
-        --------
-        >>> from libvt.terminal import Terminal
-        >>> term = Terminal(rows=10, cols=20)
-        >>> term.feed(b"\x1b[?1;1;0S\x1b[?2;1;0S")
-        >>> term.drain_replies()
-        b'\x1b[?1;0;256S\x1b[?2;0;160;160S'
-        """
-        q_cfg = self._profile.queries
-        if not q_cfg.xtsmgraphics_enabled:
-            return
-        pi = params.raw_or_default(0, 0)
-        pa = params.raw_or_default(1, 0)
-        if not self._policy.track_graphics or params.colon_mask != 0:
-            self._emit_reply(f"\x1b[?{pi};3S".encode("ascii"))
-            return
-        if pi not in (1, 2, 3):
-            self._emit_reply(f"\x1b[?{pi};1S".encode("ascii"))
-            return
-        if pa not in (1, 2, 3, 4):
-            self._emit_reply(f"\x1b[?{pi};2S".encode("ascii"))
-            return
-
-        if pi == 1:
-            max_regs = q_cfg.max_sixel_color_registers
-            def_regs = min(q_cfg.sixel_color_registers, max_regs)
-            if pa == 1:
-                self._emit_reply(
-                    f"\x1b[?1;0;{self._sixel_color_registers}S".encode("ascii"),
-                )
-            elif pa == 2:
-                if self._sixel_color_registers != def_regs:
-                    self._before_mutate()
-                    self._sixel_color_registers = def_regs
-                self._emit_reply(f"\x1b[?1;0;{def_regs}S".encode("ascii"))
-            elif (
-                pa == 3
-                and q_cfg.xtsmgraphics_set_enabled
-                and len(params.values) == 3
-                and ((params.omitted_mask >> 2) & 1) == 0
-                and params.values[2] >= 2
-            ):
-                clamped_regs = min(params.values[2], max_regs)
-                if self._sixel_color_registers != clamped_regs:
-                    self._before_mutate()
-                    self._sixel_color_registers = clamped_regs
-                self._emit_reply(f"\x1b[?1;0;{clamped_regs}S".encode("ascii"))
-            elif pa == 4:
-                self._emit_reply(f"\x1b[?1;0;{max_regs}S".encode("ascii"))
-            else:
-                self._emit_reply(b"\x1b[?1;3S")
-            return
-
-        if pi == 2 and q_cfg.xtsmgraphics_geometry_enabled:
-            cw = self._profile.screen.cell_width_px
-            ch = self._profile.screen.cell_height_px
-            max_dim = self._limits.max_image_dimension
-            if cw <= 0 or ch <= 0 or max_dim <= 0:
-                self._emit_reply(b"\x1b[?2;3S")
-                return
-            def_w = min(max_dim, self.cols * cw)
-            def_h = min(max_dim, self.rows * ch)
-            if pa == 1:
-                cur_w, cur_h = (
-                    self._sixel_geometry_px
-                    if self._sixel_geometry_px is not None
-                    else (def_w, def_h)
-                )
-                self._emit_reply(
-                    f"\x1b[?2;0;{min(max_dim, cur_w)};{min(max_dim, cur_h)}S".encode(
-                        "ascii",
-                    ),
-                )
-            elif pa == 2:
-                if self._sixel_geometry_px is not None:
-                    self._before_mutate()
-                    self._sixel_geometry_px = None
-                self._emit_reply(f"\x1b[?2;0;{def_w};{def_h}S".encode("ascii"))
-            elif (
-                pa == 3
-                and q_cfg.xtsmgraphics_set_enabled
-                and len(params.values) == 4
-                and (params.omitted_mask & 0b1100) == 0
-                and params.values[2] >= 1
-                and params.values[3] >= 1
-            ):
-                clamped_geo = (
-                    min(params.values[2], max_dim),
-                    min(params.values[3], max_dim),
-                )
-                if self._sixel_geometry_px != clamped_geo:
-                    self._before_mutate()
-                    self._sixel_geometry_px = clamped_geo
-                self._emit_reply(
-                    f"\x1b[?2;0;{clamped_geo[0]};{clamped_geo[1]}S".encode("ascii"),
-                )
-            elif pa == 4:
-                self._emit_reply(f"\x1b[?2;0;{max_dim};{max_dim}S".encode("ascii"))
-            else:
-                self._emit_reply(b"\x1b[?2;3S")
-            return
-
-        self._emit_reply(f"\x1b[?{pi};3S".encode("ascii"))
-
-    def _xtsave_modes(self, params: CsiParams) -> None:
-        r"""Save DEC private mode flags for ``XTSAVE`` (``CSI ? Pm s``).
-
-        When *params* carries no arguments (``CSI ? s``), snapshots every
-        profile-supported DEC private mode except ``?1048``; otherwise saves
-        each explicit ``Pm`` code while ignoring omitted parameters.
-
-        Parameters
-        ----------
-        params : CsiParams
-            Parsed ``CSI ? ... s`` parameter list.
-
-        References
-        ----------
-        - `xterm Control Sequences — XTSAVE (CSI ? Pm s)
-          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
-        - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
-          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L57-L68>`__
-        - `tmux/tmux input.c (3.8)
-          <https://github.com/tmux/tmux/blob/3.8/input.c#L1945-L1993>`__
-
-        Examples
-        --------
-        >>> from libvt.modes import Mode
-        >>> from libvt.terminal import Terminal
-        >>> term = Terminal(rows=4, cols=10)
-        >>> term.feed(b"\x1b[?2004h\x1b[?2004s\x1b[?2004l")
-        >>> term.modes.is_set(Mode.BRACKETED_PASTE)
-        False
-        >>> term._saved_private_modes[Mode.BRACKETED_PASTE]
-        True
-        """
-        if not self._profile.screen.xtsave_enabled:
-            return
-        if not params.values:
-            entered_alt = next(
-                iter(self._modes.enabled_modes() & ALT_SCREEN_MODES),
-                Mode.ALT_SCREEN,
-            )
-            for alt_m in ALT_SCREEN_MODES:
-                if alt_m != entered_alt:
-                    self._saved_private_modes.pop(alt_m, None)
-            targets = [
-                m
-                for m in Mode
-                if (int(m) & DEC_PRIVATE_MASK)
-                and m not in (Mode.DECSC_1048, Mode.SYNCHRONIZED_OUTPUT)
-                and (m not in ALT_SCREEN_MODES or m == entered_alt)
-                and self._is_private_mode_supported(m)
-            ]
-        else:
-            targets = []
-            for idx, code in enumerate(params.values):
-                if (params.omitted_mask >> idx) & 1:
-                    continue
-                if not (0 <= code < DEC_PRIVATE_MASK):
-                    continue
-                try:
-                    m = Mode(DEC_PRIVATE_MASK | code)
-                except ValueError:
-                    continue
-                if m != Mode.DECSC_1048 and self._is_private_mode_supported(m):
-                    targets.append(m)
-        for m in targets:
-            if m in ALT_SCREEN_MODES:
-                for alt_m in ALT_SCREEN_MODES:
-                    if alt_m != m:
-                        self._saved_private_modes.pop(alt_m, None)
-                self._saved_private_modes[m] = self._screens.active_is_alt
-            else:
-                self._saved_private_modes[m] = self._modes.is_set(m)
-
-    def _xtrestore_modes(self, params: CsiParams) -> None:
-        r"""Restore saved DEC private modes for ``XTRESTORE`` (``CSI ? Pm r``).
-
-        Applies each previously saved mode whose effective state differs from
-        the saved value through :meth:`_apply_mode` so screen-switching
-        (``?1049``), synchronized-output (``?2026``), and margin (``?69``)
-        transitions execute identically to ``DECSET`` / ``DECRST`` without
-        disturbing unchanged modes.
-
-        Parameters
-        ----------
-        params : CsiParams
-            Parsed ``CSI ? ... r`` parameter list.
-
-        References
-        ----------
-        - `xterm Control Sequences — XTRESTORE (CSI ? Pm r)
-          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
-        - `ghostty-org/ghostty src/terminal/modes.zig (v1.4.0)
-          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L70-L79>`__
-
-        Examples
-        --------
-        >>> from libvt.modes import Mode
-        >>> from libvt.terminal import Terminal
-        >>> term = Terminal(rows=4, cols=10)
-        >>> term.feed(b"\x1b[?2004h\x1b[?2004s\x1b[?2004l\x1b[?2004r")
-        >>> term.modes.is_set(Mode.BRACKETED_PASTE)
-        True
-        """
-        if not self._profile.screen.xtsave_enabled or not self._saved_private_modes:
-            return
-        if not params.values:
-            items = [
-                (m, v)
-                for m, v in self._saved_private_modes.items()
-                if m != Mode.SYNCHRONIZED_OUTPUT
-            ]
-        else:
-            items = []
-            for idx, code in enumerate(params.values):
-                if (params.omitted_mask >> idx) & 1:
-                    continue
-                if not (0 <= code < DEC_PRIVATE_MASK):
-                    continue
-                try:
-                    m = Mode(DEC_PRIVATE_MASK | code)
-                except ValueError:
-                    continue
-                if m in ALT_SCREEN_MODES:
-                    saved_alt = next(
-                        (
-                            self._saved_private_modes[alt_m]
-                            for alt_m in ALT_SCREEN_MODES
-                            if alt_m in self._saved_private_modes
-                        ),
-                        None,
-                    )
-                    if saved_alt is not None:
-                        items.append((m, saved_alt))
-                elif m in self._saved_private_modes:
-                    items.append((m, self._saved_private_modes[m]))
-        items.sort(
-            key=lambda item: (
-                0
-                if item[0] == Mode.DECNCSM
-                else (
-                    1
-                    if (
-                        item[0] != Mode.DECCOLM
-                        and not (item[0] == Mode.ALLOW_80_132 and not item[1])
-                    )
-                    else (2 if item[0] == Mode.DECCOLM else 3)
-                )
-            ),
-        )
-        for m, saved_enabled in items:
-            cur_enabled = (
-                self._screens.active_is_alt
-                if m in ALT_SCREEN_MODES
-                else self._modes.is_set(m)
-            )
-            if cur_enabled == saved_enabled:
-                continue
-            self._apply_mode(
-                int(m) & ~DEC_PRIVATE_MASK,
-                private=True,
-                enabled=saved_enabled,
-            )
+        return is_private_mode_supported(mode, self._profile)
 
     def _apply_deccolm(self, *, enabled: bool) -> None:
         deccolm_cfg = self._profile.screen.deccolm
@@ -3880,7 +3482,7 @@ class Terminal:
         self._modes.set_mode(Mode.DECCOLM, enabled=enabled)
         target_cols = 132 if enabled else 80
         if self.cols != target_cols:
-            self.resize(rows=self.rows, cols=target_cols, reflow=False)
+            self._resize_internal(rows=self.rows, cols=target_cols, reflow=False)
         scr = self._screens.active
         scr.scroll_region = ScrollRegion(
             top=0,
@@ -3915,22 +3517,7 @@ class Terminal:
             self._apply_deccolm(enabled=enabled)
             return
 
-        if mode in (
-            Mode.ALLOW_80_132,
-            Mode.DECNCSM,
-        ) and not self._is_private_mode_supported(mode):
-            return
-
-        if mode == Mode.DECLRMM and not self._profile.screen.declrmm_enabled:
-            return
-
-        if mode == Mode.DECSC_1048 and self._profile.screen.separate_alt_save_cursor:
-            return
-
-        if mode == Mode.MOUSE_SGR_PIXELS and (
-            self._profile.screen.cell_width_px <= 0
-            or self._profile.screen.cell_height_px <= 0
-        ):
+        if private and not is_private_mode_supported(mode, self._profile):
             return
 
         if mode in ALT_SCREEN_MODES:
@@ -4264,693 +3851,7 @@ class Terminal:
         intermediates: bytes,
         final: int,
     ) -> None:
-        prev_printed = self._last_printed
-        self._interrupt_rep()
-        if params.colon_mask != 0 and not (
-            prefix == 0 and not intermediates and final == ord("m")
-        ):
-            return
-        scr = self._screens.active
-        top, bottom, left, right = self._effective_margins(scr)
-
-        # DA2: CSI > Ps c
-        if prefix == ord(">") and not intermediates and final == ord("c"):
-            if params.raw_or_default(0, 0) == 0 and self._profile.identity.da2:
-                self._emit_reply(self._profile.identity.da2)
-            return
-
-        # XTVERSION: CSI > q
-        if prefix == ord(">") and not intermediates and final == ord("q"):
-            if self._profile.identity.xtversion:
-                self._emit_reply(
-                    f"\x1bP>|{self._profile.identity.xtversion}\x1b\\".encode("ascii")
-                )
-            return
-
-        # Kitty keyboard protocol: CSI > flags u | CSI < n u | CSI = flags;m u | CSI ? u
-        if (
-            not intermediates
-            and final == ord("u")
-            and prefix
-            in (
-                ord(">"),
-                ord("<"),
-                ord("="),
-                ord("?"),
-            )
-        ):
-            kbd = scr.keyboard_stack
-            if prefix == ord("?"):
-                if self._profile.queries.kitty_keyboard_query_enabled:
-                    self._emit_reply(f"\x1b[?{int(kbd.flags)}u".encode("ascii"))
-            elif self._profile.input.kitty_keyboard_enabled:
-                if prefix == ord(">"):
-                    kbd.push(params.raw_or_default(0, 0))
-                elif prefix == ord("<"):
-                    kbd.pop(params.get(0, 1))
-                elif prefix == ord("="):
-                    kbd.set_flags(params.raw_or_default(0, 0), params.get(1, 1))
-            return
-
-        # DECRQM: CSI ? Ps $ p or CSI Ps $ p
-        if intermediates == b"$" and final == ord("p"):
-            if prefix not in (0, ord("?")) or len(params.values) > 1:
-                return
-            private = prefix == ord("?")
-            code = params.raw_or_default(0, 0)
-            if (
-                private
-                and code == 3
-                and self._profile.screen.deccolm == DeccolmBehavior.CLEAR_ONLY
-            ):
-                pm = int(DecrpmValue.PERMANENTLY_RESET)
-            elif private and (
-                (
-                    code in (3, 40, 95)
-                    and self._profile.screen.deccolm
-                    in (DeccolmBehavior.IGNORE, DeccolmBehavior.CLEAR_ONLY)
-                )
-                or (code == 69 and not self._profile.screen.declrmm_enabled)
-                or (code == 1048 and self._profile.screen.separate_alt_save_cursor)
-                or (
-                    code == 1016
-                    and (
-                        self._profile.screen.cell_width_px <= 0
-                        or self._profile.screen.cell_height_px <= 0
-                    )
-                )
-            ):
-                pm = int(DecrpmValue.NOT_RECOGNIZED)
-            else:
-                pm = int(
-                    self._modes.decrpm(
-                        code,
-                        private=private,
-                        active_is_alt=self._screens.active_is_alt,
-                    ),
-                )
-            q = "?" if private else ""
-            self._emit_reply(f"\x1b[{q}{code};{pm}$y".encode("ascii"))
-            return
-
-        # DECSTR: CSI ! p
-        if prefix == 0 and intermediates == b"!" and final == ord("p"):
-            if self._profile.screen.decstr_enabled:
-                self.reset(soft=True)
-            return
-
-        # DECSCUSR: CSI Ps SP q
-        if prefix == 0 and intermediates == b" " and final == ord("q"):
-            self._before_mutate()
-            ps = params.raw_or_default(0, 0)
-            shape = CursorShape.BLOCK
-            blinking = True
-            if ps == 2:
-                shape, blinking = CursorShape.BLOCK, False
-            elif ps == 3:
-                shape, blinking = CursorShape.UNDERLINE, True
-            elif ps == 4:
-                shape, blinking = CursorShape.UNDERLINE, False
-            elif ps == 5:
-                shape, blinking = CursorShape.BAR, True
-            elif ps == 6:
-                shape, blinking = CursorShape.BAR, False
-            scr._cur_shape = shape
-            scr._cur_blinking = blinking
-            return
-
-        # DECSCA: CSI Ps " q (character protection attribute)
-        if prefix == 0 and intermediates == b'"' and final == ord("q"):
-            ps = params.raw_or_default(0, 0)
-            self._before_mutate()
-            self._protected = ps == 1
-            self._sync_pen_cache()
-            return
-
-        # DECRQCRA: CSI Pid ; Pp ; Pt ; Pl ; Pb ; Pr * y (dispatched no-op)
-        if prefix == 0 and intermediates == b"*" and final == ord("y"):
-            return
-
-        if intermediates:
-            inter_s = intermediates.decode("ascii", errors="replace")
-            pfx_s = chr(prefix) if prefix else ""
-            self._unhandled("csi", f"CSI {pfx_s}{inter_s}{chr(final)}")
-            return
-
-        if prefix == ord("?"):
-            if final in (ord("h"), ord("l")):
-                enable = final == ord("h")
-                for val in params.values:
-                    self._apply_mode(val, private=True, enabled=enable)
-            elif final == ord("J"):  # DECSED
-                self._erase_display(scr, params.raw_or_default(0, 0), selective=True)
-            elif final == ord("K"):  # DECSEL
-                self._erase_line(scr, params.raw_or_default(0, 0), selective=True)
-            elif final == ord("n"):  # Private DSR (?6n DECXCPR, ?996n color scheme)
-                ps = params.raw_or_default(0, 0)
-                if ps == 6:
-                    phantom_extra = (
-                        1
-                        if (
-                            self._profile.screen.pending_wrap_phantom_col
-                            and scr._pending_wrap
-                        )
-                        else 0
-                    )
-                    r_out = (
-                        (scr._cur_row - top + 1)
-                        if self._modes.is_set(Mode.DECOM)
-                        else (scr._cur_row + 1)
-                    )
-                    c_out = (
-                        (scr._cur_col - left + 1 + phantom_extra)
-                        if self._modes.is_set(Mode.DECOM)
-                        else (scr._cur_col + 1 + phantom_extra)
-                    )
-                    self._emit_reply(f"\x1b[?{r_out};{c_out}R".encode("ascii"))
-                elif ps == 996 and self._policy.allow_color_queries:
-                    scheme = self._host_scheme
-                    self._emit_reply(f"\x1b[?997;{int(scheme)}n".encode("ascii"))
-                    self._emit_event(ColorSchemeQueried(scheme=scheme))
-            elif final == ord("m"):  # XTQMODKEYS: CSI ? Pp m
-                if (
-                    self._profile.input.modify_other_keys_enabled
-                    and len(params.values) == 1
-                    and params.raw_or_default(0, -1) == 4
-                ):
-                    self._emit_reply(
-                        f"\x1b[>4;{scr._modify_other_keys}m".encode("ascii"),
-                    )
-            elif final == ord("S") and 1 <= len(params.values) <= 4:  # XTSMGRAPHICS
-                self._handle_xtsmgraphics(params)
-            elif final == ord("s"):  # XTSAVE: CSI ? Pm s
-                self._xtsave_modes(params)
-            elif final == ord("r"):  # XTRESTORE: CSI ? Pm r
-                self._xtrestore_modes(params)
-            return
-
-        if prefix != 0:
-            if prefix == ord(">") and final == ord("m"):
-                if not self._profile.input.modify_other_keys_enabled:
-                    return
-                if not params.values:
-                    if scr._modify_other_keys != 0:
-                        self._before_mutate()
-                        scr._modify_other_keys = 0
-                elif len(params.values) <= 2:
-                    pp = params.raw_or_default(0, 0)
-                    if pp == 0 and len(params.values) == 1:
-                        if scr._modify_other_keys != 0:
-                            self._before_mutate()
-                            scr._modify_other_keys = 0
-                    elif pp == 4:
-                        pv = (
-                            params.raw_or_default(1, 0)
-                            if len(params.values) == 2
-                            else 0
-                        )
-                        if pv in (0, 1, 2) and scr._modify_other_keys != pv:
-                            self._before_mutate()
-                            scr._modify_other_keys = pv
-                return
-            if prefix == ord(">") and final == ord("n"):
-                if (
-                    self._profile.input.modify_other_keys_enabled
-                    and (
-                        not params.values
-                        or (
-                            len(params.values) == 1
-                            and params.raw_or_default(0, -1) in (0, 4)
-                        )
-                    )
-                    and scr._modify_other_keys != 0
-                ):
-                    self._before_mutate()
-                    scr._modify_other_keys = 0
-                return
-            self._unhandled("csi", f"CSI {chr(prefix)}{chr(final)}")
-            return
-
-        ch_final = chr(final)
-        c_row = scr._cur_row
-        c_col = scr._cur_col
-
-        if ch_final == "m":
-            self._before_mutate()
-            self._style = parse_sgr(params, self._style, memo=self._sgr_memo)
-            self._sync_pen_cache()
-        elif ch_final in ("h", "l"):
-            enable = ch_final == "h"
-            for val in params.values:
-                self._apply_mode(val, private=False, enabled=enable)
-        elif ch_final == "A":  # CUU
-            n = params.get(0, 1)
-            floor = top if c_row >= top else 0
-            self._set_cursor(scr, max(floor, c_row - n), c_col)
-        elif ch_final == "B":  # CUD
-            n = params.get(0, 1)
-            ceil = bottom if c_row <= bottom else scr.rows - 1
-            self._set_cursor(scr, min(ceil, c_row + n), c_col)
-        elif ch_final == "C":  # CUF
-            n = params.get(0, 1)
-            ceil = right if c_col <= right else scr.cols - 1
-            self._set_cursor(scr, c_row, min(ceil, c_col + n))
-        elif ch_final == "D":  # CUB
-            self._cursor_left(scr, params.get(0, 1), is_backspace=False)
-        elif ch_final == "E":  # CNL
-            n = params.get(0, 1)
-            ceil = bottom if c_row <= bottom else scr.rows - 1
-            self._set_cursor(scr, min(ceil, c_row + n), left)
-        elif ch_final == "F":  # CPL
-            n = params.get(0, 1)
-            floor = top if c_row >= top else 0
-            self._set_cursor(scr, max(floor, c_row - n), left)
-        elif ch_final in ("G", "`"):  # CHA / HPA
-            col_1 = params.get(0, 1)
-            if self._modes.is_set(Mode.DECOM):
-                target_c = min(right, left + col_1 - 1)
-            else:
-                target_c = min(scr.cols - 1, col_1 - 1)
-            self._set_cursor(scr, c_row, max(0, target_c))
-        elif ch_final == "I":  # CHT (Cursor Forward Tabulation)
-            self._forward_tab(scr, params.get(0, 1), right)
-        elif ch_final == "Z":  # CBT (Cursor Backward Tabulation)
-            count = params.get(0, 1)
-            floor = left if c_col >= left else 0
-            col_iter = c_col
-            for _ in range(count):
-                prev_tabs = [
-                    t_c for t_c in scr._tabstops_sorted if floor <= t_c < col_iter
-                ]
-                col_iter = prev_tabs[-1] if prev_tabs else floor
-                if col_iter <= floor:
-                    break
-            pending = (
-                scr._pending_wrap and self._profile.screen.cbt_preserves_pending_wrap
-            )
-            self._set_cursor(scr, c_row, col_iter, pending_wrap=pending)
-        elif ch_final == "a":  # HPR
-            if not self._profile.screen.hpr_vpr_enabled:
-                return
-            n = params.get(0, 1)
-            ceil = right if self._modes.is_set(Mode.DECOM) else scr.cols - 1
-            self._set_cursor(scr, c_row, min(ceil, c_col + n), pending_wrap=False)
-        elif ch_final == "d":  # VPA
-            row_1 = params.get(0, 1)
-            if self._modes.is_set(Mode.DECOM):
-                target_r = min(bottom, top + row_1 - 1)
-            else:
-                target_r = min(scr.rows - 1, row_1 - 1)
-            keep_wrap = (
-                self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap
-            )
-            self._set_cursor(scr, max(0, target_r), c_col, pending_wrap=keep_wrap)
-        elif ch_final == "e":  # VPR
-            if not self._profile.screen.hpr_vpr_enabled:
-                return
-            n = params.get(0, 1)
-            ceil = bottom if self._modes.is_set(Mode.DECOM) else scr.rows - 1
-            self._set_cursor(scr, min(ceil, c_row + n), c_col, pending_wrap=False)
-        elif ch_final in ("H", "f"):  # CUP / HVP
-            row_1 = params.get(0, 1)
-            col_1 = params.get(1, 1)
-            if self._modes.is_set(Mode.DECOM):
-                r = min(bottom, max(top, top + row_1 - 1))
-                c = min(right, max(left, left + col_1 - 1))
-            else:
-                r = min(scr.rows - 1, max(0, row_1 - 1))
-                c = min(scr.cols - 1, max(0, col_1 - 1))
-            self._set_cursor(scr, r, c)
-        elif ch_final == "J":  # ED
-            self._erase_display(scr, params.raw_or_default(0, 0), selective=False)
-        elif ch_final == "K":  # EL
-            self._erase_line(scr, params.raw_or_default(0, 0), selective=False)
-        elif ch_final == "X":  # ECH
-            if self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap:
-                return
-            self._before_mutate()
-            n = min(scr.cols - c_col, params.get(0, 1))
-            bce_w, bce_e = self._bce_pair()
-            scr.heal_before_edit(c_row, c_col, c_col + n)
-            scr._rows[c_row].clear_range(c_col, c_col + n, bce_w, bce_e)
-            if c_col + n >= scr.cols:
-                scr._rows[c_row].wrapped = False
-            if scr._gfx is not None and scr._gfx.has_sixels:
-                scr._gfx.erase_sixel_rect(
-                    row=c_row,
-                    col=c_col,
-                    rows=1,
-                    cols=n,
-                    scrolled_total=scr._scrolled_total,
-                    policy=self._profile.screen.sixel_erase_policy,
-                )
-            self._notify_erase(Rect(c_row, c_col, 1, n), EraseCause.ECH)
-            self._set_cursor(scr, c_row, c_col, pending_wrap=False)
-        elif ch_final == "@":  # ICH
-            if self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap:
-                return
-            self._before_mutate()
-            if left <= c_col <= right:
-                n = params.get(0, 1)
-                bce_w, bce_e = self._bce_pair()
-                scr.heal_before_edit(c_row, c_col, right + 1)
-                scr._rows[c_row].insert_blanks(
-                    c_col,
-                    n,
-                    left=left,
-                    right=right,
-                    bce_word=bce_w,
-                    bce_ext=bce_e,
-                )
-                if scr._gfx is not None and scr._gfx.has_sixels:
-                    scr._gfx.erase_sixel_rect(
-                        row=c_row,
-                        col=c_col,
-                        rows=1,
-                        cols=right - c_col + 1,
-                        scrolled_total=scr._scrolled_total,
-                        policy=self._profile.screen.sixel_erase_policy,
-                    )
-            self._set_cursor(scr, c_row, c_col, pending_wrap=False)
-        elif ch_final == "P":  # DCH
-            if self._profile.screen.pending_wrap_phantom_col and scr._pending_wrap:
-                return
-            self._before_mutate()
-            if left <= c_col <= right:
-                n = params.get(0, 1)
-                bce_w, bce_e = self._bce_pair()
-                scr.heal_before_edit(c_row, c_col, right + 1)
-                if (
-                    c_col == 0
-                    and left == 0
-                    and c_row > 0
-                    and scr._rows[c_row - 1].wrapped
-                ):
-                    scr._rows[c_row - 1].wrapped = False
-                scr._rows[c_row].delete_cells(
-                    c_col,
-                    n,
-                    left=left,
-                    right=right,
-                    bce_word=bce_w,
-                    bce_ext=bce_e,
-                )
-                if right == scr.cols - 1:
-                    scr._rows[c_row].wrapped = False
-                if scr._gfx is not None and scr._gfx.has_sixels:
-                    scr._gfx.erase_sixel_rect(
-                        row=c_row,
-                        col=c_col,
-                        rows=1,
-                        cols=right - c_col + 1,
-                        scrolled_total=scr._scrolled_total,
-                        policy=self._profile.screen.sixel_erase_policy,
-                    )
-            self._set_cursor(scr, c_row, c_col, pending_wrap=False)
-        elif ch_final == "L":  # IL
-            if top <= c_row <= bottom and left <= c_col <= right:
-                self._before_mutate()
-                n = params.get(0, 1)
-                bce_w, _ = self._bce_pair()
-                keep_wrap = (
-                    not self._profile.screen.il_dl_resets_col
-                    and self._profile.screen.pending_wrap_phantom_col
-                    and scr._pending_wrap
-                )
-                scr.scroll_down(
-                    n,
-                    top=c_row,
-                    bottom=bottom,
-                    left=left,
-                    right=right,
-                    bce_word=bce_w,
-                    is_line_op=True,
-                )
-                self._notify_erase(
-                    Rect(c_row, left, min(n, bottom - c_row + 1), right - left + 1),
-                    EraseCause.SCROLL,
-                )
-                target_col = left if self._profile.screen.il_dl_resets_col else c_col
-                self._set_cursor(scr, c_row, target_col, pending_wrap=keep_wrap)
-        elif ch_final == "M":  # DL
-            if top <= c_row <= bottom and left <= c_col <= right:
-                self._before_mutate()
-                n = params.get(0, 1)
-                bce_w, _ = self._bce_pair()
-                keep_wrap = (
-                    not self._profile.screen.il_dl_resets_col
-                    and self._profile.screen.pending_wrap_phantom_col
-                    and scr._pending_wrap
-                )
-                scr.scroll_up(
-                    n,
-                    top=c_row,
-                    bottom=bottom,
-                    left=left,
-                    right=right,
-                    save_history=False,
-                    bce_word=bce_w,
-                    is_line_op=True,
-                )
-                self._notify_erase(
-                    Rect(
-                        max(c_row, bottom - n + 1),
-                        left,
-                        min(n, bottom - c_row + 1),
-                        right - left + 1,
-                    ),
-                    EraseCause.SCROLL,
-                )
-                target_col = left if self._profile.screen.il_dl_resets_col else c_col
-                self._set_cursor(scr, c_row, target_col, pending_wrap=keep_wrap)
-        elif ch_final == "S":  # SU
-            self._before_mutate()
-            region_h = bottom - top + 1
-            n = min(params.get(0, 1), region_h)
-            prev_scrolled = scr._scrolled_total
-            bce_w, _ = self._bce_pair()
-            scr.scroll_up(
-                n,
-                top=top,
-                bottom=bottom,
-                left=left,
-                right=right,
-                save_history=not self._screens.active_is_alt,
-                bce_word=bce_w,
-            )
-            hist_delta = scr._scrolled_total - prev_scrolled
-            if hist_delta > 0 and left == 0 and right == scr.cols - 1:
-                self._remap_prompt_zones_on_scroll(
-                    prev_scrolled,
-                    top=top,
-                    bottom=bottom,
-                    rows=scr.rows,
-                    hist_delta=hist_delta,
-                )
-            self._notify_erase(
-                Rect(
-                    max(top, bottom - n + 1),
-                    left,
-                    min(n, region_h),
-                    right - left + 1,
-                ),
-                EraseCause.SCROLL,
-            )
-            self._clear_cluster_anchor()
-        elif ch_final == "T":  # SD
-            self._before_mutate()
-            n = params.get(0, 1)
-            bce_w, _ = self._bce_pair()
-            scr.scroll_down(
-                n,
-                top=top,
-                bottom=bottom,
-                left=left,
-                right=right,
-                bce_word=bce_w,
-            )
-            self._notify_erase(
-                Rect(top, left, min(n, bottom - top + 1), right - left + 1),
-                EraseCause.SCROLL,
-            )
-            self._clear_cluster_anchor()
-        elif ch_final == "b":  # REP
-            if prev_printed:
-                count = min(self._limits.max_rep_count, params.get(0, 1))
-                if not self._profile.screen.rep_wraps and self._modes.is_set(
-                    Mode.DECAWM
-                ):
-                    if (
-                        scr._pending_wrap
-                        and self._profile.screen.pending_wrap_phantom_col
-                    ):
-                        self._last_printed = prev_printed
-                    else:
-                        w = max(
-                            1,
-                            display_width(
-                                prev_printed,
-                                mode_2027=self._modes.is_set(Mode.GRAPHEME_CLUSTERING),
-                                profile=self._profile,
-                            ),
-                        )
-                        max_c = right if c_col <= right else scr.cols - 1
-                        avail_cols = max_c - c_col + 1
-                        fit = max(0, avail_cols // w)
-                        if fit > 0:
-                            self._handle_print(prev_printed * min(count, fit))
-                        self._last_printed = prev_printed
-                else:
-                    self._handle_print(prev_printed * count)
-        elif ch_final == "r":  # DECSTBM
-            t_arg = params.get(0, 1) - 1
-            b_arg = params.get(1, scr.rows) - 1
-            t_clamped = max(0, min(scr.rows - 1, t_arg))
-            b_clamped = max(0, min(scr.rows - 1, b_arg))
-            if t_clamped < b_clamped:
-                sr = scr.scroll_region
-                scr.scroll_region = ScrollRegion(
-                    top=t_clamped,
-                    bottom=b_clamped,
-                    left=sr.left,
-                    right=sr.right,
-                )
-                decom = self._modes.is_set(Mode.DECOM)
-                _, _, eff_left, _ = self._effective_margins(scr)
-                self._set_cursor(
-                    scr,
-                    t_clamped if decom else 0,
-                    eff_left if decom else 0,
-                )
-        elif ch_final == "s":  # DECSLRM (when ?69 set) or SCOSC
-            if self._modes.is_set(Mode.DECLRMM):
-                if len(params.values) <= 2:
-                    l_arg = params.get(0, 1) - 1
-                    r_arg = params.get(1, scr.cols) - 1
-                    l_clamped = max(0, min(scr.cols - 1, l_arg))
-                    r_clamped = max(0, min(scr.cols - 1, r_arg))
-                    if l_clamped < r_clamped:
-                        sr = scr.scroll_region
-                        scr.scroll_region = ScrollRegion(
-                            top=sr.top,
-                            bottom=sr.bottom,
-                            left=l_clamped,
-                            right=r_clamped,
-                        )
-                        decom = self._modes.is_set(Mode.DECOM)
-                        self._set_cursor(
-                            scr,
-                            sr.top if decom else 0,
-                            l_clamped if decom else 0,
-                        )
-            elif not self._profile.screen.declrmm_enabled or not params.values:
-                self._save_cursor()
-        elif ch_final == "u":  # SCORC
-            self._restore_cursor()
-        elif ch_final == "g":  # TBC
-            mode = params.raw_or_default(0, 0)
-            if mode == 0:
-                scr.clear_tabstop(c_col)
-            elif mode == 3:
-                scr.clear_all_tabstops()
-        elif ch_final == "c":  # DA1
-            if params.raw_or_default(0, 0) == 0 and self._profile.identity.da1:
-                self._emit_reply(self._profile.identity.da1)
-        elif ch_final == "n":  # DSR
-            ps = params.raw_or_default(0, 0)
-            if ps == 5:
-                self._emit_reply(b"\x1b[0n")
-            elif ps == 6:
-                phantom_extra = (
-                    1
-                    if (
-                        self._profile.screen.pending_wrap_phantom_col
-                        and scr._pending_wrap
-                    )
-                    else 0
-                )
-                r_out = (
-                    (c_row - top + 1) if self._modes.is_set(Mode.DECOM) else (c_row + 1)
-                )
-                c_out = (
-                    (c_col - left + 1 + phantom_extra)
-                    if self._modes.is_set(Mode.DECOM)
-                    else (c_col + 1 + phantom_extra)
-                )
-                self._emit_reply(f"\x1b[{r_out};{c_out}R".encode("ascii"))
-        elif ch_final == "t":  # XTWINOPS
-            op = params.raw_or_default(0, 0)
-            if op == 18:  # report text area size in chars
-                self._emit_reply(f"\x1b[8;{scr.rows};{scr.cols}t".encode("ascii"))
-            elif op == 14:  # report text area size in pixels
-                px_h = scr.rows * max(0, self._profile.screen.cell_height_px)
-                px_w = scr.cols * max(0, self._profile.screen.cell_width_px)
-                self._emit_reply(f"\x1b[4;{px_h};{px_w}t".encode("ascii"))
-            elif op == 16:  # report cell size in pixels
-                ch_px = max(0, self._profile.screen.cell_height_px)
-                cw_px = max(0, self._profile.screen.cell_width_px)
-                self._emit_reply(f"\x1b[6;{ch_px};{cw_px}t".encode("ascii"))
-            elif op == 21 and self._policy.allow_title_report:
-                safe_title = "".join(
-                    ch for ch in self._title if " " <= ch <= "~" and ch != "\\"
-                )
-                self._emit_reply(f"\x1b]l{safe_title}\x1b\\".encode("ascii"))
-            elif op == 22:  # push icon/window title onto stack
-                sub_op = params.raw_or_default(1, 0)
-                if sub_op in (0, 1) and len(self._icon_title_stack) < 16:
-                    self._icon_title_stack.append(self._icon_title)
-                if sub_op in (0, 2) and len(self._title_stack) < 16:
-                    self._title_stack.append(self._title)
-            elif op == 23:  # pop icon/window title from stack
-                sub_op = params.raw_or_default(1, 0)
-                if sub_op == 0:
-                    pop_icon = bool(self._icon_title_stack)
-                    pop_win = bool(self._title_stack)
-                    if pop_icon or pop_win:
-                        self._before_mutate()
-                        if pop_icon:
-                            self._icon_title = self._icon_title_stack.pop()
-                        if pop_win:
-                            self._title = self._title_stack.pop()
-                        self._aux_revision += 1
-                        if pop_icon and pop_win and self._icon_title == self._title:
-                            self._emit_event(
-                                TitleChanged(
-                                    title=self._title,
-                                    target=TitleTarget.BOTH,
-                                )
-                            )
-                        else:
-                            if pop_icon:
-                                self._emit_event(
-                                    TitleChanged(
-                                        title=self._icon_title,
-                                        target=TitleTarget.ICON,
-                                    )
-                                )
-                            if pop_win:
-                                self._emit_event(
-                                    TitleChanged(
-                                        title=self._title,
-                                        target=TitleTarget.WINDOW,
-                                    )
-                                )
-                elif sub_op == 1 and self._icon_title_stack:
-                    self._before_mutate()
-                    self._icon_title = self._icon_title_stack.pop()
-                    self._aux_revision += 1
-                    self._emit_event(
-                        TitleChanged(title=self._icon_title, target=TitleTarget.ICON)
-                    )
-                elif sub_op == 2 and self._title_stack:
-                    self._before_mutate()
-                    self._title = self._title_stack.pop()
-                    self._aux_revision += 1
-                    self._emit_event(
-                        TitleChanged(title=self._title, target=TitleTarget.WINDOW)
-                    )
-        else:
-            self._unhandled("csi", f"CSI {ch_final}")
+        handle_csi(self, prefix, params, intermediates, final)
 
     def _handle_window_rename(self, raw: bytes) -> None:
         self._interrupt_rep()
@@ -5192,593 +4093,10 @@ class Terminal:
         >>> Terminal._cap_sanitized_bytes(b"ok\x01", 5)
         ('ok', 2)
         """
-        if max_bytes <= 0 or not raw:
-            return ("", 0)
-        decoded = bytes(raw[:max_bytes]).decode("utf-8", errors="ignore")
-        sanitized = sanitize_terminal_text(decoded)
-        enc = sanitized.encode("utf-8")
-        if len(enc) <= max_bytes:
-            return (sanitized, len(enc))
-        out: list[str] = []
-        used = 0
-        for ch in decoded:
-            frag = sanitize_terminal_text(ch)
-            cost = len(frag.encode("utf-8"))
-            if used + cost > max_bytes:
-                break
-            out.append(frag)
-            used += cost
-        return ("".join(out), used)
-
-    def _handle_osc_777(self, data: bytes) -> None:
-        r"""Parse ``OSC 777 ; notify ; <title> ; <body>`` desktop notifications.
-
-        References
-        ----------
-        - `ghostty-org/ghostty rxvt_extension.zig (v1.4.0)
-          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/rxvt_extension.zig#L8-L45>`__
-
-        Examples
-        --------
-        >>> from libvt.terminal import Terminal
-        >>> term = Terminal(record_events=True)
-        >>> term.feed(b"\x1b]777;notify;Alert;Done\x07")
-        >>> term.drain_events()[0].title
-        'Alert'
-        """
-        if not self._policy.allow_notifications:
-            return
-        k = data.find(b";")
-        if k == -1 or data[:k] != b"notify":
-            return
-        t_sep = data.find(b";", k + 1)
-        if t_sep == -1:
-            return
-        max_nb = max(0, self._limits.max_notification_bytes)
-        title_s, title_used = self._cap_sanitized_bytes(data[k + 1 : t_sep], max_nb)
-        body_s, _ = self._cap_sanitized_bytes(
-            data[t_sep + 1 :],
-            max(0, max_nb - title_used),
-        )
-        if not title_s and not body_s:
-            return
-        self._emit_event(
-            Notification(
-                source=NotificationSource.OSC_777,
-                title=title_s,
-                body=body_s,
-            ),
-        )
-
-    def _handle_osc_99(self, data: bytes, out_term: bytes) -> None:
-        r"""Parse Kitty ``OSC 99 ; <metadata> ; <payload>`` desktop notifications.
-
-        Supports ``i=`` identifiers, ``d=0``/``1`` multi-chunk reassembly
-        bounded by :attr:`~libvt.config.Limits.max_pending_notifications` and
-        :attr:`~libvt.config.Limits.max_notification_bytes`, ``e=1`` Base64
-        decoding, ``p=title``/``body``/``?``/``close``/``alive``, and
-        ``u=0``/``1``/``2`` urgency levels.
-
-        References
-        ----------
-        - `Kitty Desktop Notification Protocol (OSC 99)
-          <https://sw.kovidgoyal.net/kitty/desktop-notifications/>`__
-        - `ghostty-org/ghostty kitty_desktop_notification.zig (v1.4.0)
-          <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/kitty_desktop_notification.zig#L287-L335>`__
-
-        Examples
-        --------
-        >>> from libvt.terminal import Terminal
-        >>> term = Terminal(record_events=True)
-        >>> term.feed(b"\x1b]99;i=n1:d=0:p=title;Hi\x1b\\")
-        >>> term.feed(b"\x1b]99;i=n1:d=1:p=body;Ok\x1b\\")
-        >>> ev = term.drain_events()[0]
-        >>> (ev.notification_id, ev.title, ev.body)
-        ('n1', 'Hi', 'Ok')
-        """
-        if not self._policy.allow_notifications:
-            return
-        sep = data.find(b";")
-        if sep == -1 or not data[:sep].isascii():
-            return
-        meta_s = data[:sep].decode("ascii")
-        payload_b = data[sep + 1 :]
-
-        notif_id = ""
-        done = True
-        b64 = False
-        ptype = "title"
-        urgency: NotificationUrgency | None = None
-        if meta_s:
-            for item in meta_s.split(":"):
-                eq = item.find("=")
-                if eq == -1:
-                    continue
-                key = item[:eq]
-                val = item[eq + 1 :]
-                if key == "i":
-                    if val and all(
-                        "a" <= ch <= "z"
-                        or "A" <= ch <= "Z"
-                        or "0" <= ch <= "9"
-                        or ch in "-_+."
-                        for ch in val
-                    ):
-                        notif_id = val[:128]
-                elif key == "d":
-                    done = val != "0"
-                elif key == "e":
-                    b64 = val == "1"
-                elif key == "p":
-                    ptype = val or "unknown"
-                elif key == "u":
-                    if val == "0":
-                        urgency = NotificationUrgency.LOW
-                    elif val == "1":
-                        urgency = NotificationUrgency.NORMAL
-                    elif val == "2":
-                        urgency = NotificationUrgency.HIGH
-
-        if ptype == "?":
-            if self._policy.allow_notification_queries:
-                qid = notif_id or "0"
-                reply = (
-                    f"\x1b]99;i={qid}:p=?;p=title,body:a=focus:u=0,1,2".encode("ascii")
-                    + out_term
-                )
-                self._emit_reply(reply)
-            return
-
-        if ptype in ("close", "alive"):
-            self._pending_osc99.pop(notif_id, None)
-            return
-
-        max_nb = max(0, self._limits.max_notification_bytes)
-        max_pend = max(0, self._limits.max_pending_notifications)
-        entry = self._pending_osc99.get(notif_id)
-        if entry is None:
-            title_buf = bytearray()
-            body_buf = bytearray()
-            cur_urg = urgency if urgency is not None else NotificationUrgency.NORMAL
-            used = 0
-        else:
-            title_buf, body_buf, prev_urg, used = entry
-            cur_urg = urgency if urgency is not None else prev_urg
-
-        rem = max(0, max_nb - used)
-        if ptype in ("title", "body"):
-            if b64:
-                cleaned = payload_b.strip(b" \t\r\n")
-                if len(cleaned) % 4 == 1:
-                    return
-                padded = cleaned + (b"=" * ((-len(cleaned)) % 4))
-                try:
-                    decoded_b = (
-                        base64.b64decode(padded, validate=True) if rem > 0 else b""
-                    )
-                except binascii.Error:
-                    return
-            else:
-                decoded_b = payload_b
-            chunk_b = decoded_b[:rem]
-            used += len(chunk_b)
-            if ptype == "body":
-                body_buf.extend(chunk_b)
-            else:
-                title_buf.extend(chunk_b)
-
-        if not done:
-            if max_pend > 0:
-                if (
-                    notif_id not in self._pending_osc99
-                    and len(self._pending_osc99) >= max_pend
-                ):
-                    oldest_key = next(iter(self._pending_osc99))
-                    self._pending_osc99.pop(oldest_key, None)
-                self._pending_osc99[notif_id] = (title_buf, body_buf, cur_urg, used)
-            return
-
-        self._pending_osc99.pop(notif_id, None)
-        title_s, title_used = self._cap_sanitized_bytes(title_buf, max_nb)
-        body_s, _ = self._cap_sanitized_bytes(body_buf, max(0, max_nb - title_used))
-        if not title_s and not body_s:
-            return
-        self._emit_event(
-            Notification(
-                source=NotificationSource.OSC_99,
-                notification_id=sanitize_terminal_text(notif_id),
-                title=title_s,
-                body=body_s,
-                urgency=cur_urg,
-            ),
-        )
+        return _cap_sanitized_bytes(raw, max_bytes)
 
     def _handle_osc(self, code: int, data: bytes, terminator: bytes) -> None:
-        self._interrupt_rep()
-        out_term = b"\x07" if terminator == b"\x07" else b"\x1b\\"
-
-        if code == 0:
-            self._before_mutate()
-            text = data.decode("utf-8", errors="replace")
-            self._title = text
-            self._icon_title = text
-            self._emit_event(TitleChanged(title=text, target=TitleTarget.BOTH))
-        elif code == 1:
-            self._before_mutate()
-            text = data.decode("utf-8", errors="replace")
-            self._icon_title = text
-            self._aux_revision += 1
-            self._emit_event(TitleChanged(title=text, target=TitleTarget.ICON))
-        elif code == 2:
-            self._before_mutate()
-            text = data.decode("utf-8", errors="replace")
-            self._title = text
-            self._emit_event(TitleChanged(title=text, target=TitleTarget.WINDOW))
-        elif code == 4:
-            if not data:
-                return
-            pos = 0
-            n_data = len(data)
-            while pos <= n_data:
-                semi1 = data.find(b";", pos)
-                if semi1 == -1:
-                    break
-                pal_idx = _parse_ascii_uint_bytes(data[pos:semi1], max_val=255)
-                if pal_idx is None:
-                    break
-                semi2 = data.find(b";", semi1 + 1)
-                if semi2 == -1:
-                    spec_b = data[semi1 + 1 :]
-                    pos = n_data + 1
-                else:
-                    spec_b = data[semi1 + 1 : semi2]
-                    pos = semi2 + 1
-                if spec_b == b"?":
-                    if (
-                        self._policy.emit_replies
-                        and self._policy.allow_color_queries
-                        and (
-                            self._on_pty_write is not None
-                            or len(self._replies) + 24 <= self._limits.max_reply_bytes
-                        )
-                    ):
-                        rgb_val = self._effective_palette_entry(pal_idx)
-                        reply = (f"\x1b]4;{pal_idx};{_format_osc_rgb(rgb_val)}").encode(
-                            "ascii"
-                        )
-                        self._emit_reply(reply + out_term)
-                    continue
-                parsed_pal = _parse_osc_rgb(spec_b)
-                if parsed_pal is None:
-                    break
-                if self._guest_palette.get(pal_idx) != parsed_pal:
-                    self._before_mutate()
-                    self._guest_palette[pal_idx] = parsed_pal
-                    self._bump_appearance()
-        elif code == 7:
-            self._update_cwd(
-                data.decode("utf-8", errors="replace"),
-                source=CwdSource.OSC_7,
-            )
-        elif code == 8:
-            text = data.decode("utf-8", errors="replace")
-            sep = text.find(";")
-            if sep == -1:
-                return
-            params_part = text[:sep]
-            uri = text[sep + 1 :]
-            self._before_mutate()
-            if not uri:
-                self._hyperlink = None
-            else:
-                link_id = ""
-                for kv in params_part.split(":"):
-                    if kv.startswith("id="):
-                        link_id = kv[3:]
-                        break
-                self._hyperlink = Hyperlink(uri=uri, id=link_id)
-            self._sync_pen_cache()
-        elif code == 9:
-            text = data.decode("utf-8", errors="replace")
-            parts = text.split(";")
-            if (
-                len(parts) >= 2
-                and parts[0] == "4"
-                and parts[1]
-                in (
-                    "0",
-                    "1",
-                    "2",
-                    "3",
-                    "4",
-                )
-            ):
-                sub = int(parts[1])
-                self._before_mutate()
-                prog = (
-                    _parse_ascii_uint(parts[2], max_val=1_000)
-                    if len(parts) >= 3
-                    else None
-                )
-                changed, status = self._status_store.apply_osc_9_4(sub, prog)
-                if changed:
-                    self._aux_revision += 1
-                    self._emit_event(ProgramStatusChanged(status=status, task_id=""))
-            elif len(parts) >= 2 and parts[0] == "9":
-                self._update_cwd(";".join(parts[1:]), source=CwdSource.OSC_9_9)
-            elif (
-                (len(parts) == 1 and parts[0] in ("5", "10", "12"))
-                or (
-                    len(parts) == 2
-                    and parts[0] == "10"
-                    and parts[1] in ("0", "1", "2", "3")
-                )
-                or (
-                    len(parts) >= 2 and parts[0] in ("1", "2", "3", "6", "7", "8", "11")
-                )
-            ):
-                return
-            elif data and self._policy.allow_notifications:
-                max_nb = max(0, self._limits.max_notification_bytes)
-                body_s, _ = self._cap_sanitized_bytes(data, max_nb)
-                if body_s:
-                    self._emit_event(
-                        Notification(
-                            source=NotificationSource.OSC_9,
-                            body=body_s,
-                        ),
-                    )
-        elif code in (10, 11, 12):
-            if not data:
-                return
-            cur_code = code
-            pos = 0
-            n_data = len(data)
-            while cur_code <= 12 and pos <= n_data:
-                semi = data.find(b";", pos)
-                if semi == -1:
-                    spec_b = data[pos:]
-                    pos = n_data + 1
-                else:
-                    spec_b = data[pos:semi]
-                    pos = semi + 1
-                if spec_b == b"?":
-                    if (
-                        self._policy.emit_replies
-                        and self._policy.allow_color_queries
-                        and (
-                            self._on_pty_write is not None
-                            or len(self._replies) + 23 <= self._limits.max_reply_bytes
-                        )
-                    ):
-                        cur_rgb = (
-                            self._effective_fg_rgb()
-                            if cur_code == 10
-                            else (
-                                self._effective_bg_rgb()
-                                if cur_code == 11
-                                else self._effective_cursor_rgb()
-                            )
-                        )
-                        reply = (f"\x1b]{cur_code};{_format_osc_rgb(cur_rgb)}").encode(
-                            "ascii"
-                        )
-                        self._emit_reply(reply + out_term)
-                else:
-                    parsed_rgb = _parse_osc_rgb(spec_b)
-                    if parsed_rgb is None:
-                        break
-                    if cur_code == 10 and self._guest_fg_rgb != parsed_rgb:
-                        self._before_mutate()
-                        self._guest_fg_rgb = parsed_rgb
-                        self._bump_appearance()
-                    elif cur_code == 11 and self._guest_bg_rgb != parsed_rgb:
-                        self._before_mutate()
-                        self._guest_bg_rgb = parsed_rgb
-                        self._bump_appearance()
-                    elif cur_code == 12 and self._guest_cursor_rgb != parsed_rgb:
-                        self._before_mutate()
-                        self._guest_cursor_rgb = parsed_rgb
-                        self._bump_appearance()
-                cur_code += 1
-        elif code == 99:
-            self._handle_osc_99(data, out_term)
-        elif code == 777:
-            self._handle_osc_777(data)
-        elif code == 104:
-            if not self._guest_palette:
-                return
-            if not data:
-                self._before_mutate()
-                self._guest_palette.clear()
-                self._bump_appearance()
-                return
-            saw_nonempty = False
-            mutated_pal = False
-            pos = 0
-            n_data = len(data)
-            while pos <= n_data:
-                semi = data.find(b";", pos)
-                if semi == -1:
-                    tok = data[pos:]
-                    pos = n_data + 1
-                else:
-                    tok = data[pos:semi]
-                    pos = semi + 1
-                if not tok:
-                    continue
-                saw_nonempty = True
-                pal_idx = _parse_ascii_uint_bytes(tok, max_val=255)
-                if pal_idx is not None and pal_idx in self._guest_palette:
-                    if not mutated_pal:
-                        self._before_mutate()
-                        mutated_pal = True
-                    self._guest_palette.pop(pal_idx, None)
-            if not saw_nonempty and self._guest_palette:
-                self._before_mutate()
-                self._guest_palette.clear()
-                mutated_pal = True
-            if mutated_pal:
-                self._bump_appearance()
-        elif code == 110:
-            if not data and self._guest_fg_rgb is not None:
-                self._before_mutate()
-                self._guest_fg_rgb = None
-                self._bump_appearance()
-        elif code == 111:
-            if not data and self._guest_bg_rgb is not None:
-                self._before_mutate()
-                self._guest_bg_rgb = None
-                self._bump_appearance()
-        elif code == 112:
-            if not data and self._guest_cursor_rgb is not None:
-                self._before_mutate()
-                self._guest_cursor_rgb = None
-                self._bump_appearance()
-        elif code == 52:
-            semi = data.find(b";")
-            if semi == -1:
-                return
-            sel = _parse_osc52_selection(data[:semi])
-            if sel is None:
-                return
-            body = data[semi + 1 :]
-            if body == b"?":
-                if self._policy.clipboard_read == ClipboardReadPolicy.EMIT_EVENT:
-                    self._emit_event(ClipboardReadRequested(selection=sel))
-                return
-            if self._policy.allow_clipboard_write:
-                try:
-                    raw_clip = base64.b64decode(body, validate=False)
-                    clip_text = raw_clip.decode("utf-8", errors="replace")
-                except (binascii.Error, ValueError):
-                    return
-                self._emit_event(ClipboardWrite(selection=sel, text=clip_text))
-        elif code == 133:
-            text = data.decode("utf-8", errors="replace")
-            parts = text.split(";")
-            raw_kind = parts[0][:1] if parts and parts[0] else ""
-            if raw_kind in ("A", "B", "C", "D"):
-                kind = PromptKind(raw_kind)
-                exit_code: int | None = None
-                is_continuation = any(
-                    p.strip() in ("k=c", "k=s", "k=r") for p in parts[1:]
-                )
-                if kind == PromptKind.COMMAND_FINISHED and len(parts) >= 2:
-                    exit_code = _parse_ascii_int(
-                        parts[1],
-                        min_val=-2_147_483_648,
-                        max_val=2_147_483_647,
-                    )
-                self._record_prompt_mark(
-                    kind,
-                    osc_code=133,
-                    exit_code=exit_code,
-                    is_continuation=is_continuation,
-                )
-        elif code == 633:
-            text = data.decode("utf-8", errors="replace")
-            subcmd, sep0, rest = text.partition(";")
-            if subcmd in ("A", "B", "C", "D"):
-                parts = text.split(";")
-                kind = PromptKind(subcmd)
-                exit_code_633: int | None = None
-                is_cont_633 = any(p.strip() in ("k=c", "k=s", "k=r") for p in parts[1:])
-                if kind == PromptKind.COMMAND_FINISHED and len(parts) >= 2:
-                    exit_code_633 = _parse_ascii_int(
-                        parts[1],
-                        min_val=-2_147_483_648,
-                        max_val=2_147_483_647,
-                    )
-                self._record_prompt_mark(
-                    kind,
-                    osc_code=633,
-                    exit_code=exit_code_633,
-                    is_continuation=is_cont_633,
-                )
-            elif subcmd == "E" and sep0:
-                cmd_raw, sep_n, nonce_raw = rest.partition(";")
-                command = _unescape_osc_633(cmd_raw)
-                nonce = _unescape_osc_633(nonce_raw) if sep_n and nonce_raw else None
-                self._emit_event(ShellCommandReported(command=command, nonce=nonce))
-            elif subcmd == "P" and sep0:
-                prop_field, _, _ = rest.partition(";")
-                prop_k_raw, sep_eq, prop_v_raw = prop_field.partition("=")
-                prop_k = _unescape_osc_633(prop_k_raw)
-                if sep_eq and prop_k:
-                    prop_v = _unescape_osc_633(prop_v_raw)
-                    if prop_k == "Cwd":
-                        self._update_cwd(prop_v, source=CwdSource.OSC_633_P)
-                    else:
-                        self._emit_event(
-                            ShellPropertyChanged(name=prop_k, value=prop_v)
-                        )
-        elif code == 7501:
-            if data == b"?":
-                cap = self._profile.identity.osc_7501_capabilities
-                if self._policy.allow_program_status_query and cap:
-                    self._emit_reply(f"\x1b]7501;{cap}".encode("ascii") + out_term)
-                return
-            self._before_mutate()
-            changed, rec = self._status_store.apply_osc_7501(data)
-            if changed:
-                self._aux_revision += 1
-                tid = rec.id if rec is not None else ""
-                self._emit_event(ProgramStatusChanged(status=rec, task_id=tid))
-        else:
-            self._unhandled("osc", f"OSC {code}")
-
-    def _handle_decrqss(self, req: bytes) -> None:
-        scr = self._screens.active
-        if req == b"m":
-            sgr_body = _style_to_sgr(self._style)[2:]  # strip leading ESC [
-            self._emit_reply(f"\x1bP1$r{sgr_body}\x1b\\".encode("ascii"))
-        elif req == b"r":
-            sr = scr.scroll_region
-            self._emit_reply(
-                f"\x1bP1$r{sr.top + 1};{sr.bottom + 1}r\x1b\\".encode("ascii"),
-            )
-        elif req == b"s" and self._modes.is_set(Mode.DECLRMM):
-            sr = scr.scroll_region
-            self._emit_reply(
-                f"\x1bP1$r{sr.left + 1};{sr.right + 1}s\x1b\\".encode("ascii"),
-            )
-        elif req == b" q":
-            shape_map = {
-                (CursorShape.BLOCK, True): 1,
-                (CursorShape.BLOCK, False): 2,
-                (CursorShape.UNDERLINE, True): 3,
-                (CursorShape.UNDERLINE, False): 4,
-                (CursorShape.BAR, True): 5,
-                (CursorShape.BAR, False): 6,
-            }
-            code = shape_map[(scr._cur_shape, scr._cur_blinking)]
-            self._emit_reply(f"\x1bP1$r{code} q\x1b\\".encode("ascii"))
-        elif req == b'"q':
-            code = 1 if self._protected else 0
-            self._emit_reply(f'\x1bP1$r{code}"q\x1b\\'.encode("ascii"))
-        else:
-            self._emit_reply(b"\x1bP0$r\x1b\\")
-
-    def _handle_xtgettcap(self, data: bytes) -> None:
-        for hex_name in data.split(b";"):
-            if not hex_name:
-                continue
-            try:
-                cap_name = bytes.fromhex(hex_name.decode("ascii")).decode("ascii")
-            except ValueError:
-                self._emit_reply(b"\x1bP0+r\x1b\\")
-                continue
-            if cap_name in _TERMINFO_CAPS:
-                val = _TERMINFO_CAPS[cap_name]
-                enc_k = _hex_encode(cap_name)
-                if val:
-                    enc_v = _hex_encode(val)
-                    self._emit_reply(f"\x1bP1+r{enc_k}={enc_v}\x1b\\".encode("ascii"))
-                else:
-                    self._emit_reply(f"\x1bP1+r{enc_k}\x1b\\".encode("ascii"))
-            else:
-                self._emit_reply(b"\x1bP0+r\x1b\\")
+        handle_osc(self, code, data, terminator)
 
     def _handle_dcs(
         self,
@@ -5788,119 +4106,7 @@ class Terminal:
         final: int,
         data: bytes,
     ) -> None:
-        self._interrupt_rep()
-        # DECRQSS: DCS $ q <req> ST
-        if prefix == 0 and intermediates == b"$" and final == ord("q"):
-            if self._profile.queries.decrqss_enabled:
-                self._handle_decrqss(data)
-            return
-
-        # XTGETTCAP: DCS + q <hex-names> ST
-        if prefix == 0 and intermediates == b"+" and final == ord("q"):
-            if self._profile.queries.xtgettcap_enabled:
-                self._handle_xtgettcap(data)
-            return
-
-        # tmux passthrough: DCS tmux; ESC ESC ... ST (final='t', data=b"mux;...")
-        if (
-            prefix == 0
-            and not intermediates
-            and not params.values
-            and final == ord("t")
-            and data.startswith(b"mux;")
-        ):
-            unwrapped = bytes(memoryview(data)[4:])
-            if self._record_events or self._on_event is not None:
-                self._emit_event(Passthrough(data=unwrapped))
-            if self._policy.allow_passthrough and self._passthrough_depth < 2:
-                if self._passthrough_depth == 0:
-                    if self._passthrough_parser is None:
-                        self._passthrough_parser = Parser(
-                            encoding=self._parser.encoding,
-                            allow_encoding_switch=self._profile.screen.allow_encoding_switch,
-                            tmux_window_rename=self._profile.screen.allow_esc_k_title,
-                            abort_dispatch_osc=self._policy.abort_dispatch_osc,
-                            limits=self._limits,
-                        )
-                    inner_parser = self._passthrough_parser
-                else:
-                    inner_parser = Parser(
-                        encoding=self._parser.encoding,
-                        allow_encoding_switch=self._profile.screen.allow_encoding_switch,
-                        tmux_window_rename=self._profile.screen.allow_esc_k_title,
-                        abort_dispatch_osc=self._policy.abort_dispatch_osc,
-                        limits=self._limits,
-                    )
-                self._passthrough_depth += 1
-                try:
-                    inner_parser.feed_to(unwrapped, self._sink)
-                finally:
-                    self._passthrough_depth -= 1
-            return
-
-        # SIXEL: DCS Ps... q <sixel> ST
-        if prefix == 0 and not intermediates and final == ord("q"):
-            scr = self._screens.active
-            orig_row, orig_col = scr._cur_row, scr._cur_col
-            if self._policy.track_graphics:
-                self._before_mutate()
-                decsdm = self._modes.is_set(Mode.DECSDM)
-                anchor_r = 0 if decsdm else orig_row
-                anchor_c = 0 if decsdm else orig_col
-                gfx = scr.ensure_graphics()
-                prepared = gfx.prepare_sixel(
-                    data,
-                    col=anchor_c,
-                    screen_cols=scr.cols,
-                    cell_width_px=self._profile.screen.cell_width_px,
-                    cell_height_px=self._profile.screen.cell_height_px,
-                )
-                if prepared is not None:
-                    w_px, h_px, s_rows, s_cols = prepared
-                    pre_scrolled = scr._scrolled_total
-                    top, bottom, left, right = self._effective_margins(scr)
-                    in_margins = top <= orig_row <= bottom and left <= orig_col <= right
-                    if decsdm:
-                        post_r = anchor_r
-                        eff_rows = max(1, min(s_rows, scr.rows - anchor_r))
-                        min_sixel_abs = 0
-                    else:
-                        post_r = self._advance_rows(scr, s_rows, final_col=0)
-                        eff_rows = min(s_rows, max(1, scr.rows - post_r))
-                        if in_margins and top > 0:
-                            min_sixel_abs = scr._scrolled_total + top
-                        elif scr._scrolled_total == pre_scrolled:
-                            min_sixel_abs = scr._scrolled_total + (
-                                top if in_margins else 0
-                            )
-                        else:
-                            min_sixel_abs = scr._scrolled_total - len(scr._history)
-                    gfx.commit_sixel(
-                        payload_len=len(data),
-                        width_px=w_px,
-                        height_px=h_px,
-                        row=post_r,
-                        col=anchor_c,
-                        rows=eff_rows,
-                        cols=s_cols,
-                        scrolled_total=scr._scrolled_total,
-                        min_abs=min_sixel_abs,
-                    )
-            if self._record_events or self._on_event is not None:
-                self._emit_event(
-                    SixelGraphic(
-                        data=SixelData(
-                            row=orig_row,
-                            col=orig_col,
-                            params=params.values,
-                            payload=data,
-                        ),
-                    ),
-                )
-            return
-
-        inter_s = intermediates.decode("ascii", errors="replace")
-        self._unhandled("dcs", f"DCS {inter_s}{chr(final)}")
+        handle_dcs(self, prefix, params, intermediates, final, data)
 
     def _handle_apc(self, data: bytes) -> None:
         self._interrupt_rep()
@@ -6095,6 +4301,7 @@ __all__ = [
     "SyncToken",
     "SyncView",
     "Terminal",
+    "TerminalRecorder",
     "render",
     "strip",
 ]

@@ -36,6 +36,7 @@ from libvt.input import (
     PasteEvent,
 )
 from libvt.parser import ParserEncoding
+from libvt.recorder import find_flight_recorder
 from libvt.terminal import FlightRecorder, Snapshot, StopOn, Terminal
 
 type TtyMode = t.Literal["cooked", "cbreak", "raw"]
@@ -216,7 +217,7 @@ def _make_timeout_error(
 ) -> TerminalTimeoutError:
     from libvt.testing import format_flight_recorder, format_screen_box
 
-    rec = terminal.recorder
+    rec = find_flight_recorder(terminal.recorder)
     recent = rec.tail(256) if rec is not None else b""
     box = format_screen_box(snap, rows=min(snap.rows, 12), cols=min(snap.cols, 80))
     diag = format_flight_recorder(terminal)

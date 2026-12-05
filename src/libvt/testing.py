@@ -23,6 +23,7 @@ from libvt.codec import format_explain
 from libvt.config import DEFAULT_PROFILE, Profile, UnicodeBehavior
 from libvt.exc import ScreenAssertionError
 from libvt.modes import ALT_SCREEN_MODES, TRANSIENT_SNAPSHOT_MODES, Mode
+from libvt.recorder import find_flight_recorder
 from libvt.screen import Cell, RegionView, RowView, Screen
 from libvt.style import (
     DEFAULT_STYLE,
@@ -176,7 +177,7 @@ def format_flight_recorder(target: Terminal) -> str:
         lines.append(
             f"  program_status={ps.state.value} id={ps.id!r} progress={ps.progress}",
         )
-    rec = target.recorder
+    rec = find_flight_recorder(target.recorder)
     if rec is not None:
         tail = rec.tail(256)
         lines.append(f"  recent_bytes ({len(tail)}/{rec.total_bytes}B): {tail!r}")

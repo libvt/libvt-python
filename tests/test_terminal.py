@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import dataclasses
+import inspect
 import pickle
 import random
+import subprocess
+import sys
 import time
 import typing as t
 
@@ -16,6 +20,7 @@ from libvt._ucd import WidthRole, display_width
 from libvt.config import (
     DEFAULT_PROFILE,
     ColorScheme,
+    DeccolmBehavior,
     Identity,
     InputBehavior,
     Policy,
@@ -30,17 +35,22 @@ from libvt.contrib.tmux.capture import decode_tmux_capture
 from libvt.contrib.tmux.profile import TMUX_PROFILE, tmux_profile
 from libvt.events import Bell, Event, RenderHoldChanged, ScreenErased
 from libvt.exc import ProtocolError
-from libvt.modes import Mode
+from libvt.modes import DecrpmValue, Mode, is_private_mode_supported
 from libvt.profiles import (
     GHOSTTY_PROFILE,
     KITTY_PROFILE,
     LINUX_CONSOLE_PROFILE,
     XTERM_PROFILE,
 )
+from libvt.recorder import (
+    CompositeRecorder,
+    FlightRecorder,
+    TerminalRecorder,
+    find_flight_recorder,
+)
 from libvt.screen import CursorShape, RowView, ScrollRegion, format_rows_text
 from libvt.style import AnsiColor, Hyperlink
 from libvt.terminal import (
-    FlightRecorder,
     Formatter,
     OutputFormat,
     ResyncReason,
@@ -49,6 +59,7 @@ from libvt.terminal import (
     StopOn,
     SyncToken,
 )
+from libvt.testing import format_flight_recorder
 
 
 class TmuxVersionCase(t.NamedTuple):
@@ -1893,3 +1904,372 @@ def test_unwrapped_viewport_preserves_hidden_historical_wrap_margin() -> None:
     assert region[2:].unwrapped_text == "abcdef"
     assert region.unwrapped_text == "ab\nC\nabcdef"
     assert original.unwrapped_text == "ab      C"
+
+
+def test_terminal_slots_and_lazy_graphics_import() -> None:
+    """``Terminal`` uses ``__slots__`` and lazy-loads ``libvt.graphics`` on demand."""
+    term = libvt.Terminal(rows=2, cols=8)
+    assert not hasattr(term, "__dict__")
+    dyn_attr = "unexpected_dynamic_attr"
+    with pytest.raises(AttributeError):
+        setattr(term, dyn_attr, 123)
+
+    sixel_script = (
+        "import sys, libvt; "
+        "t = libvt.Terminal(rows=4, cols=10); "
+        "assert not hasattr(t, '__dict__'); "
+        "t.feed(b'\\x1b[32mplain text\\x1b[0m\\r\\n'); "
+        "_ = t.snapshot(); "
+        "assert 'libvt.graphics' not in sys.modules, 'loaded prematurely'; "
+        "t.feed(b'\\x1bPq\"1;1;8;16#0~\\x1b\\\\'); "
+        "assert 'libvt.graphics' in sys.modules; "
+        "assert len(t.placements) == 1"
+    )
+    kitty_script = (
+        "import base64, sys, libvt; "
+        "t = libvt.Terminal(rows=4, cols=10); "
+        "assert 'libvt.graphics' not in sys.modules; "
+        "raw = base64.b64encode(b'\\xff' * (8 * 16 * 3)); "
+        "t.feed(b'\\x1b_Ga=T,f=24,s=8,v=16,i=5;' + raw + b'\\x1b\\\\'); "
+        "assert 'libvt.graphics' in sys.modules; "
+        "assert len(t.placements) == 1"
+    )
+    for snippet in (sixel_script, kitty_script):
+        proc = subprocess.run(
+            (sys.executable, "-c", snippet),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_terminal_replace_from_slot_completeness_and_no_guest_leak() -> None:
+    """Every ``Terminal`` slot is categorized and guest state never leaks on resync."""
+    all_slots = set(libvt.Terminal.__slots__)
+    transferred = libvt.Terminal._REPLACE_TRANSFERRED_SLOTS
+    preserved = libvt.Terminal._REPLACE_PRESERVED_SLOTS
+    reset_slots = libvt.Terminal._REPLACE_RESET_SLOTS
+    assert transferred.isdisjoint(preserved)
+    assert transferred.isdisjoint(reset_slots)
+    assert preserved.isdisjoint(reset_slots)
+    assert (transferred | preserved | reset_slots) == all_slots
+
+    # AST-verify Terminal.replace_from handles every transferred/reset slot and
+    # never directly assigns to any preserved slot.
+    src_code = inspect.getsource(libvt.Terminal.replace_from)
+    dedented = "\n".join(ln.removeprefix("    ") for ln in src_code.splitlines())
+    tree = ast.parse(dedented)
+    written_self_attrs: set[str] = set()
+    mutated_containers: set[str] = set()
+    called_sync_pen = False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for tgt in targets:
+                if (
+                    isinstance(tgt, ast.Attribute)
+                    and isinstance(tgt.value, ast.Name)
+                    and tgt.value.id == "self"
+                ):
+                    written_self_attrs.add(tgt.attr)
+                elif (
+                    isinstance(tgt, ast.Attribute)
+                    and isinstance(tgt.value, ast.Attribute)
+                    and isinstance(tgt.value.value, ast.Name)
+                    and tgt.value.value.id == "self"
+                ):
+                    mutated_containers.add(tgt.value.attr)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if (
+                isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "self"
+                and node.func.attr == "_sync_pen_cache"
+            ):
+                called_sync_pen = True
+            elif (
+                isinstance(node.func.value, ast.Attribute)
+                and isinstance(node.func.value.value, ast.Name)
+                and node.func.value.value.id == "self"
+            ):
+                mutated_containers.add(node.func.value.attr)
+    assert called_sync_pen
+    handled = written_self_attrs | mutated_containers | {"_pen_word", "_cell_ext"}
+    assert (transferred | reset_slots) <= handled
+    assert written_self_attrs.isdisjoint(preserved)
+
+    # Runtime verification: host wiring/theme preserved; guest OSC 10 + 7501 cleared.
+    seen_events: list[libvt.Event] = []
+    rec = FlightRecorder()
+    reply_wakes: list[int] = []
+
+    def _wake() -> None:
+        reply_wakes.append(1)
+
+    dst = libvt.Terminal(
+        rows=3,
+        cols=12,
+        on_event=seen_events.append,
+        recorder=rec,
+    )
+    dst._on_reply_queued = _wake
+    dst.set_theme(
+        scheme=ColorScheme.LIGHT,
+        fg_rgb=(10, 20, 30),
+        bg_rgb=(240, 241, 242),
+        palette={1: (11, 22, 33)},
+    )
+    dst.feed(
+        b"\x1b]10;#ff0000\x07"
+        b"\x1b]11;#00ff00\x07"
+        b"\x1b]12;#0000ff\x07"
+        b"\x1b]4;2;#abcdef\x07"
+        b"\x1b]7501;state=working:id=job:progress=42\x07"
+        b"\x1b]99;i=pending:d=0:p=title;half\x1b\\"
+        b"\x1b]2;old-title\x07\x1b[22;0t"
+        b"\x1b[?1;3;128S"
+        b"stale"
+    )
+    dst.drain_replies()
+    assert dst.appearance.fg_rgb == (0xFF, 0x00, 0x00)
+    assert dst.program_status is not None and dst.program_status.id == "job"
+    tok0 = dst.sync_token()
+    tid0 = dst._terminal_id
+    epoch0 = dst._epoch
+
+    src = libvt.Terminal(rows=3, cols=12)
+    src.feed(b"fresh")
+    dst.replace_from(src)
+
+    assert dst._terminal_id == tid0
+    assert dst._on_event == seen_events.append
+    assert dst.recorder is rec
+    assert dst._on_reply_queued is _wake
+    assert dst._epoch == epoch0 + 1
+    assert dst.lines == ("fresh", "", "")
+    assert dst.appearance.scheme == ColorScheme.LIGHT
+    assert dst.appearance.fg_rgb == (10, 20, 30)
+    assert dst.appearance.bg_rgb == (240, 241, 242)
+    assert dict(dst.appearance.palette_overrides) == {1: (11, 22, 33)}
+    assert dst.program_status is None
+    assert dst.program_statuses == {}
+    assert dst._pending_osc99 == {}
+    assert dst._title_stack == []
+    assert dst._icon_title_stack == []
+    dst.feed(b"\x1b[?1;1;0S")
+    assert dst.drain_replies() == b"\x1b[?1;0;256S"
+    delta = dst.changes_since(tok0)
+    assert delta.resync_reason == ResyncReason.EPOCH_CHANGED
+
+    # Self-replace is a no-op; non-Terminal raises TypeError.
+    epoch_after = dst._epoch
+    dst.replace_from(dst)
+    assert dst._epoch == epoch_after
+    replace_fn = getattr(dst, "replace_" + "from")
+    with pytest.raises(TypeError, match="Terminal"):
+        replace_fn("not-a-terminal")
+
+
+def test_terminal_recorder_protocol_strided_latin1_and_resize_without_monkeypatch() -> (
+    None
+):
+    """Custom ``TerminalRecorder`` replays strided Latin-1 and resize cleanly."""
+
+    class ReplayRecorder:
+        """Minimal custom recorder implementing only ``TerminalRecorder``."""
+
+        __slots__ = ("ops",)
+
+        def __init__(self) -> None:
+            self.ops: list[tuple[str, object]] = []
+
+        def on_feed(self, data: memoryview, /) -> None:
+            assert data.format == "B" and data.ndim == 1 and data.c_contiguous
+            self.ops.append(("feed", bytes(data)))
+
+        def on_resize(self, rows: int, cols: int, reflow: bool, /) -> None:
+            self.ops.append(("resize", (rows, cols, reflow)))
+
+    rec = ReplayRecorder()
+    assert isinstance(rec, TerminalRecorder)
+    assert isinstance(FlightRecorder(), TerminalRecorder)
+
+    term = libvt.Terminal(rows=3, cols=10, encoding="latin-1", recorder=rec)
+    assert not hasattr(term, "__dict__")
+
+    # Strided non-contiguous memoryview carrying Latin-1 (0xE9 = 'é') + SGR bytes.
+    payload = b"\x1b[1mcaf\xe9\x1b[0m\r\n"
+    interleaved = bytearray()
+    for b in payload:
+        interleaved.append(b)
+        interleaved.append(0xFF)
+    strided = memoryview(interleaved)[::2]
+    assert not strided.c_contiguous
+    term.feed(strided)
+
+    # External resize is recorded; internal DECCOLM 132-col switch is NOT duplicated.
+    term.resize(rows=4, cols=12, reflow=True)
+    term.feed(b"\x1b[?40h\x1b[?3hwide")
+    assert term.cols == 132
+
+    # feed_until batches recorder dispatch into a single on_feed event.
+    before_step_ops = len(rec.ops)
+    step_raw = b"123\x1b[?2026h45\x1b[?2026l"
+    step_interleaved = bytearray()
+    for b in step_raw:
+        step_interleaved.append(b)
+        step_interleaved.append(0x00)
+    step_strided = memoryview(step_interleaved)[::2]
+    res = term.feed_until(step_strided, stop=StopOn.SYNC_END)
+    assert res.stopped_on == StopOn.SYNC_END
+    assert rec.ops[before_step_ops:] == [("feed", step_raw)]
+
+    resize_ops = [op for op in rec.ops if op[0] == "resize"]
+    assert resize_ops == [("resize", (4, 12, True))]
+
+    # Diagnostic formatting works cleanly with non-FlightRecorder custom recorders.
+    diag = format_flight_recorder(term)
+    assert "Flight Recorder:" in diag
+    assert "recent_bytes" not in diag
+
+    # Replay recorded operations onto a fresh slotted Terminal -> exact match.
+    replay = libvt.Terminal(rows=3, cols=10, encoding="latin-1")
+    for kind, arg in rec.ops:
+        if kind == "feed":
+            assert isinstance(arg, bytes)
+            replay.feed(arg)
+        else:
+            assert isinstance(arg, tuple)
+            r, c, rf = arg
+            replay.resize(rows=r, cols=c, reflow=rf)
+    assert replay.rows == term.rows
+    assert replay.cols == term.cols
+    assert replay.snapshot().lines == term.snapshot().lines
+    assert replay.cursor == term.cursor
+    assert replay.modes.enabled_modes() == term.modes.enabled_modes()
+
+    # FlightRecorder backward compatibility with record() on strided buffers.
+    fr = FlightRecorder(max_bytes=128)
+    fr.record(strided)
+    assert fr.tail() == payload
+
+    # FlightRecorder(max_bytes=0) counts bytes with zero retention; rejects invalid.
+    zero_fr = FlightRecorder(max_bytes=0)
+    zero_fr.record(b"abcdef")
+    assert zero_fr.total_bytes == 6
+    assert zero_fr.tail() == b""
+    for bad in (-1, True, False):
+        with pytest.raises(ValueError, match="max_bytes"):
+            FlightRecorder(max_bytes=bad)
+
+    # CompositeRecorder, find_flight_recorder, and _attach_recorder keep term.recorder.
+    spy_ops: list[tuple[str, object]] = []
+
+    class _Spy:
+        def on_feed(self, data: memoryview, /) -> None:
+            spy_ops.append(("feed", bytes(data)))
+
+        def on_resize(self, rows: int, cols: int, reflow: bool, /) -> None:
+            spy_ops.append(("resize", (rows, cols, reflow)))
+
+    flight = FlightRecorder(max_bytes=64)
+    comp = CompositeRecorder(CompositeRecorder(flight), _Spy())
+    assert len(comp.recorders) == 2
+    assert find_flight_recorder(comp) is flight
+    assert find_flight_recorder(_Spy()) is None
+    comp_term = libvt.Terminal(rows=2, cols=8, recorder=comp)
+    comp_term.feed(b"hi")
+    assert "recent_bytes (2/2B): b'hi'" in format_flight_recorder(comp_term)
+
+    aux_ops: list[bytes] = []
+
+    class _Aux:
+        def on_feed(self, data: memoryview, /) -> None:
+            aux_ops.append(bytes(data))
+
+        def on_resize(self, rows: int, cols: int, reflow: bool, /) -> None:
+            pass
+
+    attached_term = libvt.Terminal(rows=2, cols=8, recorder=flight)
+    attached_term._attach_recorder(_Aux())
+    assert attached_term.recorder is flight
+    attached_term.feed(b"xyz")
+    assert aux_ops == [b"xyz"]
+    assert flight.tail() == b"hixyz"
+
+
+def test_private_mode_single_truth_matrix() -> None:
+    """``DECRQM``, ``DECSET``, ``ModeState``, and ``XTSAVE`` share one support table."""
+    profiles = (
+        DEFAULT_PROFILE,
+        TMUX_PROFILE,
+        Profile(screen=ScreenBehavior(deccolm=DeccolmBehavior.CLEAR_ONLY)),
+        Profile(screen=ScreenBehavior(cell_width_px=0, cell_height_px=0)),
+    )
+    gated = (
+        (3, Mode.DECCOLM),
+        (40, Mode.ALLOW_80_132),
+        (95, Mode.DECNCSM),
+        (69, Mode.DECLRMM),
+        (1048, Mode.DECSC_1048),
+        (1016, Mode.MOUSE_SGR_PIXELS),
+    )
+    for prof in profiles:
+        term = libvt.Terminal(rows=4, cols=10, profile=prof)
+        for code, mode in gated:
+            supported = is_private_mode_supported(mode, prof)
+            assert term._is_private_mode_supported(mode) is supported
+            term.feed(f"\x1b[?{code}$p".encode("ascii"))
+            reply = term.drain_replies()
+            if not supported:
+                expected_pm = (
+                    int(DecrpmValue.PERMANENTLY_RESET)
+                    if mode == Mode.DECCOLM
+                    and prof.screen.deccolm == DeccolmBehavior.CLEAR_ONLY
+                    else int(DecrpmValue.NOT_RECOGNIZED)
+                )
+                assert reply == f"\x1b[?{code};{expected_pm}$y".encode("ascii")
+                term.modes.set_mode(mode, enabled=True)
+                assert term.modes.is_set(mode) is False
+                term.feed(f"\x1b[?{code}h".encode("ascii"))
+                assert term.modes.is_set(mode) is False
+            else:
+                assert reply == f"\x1b[?{code};2$y".encode("ascii")
+
+
+def test_strided_memoryview_buffer_and_snapshot_format_profile_default() -> None:
+    """Non-contiguous buffers feed cleanly and ``Snapshot.format`` uses its profile."""
+    strided = memoryview(b"Hxexlxlxo")[::2]
+    assert not strided.c_contiguous
+    term = libvt.Terminal(rows=1, cols=10)
+    term.feed(strided)
+    assert term.lines == ("Hello",)
+
+    # Empty 2-D memoryview slice must not fail with TypeError on cast("B") or leak.
+    empty_2d = memoryview(b"abcd").cast("B", shape=(2, 2))[:0]
+    term.feed(empty_2d)
+    term.feed(empty_2d)
+    assert term.lines == ("Hello",)
+
+    term2 = libvt.Terminal(rows=1, cols=10)
+    step = term2.feed_until(memoryview(b"AxBx")[::2])
+    assert (term2.lines, step.offset) == (("AB",), 2)
+
+    buf = bytearray(b"\x1b[999z")
+    strict = libvt.Terminal(rows=1, cols=10, policy=Policy(strict=True))
+    with pytest.raises(ProtocolError):
+        strict.feed(buf)
+    buf.append(0x21)
+    assert buf.endswith(b"!")
+
+    custom = Profile(
+        queries=QueryBehavior(fg_rgb=(12, 34, 56), bg_rgb=(200, 210, 220)),
+    )
+    ct = libvt.Terminal(rows=1, cols=6, profile=custom)
+    ct.feed(b"hi")
+    snap = ct.snapshot()
+    assert "\x1b]10;" not in snap.format(OutputFormat.VT)
+    assert "\x1b]11;" not in snap.format(OutputFormat.VT)
+    vt_default = snap.format(OutputFormat.VT, profile=DEFAULT_PROFILE)
+    assert "\x1b]10;rgb:0c0c/2222/3838\x1b\\" in vt_default
+    assert "\x1b]11;rgb:c8c8/d2d2/dcdc\x1b\\" in vt_default
