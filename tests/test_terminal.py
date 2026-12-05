@@ -39,7 +39,14 @@ from libvt.profiles import (
 )
 from libvt.screen import CursorShape, RowView, ScrollRegion
 from libvt.style import AnsiColor, Hyperlink
-from libvt.terminal import OutputFormat, ResyncReason, ScreenDelta, StopOn, SyncToken
+from libvt.terminal import (
+    OutputFormat,
+    ResyncReason,
+    ScreenDelta,
+    Snapshot,
+    StopOn,
+    SyncToken,
+)
 
 
 class TmuxVersionCase(t.NamedTuple):
@@ -351,6 +358,234 @@ def test_formatters_bce_xss_and_snapshot_immutability() -> None:
     strict_term = libvt.Terminal(rows=2, cols=10, policy=Policy(strict=True))
     with pytest.raises(ProtocolError):
         strict_term.feed(b"\x1b[999z")
+
+
+def _replay_vt(
+    snapshot: Snapshot, *, profile: Profile = DEFAULT_PROFILE
+) -> libvt.Terminal:
+    replay = libvt.Terminal(rows=snapshot.rows, cols=snapshot.cols, profile=profile)
+    replay.feed_str(snapshot.format(OutputFormat.VT, profile=profile))
+    return replay
+
+
+@pytest.mark.parametrize(
+    ("cols", "prefix", "lines"),
+    [
+        (3, "ABC", ("ABC", "D")),
+        (3, "AB ", ("AB ", "D")),
+        (1, "A", ("A", "D")),
+        (4, "ab日", ("ab日", "D")),
+        (4, "abc日", ("abc", "日D")),
+    ],
+)
+def test_vt_format_resumes_pending_wrap(
+    cols: int, prefix: str, lines: tuple[str, str]
+) -> None:
+    """Continue at the margin after replaying narrow or wide glyphs."""
+    live = libvt.Terminal(rows=2, cols=cols)
+    live.feed_str(prefix)
+    snap = live.committed
+    replay = _replay_vt(snap)
+    assert replay.committed.lines == snap.lines
+
+    live.feed(b"D")
+    replay.feed(b"D")
+    assert replay.committed.lines == live.committed.lines == lines
+    assert replay.cursor == live.cursor
+    assert replay.committed[0].wrapped is True
+
+
+@pytest.mark.parametrize(
+    ("cols", "prefix", "lines"),
+    [(2, "a日", ("a", "日", "D")), (4, "abc日月", ("abc", "日月", "D"))],
+)
+def test_vt_format_resumes_wide_edge_after_spacer_head(
+    cols: int, prefix: str, lines: tuple[str, str, str]
+) -> None:
+    """Keep the wide spacer when resuming after a second wide glyph."""
+    live = libvt.Terminal(rows=3, cols=cols)
+    live.feed_str(prefix)
+    replay = _replay_vt(live.committed)
+    assert replay[0, cols - 1].width_role is WidthRole.SPACER_HEAD
+    assert replay[1, cols - 1].width_role is WidthRole.SPACER_TAIL
+
+    live.feed(b"D")
+    replay.feed(b"D")
+    assert replay.committed.lines == live.committed.lines == lines
+    assert replay.cursor == live.cursor
+    assert replay.committed[0].wrapped and replay.committed[1].wrapped
+
+
+def test_vt_format_resumes_protected_edge_inside_margins() -> None:
+    """Preserve a shaped region, the edge glyph, and the active pen."""
+    live = libvt.Terminal(rows=4, cols=8)
+    live.feed(b"head\x1b[2;4r\x1b[?69h\x1b[2;5s\x1b[?6hab")
+    live.feed_str('\x1b[32m\x1b[1"q日\x1b[31m\x1b[0"q\x1b[4h')
+    replay = _replay_vt(live.committed)
+    assert replay.committed.lines == live.committed.lines
+    assert replay.cursor == live.cursor
+    assert replay[1, 3] == live[1, 3]
+    assert replay[1, 3].style.fg == AnsiColor.GREEN
+    assert replay[1, 3].protected
+
+    live.feed(b"D")
+    replay.feed(b"D")
+    assert replay.committed.lines == live.committed.lines == ("head", " ab日", " D", "")
+    assert replay.cursor == live.cursor
+    assert replay[2, 1].style.fg == AnsiColor.RED
+    assert not replay[2, 1].protected
+
+
+def test_vt_format_restores_character_protection() -> None:
+    """Keep protected cells through DECSEL after replay."""
+    live = libvt.Terminal(rows=1, cols=4)
+    live.feed(b'\x1b[1"qA\x1b[0"qB')
+    replay = _replay_vt(live.committed)
+    assert replay.committed.lines == ("AB",)
+    assert replay[0, 0].protected is True
+    assert replay[0, 1].protected is False
+
+    live.feed(b"\r\x1b[?2K")
+    replay.feed(b"\r\x1b[?2K")
+    assert replay.committed.lines == live.committed.lines == ("A",)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "cols", "protected"),
+    [
+        ('\x1b[?2027l\x1b[1"q🇺\x1b[0"q🇬Z\x1b[?2027h', 3, "🇺"),
+        ('\x1b[?2027h\x1b[1"q🇺🇬\x1b[0"q🇨Z\x1b[?2027l', 4, "🇺🇬"),
+        ('\x1b[?2027l\x1b[1"q✈️\x1b[0"qZ\x1b[?2027h', 2, "✈️"),
+        ('\x1b[?2027h\x1b[1"qA✈️\x1b[?2027l', 3, "A✈️"),
+    ],
+)
+def test_vt_format_preserves_glyphs_written_in_an_earlier_mode(
+    prefix: str, cols: int, protected: str
+) -> None:
+    """Keep stored glyph widths, boundaries, and protection after a mode change."""
+    live = libvt.Terminal(rows=2, cols=cols)
+    live.feed_str(prefix)
+    frame = live.committed
+    replay = _replay_vt(frame)
+    assert list(replay[0]) == list(frame[0])
+    assert replay.cursor == frame.cursor
+    assert replay.committed.modes == frame.modes
+    live.feed(b"\r\x1b[?2K")
+    replay.feed(b"\r\x1b[?2K")
+    assert replay.lines == live.lines == (protected, "")
+    assert frame[0, 0].protected
+
+
+def test_vt_format_keeps_a_glyph_boundary_across_soft_wrap() -> None:
+    """Keep a legacy regional indicator separate from the following flag."""
+    live = libvt.Terminal(rows=3, cols=2)
+    live.feed_str("\x1b[?2027lA🇺\x1b[?2027h🇺🇬")
+    frame = live.committed
+    replay = _replay_vt(frame)
+    assert frame[0].wrapped and replay[0].wrapped
+    assert replay[0] == frame[0]
+    assert replay[1] == frame[1]
+    assert replay.cursor == frame.cursor
+    replay.feed(b"Z")
+    live.feed(b"Z")
+    assert replay.lines == live.lines == ("A🇺", "🇺🇬", "Z")
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_vt_format_restores_scroll_margins(horizontal: bool) -> None:
+    """Keep origin-relative addressing within the captured margins."""
+    live = libvt.Terminal(rows=4, cols=8)
+    live.feed(b"head\x1b[2;3r")
+    if horizontal:
+        live.feed(b"\x1b[?69h\x1b[2;7s")
+    live.feed(b"\x1b[?6hA")
+    replay = _replay_vt(live.committed)
+    assert replay.committed.lines == live.committed.lines
+    assert replay.cursor == live.cursor
+
+    suffix = b"\x1b[1;2HQ"
+    live.feed(suffix)
+    replay.feed(suffix)
+    row = " AQ" if horizontal else "AQ"
+    assert replay.committed.lines == live.committed.lines == ("head", row, "", "")
+    assert replay.screen.scroll_region == live.screen.scroll_region
+
+
+def test_vt_format_restores_active_pen() -> None:
+    """Continue with the active SGR, OSC 8, and DECSCA pen."""
+    live = libvt.Terminal(rows=1, cols=8)
+    live.feed(b'\x1b[34mX\x1b[31m\x1b[1"q\x1b]8;id=link;https://example.com\x1b\\')
+    replay = _replay_vt(live.committed)
+    assert replay[0, 0] == live[0, 0]
+
+    live.feed(b"Z")
+    replay.feed(b"Z")
+    assert replay[0, 1] == live[0, 1]
+    assert replay[0, 1].style.fg == AnsiColor.RED
+    assert replay[0, 1].hyperlink == Hyperlink(uri="https://example.com", id="link")
+    assert replay[0, 1].protected
+
+
+@pytest.mark.parametrize(
+    "change",
+    [b'\x1b[0"q', b"\x1b[32m", b"\x1b]8;;\x1b\\"],
+)
+def test_vt_format_freezes_pen_and_margins_during_sync(change: bytes) -> None:
+    """Replay committed and live snapshots with their own pen and margins."""
+    live = libvt.Terminal(rows=4, cols=6)
+    live.feed(
+        b'\x1b[2;4r\x1b[?6h\x1b[31m\x1b[1"q\x1b]8;;https://example.com\x1b\\A',
+    )
+    live.feed(b"\x1b[?2026h" + change)
+    held = live.committed
+    live.feed(b'\x1b[?6l\x1b[1;3r\x1b[32m\x1b[0"q\x1b]8;;\x1b\\B')
+    assert live.committed is held
+    current = live.snapshot()
+    live.feed(b"\x1b[?2026l")
+    assert live.committed.format(OutputFormat.VT) == current.format(OutputFormat.VT)
+    live.feed(b"\x1b[2J")
+
+    r_held = _replay_vt(held)
+    r_work = _replay_vt(current)
+    r_held.feed(b"Z")
+    r_work.feed(b"Z")
+    assert r_held.committed.lines == ("", "AZ", "", "")
+    assert r_work.committed.lines == ("BZ", "A", "", "")
+    assert r_held[1, 1].style.fg == AnsiColor.RED
+    assert r_held[1, 1].protected
+    assert r_held[1, 1].hyperlink == Hyperlink(uri="https://example.com")
+    assert r_work[0, 1].style.fg == AnsiColor.GREEN
+    assert not r_work[0, 1].protected
+    assert r_work[0, 1].hyperlink is None
+    assert r_held.screen.scroll_region == ScrollRegion(1, 3, 0, 5)
+    assert r_work.screen.scroll_region == ScrollRegion(0, 2, 0, 5)
+
+
+def test_vt_format_preserves_erased_background() -> None:
+    """Keep a painted blank row erased and restore the active SGR pen."""
+    live = libvt.Terminal(rows=1, cols=4)
+    live.feed(b"\x1b[42m\x1b[2K\x1b[31m")
+    replay = _replay_vt(live.committed)
+    assert replay.committed[0].text == ""
+    assert replay.committed[0].runs == live.committed[0].runs
+    assert replay[0, 3].style.bg == AnsiColor.GREEN
+
+    live.feed(b"Z")
+    replay.feed(b"Z")
+    assert replay[0, 0] == live[0, 0]
+    assert replay[0, 0].style.fg == AnsiColor.RED
+
+
+def test_vt_format_leaves_erased_edge_unwritten() -> None:
+    """Keep BCE cells erased when EL retains phantom wrap at the margin."""
+    live = libvt.Terminal(rows=2, cols=4, profile=TMUX_PROFILE)
+    live.feed(b"ABCD\x1b[42m\x1b[2K")
+    assert live.cursor.pending_wrap
+    replay = _replay_vt(live.committed, profile=TMUX_PROFILE)
+    assert replay.committed.lines == ("", "")
+    assert replay.committed[0].runs == live.committed[0].runs
+    assert replay.screen._rows[0].text_used == live.screen._rows[0].text_used == 0
+    assert replay[0, 3].style.bg == AnsiColor.GREEN
 
 
 def test_changes_since_watermarks_and_replica_equivalence() -> None:
