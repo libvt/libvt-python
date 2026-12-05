@@ -248,6 +248,19 @@ await stream.drain()
 await stream.aclose()
 ```
 
+#### Set an exact flight recorder byte limit (#182)
+
+`FlightRecorder(max_bytes=8)` retains the last eight bytes, including across
+multiple writes. Zero keeps only the total byte count. Negative capacities
+raise `ValueError`.
+
+```python
+# Before
+rec = FlightRecorder(max_bytes=-1)  # retained 64 bytes
+# After
+rec = FlightRecorder(max_bytes=64)
+```
+
 ## libvt 0.0.1a5 (2026-11-30)
 
 `libvt` 0.0.1a5 adds rectangular grid blitting, display-column text writes, and

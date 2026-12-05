@@ -524,6 +524,9 @@ class OutputFormat(enum.StrEnum):
 class FlightRecorder:
     r"""Bounded raw-byte ring buffer capturing recent VT traffic for diagnostics.
 
+    Set ``max_bytes`` to the number of input bytes to retain. Zero counts
+    input in :attr:`total_bytes` without retaining the payload.
+
     Examples
     --------
     >>> from libvt.terminal import FlightRecorder, Terminal
@@ -537,7 +540,14 @@ class FlightRecorder:
     __slots__ = ("_buf", "_max_bytes", "_total_bytes")
 
     def __init__(self, *, max_bytes: int = 4_096) -> None:
-        self._max_bytes = max(64, max_bytes)
+        if (
+            isinstance(max_bytes, bool)
+            or not isinstance(max_bytes, int)
+            or max_bytes < 0
+        ):
+            msg = f"max_bytes must be a nonnegative integer, got {max_bytes!r}"
+            raise ValueError(msg)
+        self._max_bytes = max_bytes
         self._buf = bytearray()
         self._total_bytes = 0
 

@@ -80,6 +80,12 @@ from a worker after the direct child exits. Use
 the context. Read `session.closed_before_eof` to tell whether teardown
 began while the PTY was still open.
 
+### Flight recorder retention (#99)
+
+Use an explicit `max_bytes=64` to retain the former minimum. An eight-byte
+limit now retains eight bytes. Pass zero to count bytes without storing
+them. Negative limits raise `ValueError` before a PTY child starts.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)
