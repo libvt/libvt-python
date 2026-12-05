@@ -74,6 +74,16 @@ events require the report-all-keys flag.
 the active screen keeps its dimensions. A combining mark arriving after a
 duplicate size notification still joins its base character.
 
+#### Capture a pane with its server's version (#158)
+
+On tmux 3.2 and later, a captured pane answers `XTVERSION` with the
+selected server's full release, including suffixes such as `3.6b`.
+Earlier releases leave the query unanswered. An explicit `profile=`
+still takes precedence.
+
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.begin_attach` reports the
+pause requirement before sending a command to a server older than 3.2.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)

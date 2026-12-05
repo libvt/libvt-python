@@ -132,6 +132,11 @@ def tmux_profile(
     (False, True)
     """
     major, minor = parse_tmux_version(version)
+    banner = (
+        version.strip().removeprefix("tmux").lstrip()
+        if isinstance(version, str)
+        else f"{major}.{minor}"
+    )
     at_least_3_6 = (major, minor) >= (3, 6)
     at_least_3_9 = (major, minor) >= (3, 9)
     da1_attrs = ["1", "2"]
@@ -145,7 +150,7 @@ def tmux_profile(
             name="tmux",
             da1=da1,
             da2=b"\x1b[>84;0;0c",
-            xtversion=f"tmux {major}.{minor}",
+            xtversion=f"tmux {banner}" if (major, minor) >= (3, 2) else "",
             osc_7501_capabilities="?" if at_least_3_9 else "",
         ),
         queries=QueryBehavior(

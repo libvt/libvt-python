@@ -32,6 +32,13 @@ is active. Modifiers and event types occupy the second parameter. Combine
 `REPORT_EVENT_TYPES` with `REPORT_ALL_KEYS` to receive Enter, Tab, and
 Backspace releases.
 
+### tmux capture and attach
+
+On tmux 3.2 and later, `XTVERSION` replies include the release suffix
+supplied to the capture command. Earlier versions emit no reply. To
+select a different identity, pass `profile=` to the command's `parse()`
+method. For tmux 3.1c, use a one-shot pane capture.
+
 ## libvt 0.0.1a2 (2026-11-28)
 
 ### Curated PEP 562 `libvt` root exports (#43)

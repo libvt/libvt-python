@@ -20,6 +20,7 @@ from libvt.contrib.tmux.profile import (
     TMUX_CAPTURE_POLICY,
     TMUX_PROFILE,
     parse_tmux_version,
+    tmux_profile,
 )
 from libvt.events import PromptKind, PromptZone
 from libvt.modes import DEC_PRIVATE_MASK, Mode
@@ -1603,6 +1604,8 @@ class TmuxCaptureCommand:
     history_lines : int | None
         Requested scrollback bound (``None`` for full history, ``0`` for
         viewport-only, or ``N`` for ``-S -N``).
+    tmux_version : tuple[int, int] | str
+        Server version used to choose capture flags and the default pane profile.
     """
 
     argv: tuple[str, ...]
@@ -1612,13 +1615,14 @@ class TmuxCaptureCommand:
     has_joined: bool
     include_saved_primary: bool
     history_lines: int | None = None
+    tmux_version: tuple[int, int] | str = "3.8a"
 
     def parse(
         self,
         output: CaptureInput,
         *,
         scrollback: int | None = None,
-        profile: Profile = TMUX_PROFILE,
+        profile: Profile | None = None,
         policy: Policy = TMUX_CAPTURE_POLICY,
         limits: Limits = DEFAULT_LIMITS,
     ) -> TmuxCaptureResult:
@@ -1631,8 +1635,8 @@ class TmuxCaptureCommand:
             ``tmux_cmd.stdout``) produced by executing :attr:`argv`.
         scrollback : int | None
             Explicit scrollback ceiling override.
-        profile : Profile
-            Compatibility profile for the reconstructed terminal.
+        profile : Profile | None
+            Override the pane profile. The default uses the command's server version.
         policy : Policy
             Security policy for the reconstructed terminal.
         limits : Limits
@@ -1756,7 +1760,7 @@ class TmuxCaptureCommand:
             saved_primary_flagged=self.flagged,
             saved_primary_trim_trailing=self.trim_trailing,
             saved_primary_joined_capture=saved_joined_lines,
-            profile=profile,
+            profile=tmux_profile(self.tmux_version) if profile is None else profile,
             policy=policy,
             limits=limits,
         )
@@ -1944,6 +1948,7 @@ def build_tmux_capture_command(
         has_joined=has_joined,
         include_saved_primary=include_saved_primary,
         history_lines=eff_hist,
+        tmux_version=tmux_version,
     )
 
 
