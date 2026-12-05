@@ -788,6 +788,46 @@ def test_vt_screen_styles_region_sync_hold_cjk_and_errors() -> None:
         serialize_vt_snapshot(vt_screen(t_prev, diff=object()))  # ty: ignore[invalid-argument-type]
 
 
+@pytest.mark.parametrize("baseline_region", [None, (0, 1, 0, 12)])
+def test_diff_uses_prepared_baseline_options(
+    baseline_region: tuple[int, int, int, int] | None,
+) -> None:
+    """Apply shared options before the prepared baseline's overrides."""
+    term = Terminal(rows=1, cols=16)
+    term.feed(b"x pid=123 \x1b[31mOLD")
+    before = term.committed
+    term.feed(b"\r\x1b[2Ky pid=456 \x1b[32mNEW")
+    region = (0, 1, 2, 14)
+    shared = [(r"pid=\d+", "pid=<PID>")]
+    baseline_only = [("OLD", "PENDING")]
+    baseline = vt_screen(
+        before, region=baseline_region, scrubbers=baseline_only, include_styles=False
+    )
+
+    current = serialize_vt_snapshot(vt_screen(term, region=region), scrubbers=shared)
+    previous = serialize_vt_snapshot(
+        vt_screen(before, region=baseline_region or region, include_styles=False),
+        scrubbers=[*shared, *baseline_only],
+    )
+    expected = "\n".join(
+        format_vt_diff_lines(current, previous, color=False, context_lines=2)
+    )
+    assert (
+        serialize_vt_snapshot(
+            vt_screen(term, diff=baseline, region=region, scrubbers=shared)
+        )
+        == expected
+    )
+
+
+def test_diff_rejects_a_step_as_baseline() -> None:
+    """Compare frames with frames and reject a baseline that already diffs two."""
+    term = Terminal(rows=1, cols=8)
+    baseline = vt_screen(term, diff=term.committed)
+    with pytest.raises(ValueError, match="single frame"):
+        serialize_vt_snapshot(vt_screen(term, diff=baseline))
+
+
 def test_libvt_testing_serializer_runs_without_syrupy_or_pytest() -> None:
     """``libvt.testing`` helpers run without ``syrupy`` or ``pytest`` installed."""
     repo_src = str(pathlib.Path(__file__).resolve().parents[1] / "src")

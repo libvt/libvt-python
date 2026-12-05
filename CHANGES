@@ -243,6 +243,12 @@ that behavior with `erase_severs_history_wrap=False` on
 {func}`~libvt.testing.format_vt_diff_lines` compares screen rows at matching
 viewport indices and lists changed or reordered style spans.
 
+#### Accept prepared VT diff baselines (#191)
+
+{func}`~libvt.testing.vt_screen` accepts a prepared single-frame view in
+`diff=`. The baseline inherits the current view's options and applies
+its own region, display options, and scrubbers.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)

@@ -477,14 +477,15 @@ class VtScreenView:
         :class:`~libvt.contrib.tmux.capture.TmuxCaptureResult`, or duck-typed
         pane handle exposing ``.terminal``, ``.snapshot()``, or ``.capture_vt()``.
     diff : VtTarget | VtScreenView | None
-        Optional baseline terminal or snapshot target; when set, serialization
-        emits only the compact contextual delta from *diff* to *target*.
+        Baseline frame for a contextual diff. A prepared view inherits this
+        view's region and display options, with its own explicit values taking
+        precedence. Its scrubbers run after this view's.
     scrubbers : tuple[ScrubberSpec, ...]
         Regex or literal path pairs applied after caller or extension scrubbers.
         The view resolves each path once. Equality uses the compiled rules.
     region : tuple[int, int, int, int] | None
         Optional ``(start_row, end_row, start_col, end_col)`` slice extracted
-        from *target* (and *diff* when given) prior to serialization.
+        from *target* and inherited by the baseline unless it supplies a region.
     include_styles : bool | None
         Override for the ``styles:`` run-length ``SGR`` and hyperlink footer;
         ``None`` inherits the caller's or active extension's setting.
@@ -538,8 +539,9 @@ def vt_screen(
     target : VtTarget
         Terminal, screen, snapshot, capture result, or duck-typed pane handle.
     diff : VtTarget | VtScreenView | None, optional
-        Previous terminal or snapshot state; when provided, serializes only the
-        contextual diff between *diff* and *target* (``"(unchanged)"`` when equal).
+        Previous frame or prepared single-frame view. Its explicit region and
+        display options override the current view for the baseline. Its
+        scrubbers run after the current view's scrubbers.
     scrubbers : Sequence[ScrubberSpec], optional
         Additional :type:`ScrubberSpec` pairs applied within each visible row.
     region : tuple[int, int, int, int] | None, optional
@@ -1092,6 +1094,32 @@ def _slice_view(
     return view[r0:r1, c0:c1]
 
 
+def _serialize_target(
+    target: VtTarget,
+    *,
+    region: tuple[int, int, int, int] | None = None,
+    scrubbers: _CompiledScrubbers,
+    include_cursor_shape: bool,
+    include_styles: bool,
+    for_diff: bool = False,
+) -> str:
+    extracted = _extract_target(target)
+    if extracted is None:
+        context = " for diff" if for_diff else ""
+        msg = (
+            "Expected Terminal, Snapshot, Screen, RegionView, or VT pane "
+            f"wrapper{context}, got {type(target).__name__}"
+        )
+        raise TypeError(msg)
+    return _serialize_extracted(
+        extracted,
+        region=region,
+        scrubbers=scrubbers,
+        include_cursor_shape=include_cursor_shape,
+        include_styles=include_styles,
+    )
+
+
 def serialize_vt_snapshot(
     target: VtTarget | VtScreenView,
     *,
@@ -1139,7 +1167,8 @@ def serialize_vt_snapshot(
         terminal, snapshot, screen, region, or pane wrapper, or if a pattern has
         an invalid type.
     ValueError
-        If a path provider returns an empty string.
+        If a path provider returns an empty string, or if a prepared baseline
+        view itself specifies a diff.
 
     Examples
     --------
@@ -1156,23 +1185,17 @@ def serialize_vt_snapshot(
     styles:
       r0[0..5]: bold fg=green
     """
+    compiled = _compile_scrubbers(scrubbers)
     if isinstance(target, VtScreenView):
         return _serialize_view(
             target,
-            scrubbers=_compile_scrubbers(scrubbers),
+            scrubbers=compiled,
             include_cursor_shape=include_cursor_shape,
             include_styles=include_styles,
         )
-    extracted = _extract_target(target)
-    if extracted is None:
-        msg = (
-            "Expected Terminal, Snapshot, Screen, RegionView, or VT pane wrapper, "
-            f"got {type(target).__name__}"
-        )
-        raise TypeError(msg)
-    return _serialize_extracted(
-        extracted,
-        scrubbers=_compile_scrubbers(scrubbers),
+    return _serialize_target(
+        target,
+        scrubbers=compiled,
         include_cursor_shape=include_cursor_shape,
         include_styles=include_styles,
     )
@@ -1186,54 +1209,48 @@ def _serialize_view(
     include_styles: bool,
 ) -> str:
     merged_scrubbers = (*scrubbers, *target._compiled_scrubbers)
-    eff_styles = (
-        include_styles if target.include_styles is None else target.include_styles
-    )
-    eff_shape = (
+    region = target.region
+    styles = include_styles if target.include_styles is None else target.include_styles
+    shape = (
         include_cursor_shape
         if target.include_cursor_shape is None
         else target.include_cursor_shape
     )
-    cur_ext = _extract_target(target.target)
-    if cur_ext is None:
-        msg = (
-            "Expected Terminal, Snapshot, Screen, RegionView, or VT pane wrapper, "
-            f"got {type(target.target).__name__}"
-        )
-        raise TypeError(msg)
-    cur_str = _serialize_extracted(
-        cur_ext,
-        region=target.region,
+    current = _serialize_target(
+        target.target,
+        region=region,
         scrubbers=merged_scrubbers,
-        include_cursor_shape=eff_shape,
-        include_styles=eff_styles,
+        include_cursor_shape=shape,
+        include_styles=styles,
     )
-    if target.diff is not None:
-        base_ext = _extract_target(target.diff)
-        if base_ext is None:
-            msg = (
-                "Expected Terminal, Snapshot, Screen, RegionView, or VT pane "
-                f"wrapper for diff, got {type(target.diff).__name__}"
-            )
-            raise TypeError(msg)
-        base_str = _serialize_extracted(
-            base_ext,
-            region=target.region,
-            scrubbers=merged_scrubbers,
-            include_cursor_shape=eff_shape,
-            include_styles=eff_styles,
-        )
-        if cur_str == base_str:
-            return "(unchanged)"
-        return "\n".join(
-            format_vt_diff_lines(
-                cur_str,
-                base_str,
-                color=False,
-                context_lines=2,
-            )
-        )
-    return cur_str
+    baseline = target.diff
+    if baseline is None:
+        return current
+    if isinstance(baseline, VtScreenView):
+        if baseline.diff is not None:
+            msg = "A diff baseline must be a single frame"
+            raise ValueError(msg)
+        merged_scrubbers = (*merged_scrubbers, *baseline._compiled_scrubbers)
+        if baseline.region is not None:
+            region = baseline.region
+        if baseline.include_styles is not None:
+            styles = baseline.include_styles
+        if baseline.include_cursor_shape is not None:
+            shape = baseline.include_cursor_shape
+        baseline = baseline.target
+    previous = _serialize_target(
+        baseline,
+        region=region,
+        scrubbers=merged_scrubbers,
+        include_cursor_shape=shape,
+        include_styles=styles,
+        for_diff=True,
+    )
+    if current == previous:
+        return "(unchanged)"
+    return "\n".join(
+        format_vt_diff_lines(current, previous, color=False, context_lines=2)
+    )
 
 
 def _serialize_extracted(
