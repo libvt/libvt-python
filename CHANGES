@@ -205,6 +205,14 @@ Bounded history and saved primary screens use the same pairing.
 when the available capture leaves the trailing cells uncertain.
 Missing requested rows are reported as `capture_rows`.
 
+#### Refresh the live tmux frame after a pane resize (#169)
+
+{meth}`~libvt.contrib.tmux.control.TmuxPaneSync.handle_event` requests a
+native capture when a layout notification changes the observed pane's
+dimensions. The same terminal receives the new frame and advances its
+epoch. See {ref}`tmux-row-bookmarks` to check whether an absolute-row
+bookmark is still valid.
+
 ### Documentation
 
 #### Assert effective colors alongside screen goldens (#190)

@@ -1143,6 +1143,10 @@ class TmuxPaneSync:
     def handle_event(self, event: TmuxControlEvent) -> str | None:
         """Advance attachment state on *event*; return next command or ``None``.
 
+        A layout notification that changes this pane's dimensions requests a
+        fresh native capture. The existing terminal holds its previous frame
+        until the capture finishes.
+
         Parameters
         ----------
         event : TmuxControlEvent
@@ -1207,13 +1211,11 @@ class TmuxPaneSync:
                 size = _parse_layout_pane_size(event.visible_layout, self.pane_id)
                 if size is None:
                     size = _parse_layout_pane_size(event.layout, self.pane_id)
-                if size is not None:
-                    new_rows, new_cols = size
-                    if (new_rows, new_cols) != (
-                        self.terminal.rows,
-                        self.terminal.cols,
-                    ):
-                        self.terminal.resize(rows=new_rows, cols=new_cols)
+                if size is not None and size != (
+                    self.terminal.rows,
+                    self.terminal.cols,
+                ):
+                    return self.resync()
             return None
 
         if (

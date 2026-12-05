@@ -1351,27 +1351,30 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     assert live_term is not None
     assert (live_term.rows, live_term.cols) == (2, 8)
 
-    # V1 layout change (visible_layout zoomed to 20x5 while unzoomed layout is 10x2):
-    sync.handle_event(
-        TmuxLayoutChange(
-            window_id="@1",
-            layout="a1b2,20x5,0,0{9x5,0,0,0,10x5,10,0,1}",
-            visible_layout="c3d4,20x5,0,0,1",
-            raw_flags="*Z",
+    # The visible layout already has the current dimensions.
+    assert (
+        sync.handle_event(
+            TmuxLayoutChange(
+                window_id="@1",
+                layout="a1b2,20x5,0,0{9x5,0,0,0,10x5,10,0,1}",
+                visible_layout="c3d4,8x2,0,0,1",
+                raw_flags="*Z",
+            )
         )
+        is None
     )
-    assert (live_term.rows, live_term.cols) == (5, 20)
+    assert (live_term.rows, live_term.cols) == (2, 8)
 
-    # V2 JSON layout change (tmux >= 3.8 new-layouts):
-    v2_layout = (
-        '{"V":2,"L":{"t":"h","w":30,"h":6,"x":0,"y":0,"c":['
-        '{"t":"p","w":14,"h":6,"x":0,"y":0,"i":0,"I":"%0"},'
-        '{"t":"p","w":15,"h":6,"x":15,"y":0,"a":true,"i":1,"I":"%1"}]}}'
+    # Layout notifications for other panes do not request a baseline.
+    assert (
+        sync.handle_event(
+            TmuxLayoutChange(
+                window_id="@2", layout="d0d0,20x5,0,0,5", visible_layout=""
+            )
+        )
+        is None
     )
-    sync.handle_event(
-        TmuxLayoutChange(window_id="@1", layout=v2_layout, visible_layout=v2_layout)
-    )
-    assert (live_term.rows, live_term.cols) == (6, 15)
+    assert sync.phase == TmuxAttachPhase.LIVE
 
     # Flow-control %pause -> %continue resyncs while preserving live_term identity:
     tok_before = live_term.sync_token()
@@ -1421,15 +1424,37 @@ def test_tmux_metadata_cursor_keys_history_bounds_layout_resize_and_resync() -> 
     assert delta.full_resync is True
     assert delta.resync_reason == ResyncReason.EPOCH_CHANGED
 
+    # Compare a new V2 layout to the currently installed native frame.
+    v2_layout = (
+        '{"V":2,"L":{"t":"h","w":30,"h":6,"x":0,"y":0,"c":['
+        '{"t":"p","w":14,"h":6,"x":0,"y":0,"i":0,"I":"%0"},'
+        '{"t":"p","w":15,"h":6,"x":15,"y":0,"a":true,"i":1,"I":"%1"}]}}'
+    )
+    layout = TmuxLayoutChange(
+        window_id="@1", layout=v2_layout, visible_layout=v2_layout
+    )
+    held = live_term.committed
+    refresh = sync.handle_event(layout)
+    assert refresh is not None and "refresh-client -A '%1:pause'" in refresh
+    assert sync.phase == TmuxAttachPhase.PAUSING
+    assert sync.terminal is live_term
+    assert live_term.committed is held
+    assert sync.handle_event(layout) is None
+
 
 @pytest.mark.integration
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux binary not installed")
 def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
-    """Live ``capture-pane`` and ``TmuxPaneSync`` agree across resize and resync."""
+    """Automatically adopt tmux's frame across a wrapped resize."""
+    import os
+    import select
+    from collections.abc import Callable
+
     from libvt.contrib.tmux import (
         TmuxAttachPhase,
         TmuxControlParser,
     )
+    from libvt.terminal import ResyncReason
 
     sock = new_tmux_socket_name()
     proc: subprocess.Popen[bytes] | None = None
@@ -1450,12 +1475,12 @@ def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
                 "new-session",
                 "-d",
                 "-x",
-                "14",
+                "4",
                 "-y",
-                "3",
+                "2",
                 "sh",
                 "-c",
-                "printf 'H0\\r\\n\\033[32mCK1\\033[0m'; sleep 30",
+                "printf '\\033[32mabc\\033[0m'; sleep 30",
             ],
             check=True,
         )
@@ -1466,12 +1491,20 @@ def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
                 capture_output=True,
                 text=True,
             )
-            if "CK1" in chk.stdout:
+            if "abc" in chk.stdout:
                 break
             time.sleep(0.01)
         else:
-            pytest.fail("timed out waiting for CK1")
+            pytest.fail("timed out waiting for abc")
 
+        subprocess.run(
+            ["tmux", "-L", sock, "set", "-g", "status", "off"], check=True, timeout=5
+        )
+        subprocess.run(
+            ["tmux", "-L", sock, "set", "-w", "window-size", "manual"],
+            check=True,
+            timeout=5,
+        )
         proc = subprocess.Popen(
             ["tmux", "-L", sock, "-C", "attach-session"],
             stdin=subprocess.PIPE,
@@ -1483,21 +1516,26 @@ def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
         proc.stdin.write(sync.begin_attach().encode("ascii") + b"\n")
         proc.stdin.flush()
 
-        def _pump_until(pred: object, timeout: float = 3.0) -> None:
+        def _pump_until(pred: Callable[[], bool], timeout: float = 3.0) -> None:
             assert (
                 proc is not None and proc.stdin is not None and proc.stdout is not None
             )
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
-                line = proc.stdout.readline()
-                if not line:
+                ready, _, _ = select.select(
+                    [proc.stdout], [], [], max(0.0, deadline - time.monotonic())
+                )
+                if not ready:
                     break
-                for ev in cc_parser.feed(line):
+                data = os.read(proc.stdout.fileno(), 65536)
+                if not data:
+                    break
+                for ev in cc_parser.feed(data):
                     nxt = sync.handle_event(ev)
                     if nxt is not None:
                         proc.stdin.write(nxt.encode("ascii") + b"\n")
                         proc.stdin.flush()
-                if callable(pred) and pred():
+                if pred():
                     return
             pytest.fail("timed out waiting for tmux -C checkpoint")
 
@@ -1519,14 +1557,33 @@ def test_live_tmux_capture_and_control_checkpoint_agreement() -> None:
         assert sync.terminal.cursor.row == cap1.snapshot.cursor.row
         assert sync.terminal.cursor.col == cap1.snapshot.cursor.col
 
-        # Checkpoint 2: resize window via control client and resync in place.
-        proc.stdin.write(b"resize-window -t @0 -x 18 -y 4\n")
+        before_resize = orig_term.committed
+        stamp = orig_term.sync_token()
+        proc.stdin.write(b"resize-window -t @0 -x 2 -y 2\n")
         proc.stdin.flush()
         _pump_until(
             lambda: (
                 sync.terminal is not None
-                and (sync.terminal.rows, sync.terminal.cols) == (4, 18)
+                and sync.phase == TmuxAttachPhase.LIVE
+                and (sync.terminal.rows, sync.terminal.cols) == (2, 2)
             )
+        )
+
+        assert sync.terminal is orig_term
+        frame = orig_term.committed
+        assert frame.lines == ("c", "")
+        assert (frame.cursor.row, frame.cursor.col, frame.cursor.pending_wrap) == (
+            0,
+            1,
+            False,
+        )
+        assert frame[0, 0].style.fg is AnsiColor.GREEN
+        assert tuple((row.text, row.wrapped) for row in frame.history) == (
+            ("ab", True),
+        )
+        assert before_resize.lines == ("abc", "")
+        assert (
+            orig_term.changes_since(stamp).resync_reason is ResyncReason.EPOCH_CHANGED
         )
 
         subprocess.run(

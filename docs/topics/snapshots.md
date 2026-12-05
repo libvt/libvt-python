@@ -199,6 +199,10 @@ size=12x2 region=True
 └────────────┘
 ```
 
+Use {meth}`~libvt.terminal.Snapshot.at_abs` to read an absolute row in a
+retained snapshot. When reading that row from a live tmux observer, check
+the {ref}`bookmark epoch <tmux-row-bookmarks>` before reusing the number.
+
 ## Metadata, semantic zones, `format()`, and `to_dict()`
 
 Alongside cell grids, each `Snapshot` records terminal metadata at that
