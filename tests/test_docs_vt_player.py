@@ -63,7 +63,7 @@ def test_default_walkthrough_steps_match_real_terminal() -> None:
 
     step2 = recording.steps[2]
     assert step2.frame.lines[:3] == (
-        "libvt v0.0.1a7",
+        "libvt VT500",
         "✓ parser   ready",
         "  build    running 40%",
     )

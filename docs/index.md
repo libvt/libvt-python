@@ -17,18 +17,20 @@ positions, and cell styles, or test terminal programs.
 
 :::{tab} uv
 ```console
-$ uv add "libvt>=0.0.1a7,<0.1"
+$ uv add --prerelease=allow libvt
 ```
 :::
 
 :::{tab} pip
 ```console
-$ pip install "libvt>=0.0.1a7,<0.1"
+$ pip install --pre libvt
 ```
 :::
 
-`libvt` is in pre-alpha (`0.0.1a7`). Minor and `0.0.x` releases may include
-breaking API changes; pin `libvt>=0.0.1a7,<0.1` while the package is pre-1.0.
+`libvt` is pre-1.0; minor and pre-release versions may include breaking API
+changes, so pin a version range in your project dependencies.
+
+## Documentation
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3

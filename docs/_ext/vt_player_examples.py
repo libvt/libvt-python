@@ -339,7 +339,7 @@ term = libvt.Terminal(rows=6, cols=34)
 
 term.feed(
     b"\\x1b[1;38;2;96;165;250mlibvt\\x1b[0m"
-    b" \\x1b[2mv0.0.1a7\\x1b[0m\\r\\n"
+    b" \\x1b[2mVT500\\x1b[0m\\r\\n"
     b"\\x1b[32m\\xe2\\x9c\\x93\\x1b[0m parser   "
     b"\\x1b[4:3;58:2::245:158:11mready\\x1b[0m\\r\\n"
     b"  build    \\x1b[33mrunning 40%\\x1b[0m"
@@ -404,7 +404,7 @@ snap = term.snapshot()"""
 
     feed_1 = (
         b"\x1b[1;38;2;96;165;250mlibvt\x1b[0m"
-        b" \x1b[2mv0.0.1a7\x1b[0m\r\n"
+        b" \x1b[2mVT500\x1b[0m\r\n"
         b"\x1b[32m\xe2\x9c\x93\x1b[0m parser   "
         b"\x1b[4:3;58:2::245:158:11mready\x1b[0m\r\n"
         b"  build    \x1b[33mrunning 40%\x1b[0m"
@@ -416,7 +416,7 @@ snap = term.snapshot()"""
             lines=_line_range(
                 source,
                 'term.feed(\n    b"\\x1b[1;38;2;96;165;250mlibvt\\x1b[0m"'
-                '\n    b" \\x1b[2mv0.0.1a7\\x1b[0m\\r\\n"'
+                '\n    b" \\x1b[2mVT500\\x1b[0m\\r\\n"'
                 '\n    b"\\x1b[32m\\xe2\\x9c\\x93\\x1b[0m parser   "'
                 '\n    b"\\x1b[4:3;58:2::245:158:11mready\\x1b[0m\\r\\n"'
                 '\n    b"  build    \\x1b[33mrunning 40%\\x1b[0m"\n)',
