@@ -7,8 +7,13 @@ import pathlib
 import re
 import runpy
 import sys
+import typing as t
+
+import docutils.utils
+from docutils import nodes
 
 from docs._ext.vt_player import (
+    _inject_player_no_flicker,
     build_demo_catalog,
     build_demo_recording,
     render_catalog_html,
@@ -134,6 +139,9 @@ def test_render_catalog_html_embeds_searchable_picker_and_json() -> None:
     assert "data-vt-random" in rendered
     assert 'data-vt-example-opt="subprocess-pty"' in rendered
     assert 'data-vt-example-opt="tmux-composite"' in rendered
+    assert "vt-btn__label-slot" in rendered
+    assert "vt-btn__sizer" in rendered
+    assert '<span class="vt-player__end" hidden></span></section>' in rendered
     assert "div.highlight pre" not in rendered
 
     match = re.search(
@@ -148,3 +156,31 @@ def test_render_catalog_html_embeds_searchable_picker_and_json() -> None:
 
     single = render_player_html(catalog[0])
     assert "data-vt-catalog" in single
+
+
+def test_no_flicker_head_injection_targets_player_pages_only() -> None:
+    """Ensure head anti-CLS rules inject only when ``data-vt-player`` is present."""
+    app = t.cast("t.Any", object())
+
+    non_player_doc = docutils.utils.new_document("quickstart")
+    non_player_doc += nodes.paragraph(text="Regular doc page")
+    other_ctx: dict[str, t.Any] = {"metatags": "<meta/>"}
+    _inject_player_no_flicker(app, "quickstart", "page.html", other_ctx, non_player_doc)
+    assert other_ctx["metatags"] == "<meta/>"
+
+    none_ctx: dict[str, t.Any] = {}
+    _inject_player_no_flicker(app, "genindex", "genindex.html", none_ctx, None)
+    assert "metatags" not in none_ctx
+
+    player_doc = docutils.utils.new_document("index")
+    player_doc += nodes.raw("", '<section class="vt-player" data-vt-player></section>')
+    home_ctx: dict[str, t.Any] = {"metatags": ""}
+    _inject_player_no_flicker(app, "index", "page.html", home_ctx, player_doc)
+
+    tags = home_ctx["metatags"]
+    assert 'data-cfasync="false"' in tags
+    assert "data-vt-player-page" in tags
+    assert "data-vt-preview-hidden" in tags
+    assert "data-vt-example-pending" in tags
+    assert '"osc-events-export"' in tags
+    assert '"walkthrough"' not in tags

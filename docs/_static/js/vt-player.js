@@ -110,6 +110,7 @@
     var stepCtrl = null;
     var timer = null;
     var copyTimer = null;
+    var rollTimer = null;
     var canHover = supportsHover();
 
     var state = {
@@ -131,6 +132,7 @@
       stop();
       if (stepCtrl) stepCtrl.abort();
       if (copyTimer !== null) clearTimeout(copyTimer);
+      if (rollTimer !== null) clearTimeout(rollTimer);
     });
 
     function shownStep() {
@@ -821,12 +823,22 @@
     });
 
     if (diceBtn) {
+      var clearRolling = function () {
+        if (rollTimer !== null) {
+          clearTimeout(rollTimer);
+          rollTimer = null;
+        }
+        diceBtn.classList.remove("vt-reroll--rolling");
+      };
       diceBtn.addEventListener(
         "click",
         function () {
-          diceBtn.classList.remove("vt-reroll--rolling");
-          void diceBtn.offsetWidth;
-          diceBtn.classList.add("vt-reroll--rolling");
+          clearRolling();
+          if (!prefersReducedMotion()) {
+            void diceBtn.offsetWidth;
+            diceBtn.classList.add("vt-reroll--rolling");
+            rollTimer = setTimeout(clearRolling, 420);
+          }
           if (examples.length < 2) return;
           var pool = examples.filter(function (ex) {
             return ex.id !== currentExample.id;
@@ -839,11 +851,24 @@
         },
         { signal: signal },
       );
+      diceBtn.addEventListener(
+        "animationend",
+        function (event) {
+          if (event.target === diceBtn) {
+            clearRolling();
+          }
+        },
+        { signal: signal },
+      );
     }
 
     /* ── Preview toggle, copy, transport & keyboard ─────────────────────── */
     function applyPreviewVisibility(hidden) {
       root.toggleAttribute("data-preview-hidden", hidden);
+      document.documentElement.toggleAttribute(
+        "data-vt-preview-hidden",
+        hidden,
+      );
       if (togglePreviewBtn) {
         togglePreviewBtn.setAttribute("aria-pressed", String(hidden));
       }
@@ -964,23 +989,36 @@
 
     bindStepControls();
 
+    var initialRendered = false;
     try {
       var initialId = new URLSearchParams(window.location.search).get(
         "example",
       );
       if (initialId && byId.has(initialId) && initialId !== currentExample.id) {
         selectExample(initialId, false);
-        return;
+        initialRendered = true;
       }
     } catch (_err) {
       /* ignore URL parse errors */
     }
 
-    render(false);
+    if (!initialRendered) {
+      render(false);
+    }
+    root.setAttribute("data-vt-live", "");
+    document.documentElement.removeAttribute("data-vt-example-pending");
   }
 
   function initPlayers() {
-    document.querySelectorAll("[data-vt-player]").forEach(bindPlayer);
+    var players = document.querySelectorAll("[data-vt-player]");
+    document.documentElement.toggleAttribute(
+      "data-vt-player-page",
+      players.length > 0,
+    );
+    if (!players.length) {
+      document.documentElement.removeAttribute("data-vt-example-pending");
+    }
+    players.forEach(bindPlayer);
   }
 
   if (document.readyState === "loading") {

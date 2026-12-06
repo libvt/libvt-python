@@ -8,6 +8,7 @@ paired with ``vt-player.css`` and ``vt-player.js``.
 
 from __future__ import annotations
 
+import functools
 import html
 import json
 import typing as t
@@ -418,11 +419,20 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
         '<div class="vt-player__actions">'
         '<button type="button" class="vt-btn vt-btn--text" data-vt-copy'
         ' aria-label="Copy example code">'
-        f"{_ICON_COPY}<span data-vt-copy-label>Copy</span>"
+        f"{_ICON_COPY}"
+        '<span class="vt-btn__label-slot">'
+        '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>'
+        "<span data-vt-copy-label>Copy</span>"
+        "</span>"
         "</button>"
         '<button type="button" class="vt-btn vt-btn--text" data-vt-toggle-preview'
         ' aria-pressed="false">'
-        f"{_ICON_PREVIEW}<span data-vt-preview-label>Hide preview</span>"
+        f"{_ICON_PREVIEW}"
+        '<span class="vt-btn__label-slot">'
+        '<span class="vt-btn__sizer" aria-hidden="true">Show preview</span>'
+        '<span class="vt-btn__sizer" aria-hidden="true">Hide preview</span>'
+        "<span data-vt-preview-label>Hide preview</span>"
+        "</span>"
         "</button>"
         "</div>"
         "</div>"
@@ -476,6 +486,7 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
         f"{_ICON_FULLSCREEN}</button>"
         "</div></div>"
         f'<script type="application/json" data-vt-catalog>{safe_json}</script>'
+        '<span class="vt-player__end" hidden></span>'
         "</section>"
     )
 
@@ -497,9 +508,77 @@ class VtPlayerDirective(SphinxDirective):
         return [nodes.raw("", markup, format="html")]
 
 
+@functools.lru_cache(maxsize=1)
+def _cached_non_default_ids() -> tuple[str, ...]:
+    """Return all non-default example identifiers, cached per Sphinx build."""
+    examples = build_demo_catalog()
+    return tuple(ex.id for ex in examples[1:])
+
+
+def _inject_player_no_flicker(
+    app: Sphinx,
+    pagename: str,
+    templatename: str,
+    context: dict[str, t.Any],
+    doctree: object,
+) -> None:
+    """Prevent layout shift and flash of default example on player pages.
+
+    Injects a synchronous ``<style>`` + ``<script data-cfasync="false">`` pair
+    into ``metatags`` when the current page embeds ``:::{vt-player}:::`` so:
+
+    - ``data-vt-player-page`` sets the wide ``.content`` width before ``<body>``
+      is parsed, avoiding streaming reflow when ``<section class="vt-player">``
+      arrives later in the document;
+    - ``data-vt-preview-hidden`` mirrors stored preview preferences before first
+      paint so ``.vt-player__side`` does not flash open and collapse;
+    - ``data-vt-example-pending`` hides inner player slots (keeping outer
+      dimensions reserved) while a non-default ``?example=<id>`` query hydrates.
+    """
+    if doctree is None or not isinstance(doctree, nodes.Node):
+        return
+    if not any(
+        "data-vt-player" in node.astext() for node in doctree.findall(nodes.raw)
+    ):
+        return
+
+    ids_json = json.dumps(list(_cached_non_default_ids()), separators=(",", ":"))
+    snippet = (
+        "<style>"
+        "html[data-vt-player-page] .content{max-width:68rem;flex:1 1 68rem}"
+        "@media (max-width:42rem){html[data-vt-player-page] .content"
+        "{padding-inline:.75rem}}"
+        "html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) "
+        ".vt-player__side{display:none}"
+        "html[data-vt-example-pending] .vt-player:not([data-vt-live]) "
+        ":is(.vt-player__bar,.vt-player__stage,.vt-controls){visibility:hidden}"
+        ".vt-player:not(:has(.vt-player__end)){visibility:hidden}"
+        "</style>"
+        '<script data-cfasync="false">(function(){'
+        "var d=document.documentElement;"
+        'd.setAttribute("data-vt-player-page","");'
+        "try{"
+        'if(localStorage.getItem("libvt-docs.player-preview-hidden")==="1"){'
+        'd.setAttribute("data-vt-preview-hidden","");}'
+        "}catch(_e){}"
+        "try{"
+        f"var ids={ids_json};"
+        'var q=new URLSearchParams(location.search).get("example");'
+        "if(q&&ids.indexOf(q)!==-1){"
+        'd.setAttribute("data-vt-example-pending","");'
+        'window.addEventListener("load",function(){'
+        'd.removeAttribute("data-vt-example-pending");'
+        "},{once:true});}"
+        "}catch(_e){}"
+        "})();</script>"
+    )
+    context["metatags"] = context.get("metatags", "") + snippet
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
     """Register the ``vt-player`` directive with Sphinx."""
     app.add_directive("vt-player", VtPlayerDirective)
+    app.connect("html-page-context", _inject_player_no_flicker)
     return {
         "version": "0.2.0",
         "parallel_read_safe": True,
