@@ -41,9 +41,11 @@ conf = merge_sphinx_config(
     linkcode_resolve=make_linkcode_resolve(libvt, about["__github__"], src_dir="src"),
     theme_options={
         "announcement": (
-            "<em>Friendly reminder:</em> Pin the package — libvt is"
-            " pre-1.0 and APIs may <a href='/migration/'>change</a>"
-            " before 1.0."
+            "<em>Notice:</em> tmux-python/libvt is now"
+            " <a href='https://github.com/libvt/libvt-python'>"
+            "libvt/libvt-python</a>"
+            " (<a href='https://github.com/libvt/libvt-python/issues/224'>"
+            "details</a>)."
         ),
     },
     html_favicon="_static/brand/favicon.ico",
