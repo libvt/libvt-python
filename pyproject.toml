@@ -40,10 +40,11 @@ syrupy = [
 ]
 
 [project.urls]
-"Bug Tracker" = "https://github.com/libvt/libvt-python/issues"
+Homepage = "https://libvt.git-pull.com"
 Documentation = "https://libvt.git-pull.com"
 Repository = "https://github.com/libvt/libvt-python"
-Changes = "https://github.com/libvt/libvt-python/blob/master/CHANGES"
+Changelog = "https://libvt.git-pull.com/history.html"
+Issues = "https://github.com/libvt/libvt-python/issues"
 
 [project.entry-points.pytest11]
 libvt = "libvt.pytest_plugin"
