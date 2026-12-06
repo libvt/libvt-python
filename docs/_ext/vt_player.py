@@ -58,10 +58,6 @@ _SVG_ATTRS = (
     'viewBox="0 0 16 16" fill="none" stroke="currentColor" '
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"'
 )
-_ICON_PIN = (
-    f'<svg class="vt-icon" width="14" height="14" stroke-width="1.5" {_SVG_ATTRS}>'
-    '<path d="M5 2.5h6v11L8 11l-3 2.5z"/></svg>'
-)
 _ICON_COPY = (
     f'<svg class="vt-icon" width="14" height="14" stroke-width="1.5" {_SVG_ATTRS}>'
     '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/>'
@@ -578,15 +574,6 @@ def _render_inspector_html(step: DemoStep, *, opening: int) -> str:
     aria_cur = ' aria-current="step"' if step.index == opening else ""
     code_html = highlight(step.result_json, PythonLexer(), HtmlFormatter(nowrap=True))
 
-    pin_btn = ""
-    if step.index > 0:
-        pin_label = html.escape(f"Pin step {step.index}: {step.call}", quote=True)
-        pin_btn = (
-            '<button type="button" class="vt-inspector__pin" data-vt-pin'
-            f' aria-pressed="false" aria-label="{pin_label}">'
-            f"{_ICON_PIN}<span>Pin</span></button>"
-        )
-
     trace_html = ""
     if step.vt_trace:
         items = "".join(
@@ -614,7 +601,6 @@ def _render_inspector_html(step: DemoStep, *, opening: int) -> str:
         '<span class="vt-inspector__arrow" aria-hidden="true">-&gt;</span>'
         f'<code class="vt-inspector__type">{html.escape(step.return_type)}</code>'
         "</div>"
-        f"{pin_btn}"
         "</div>"
         f'<div class="vt-inspector__json highlight"><code>{code_html}</code></div>'
         f"{trace_html}"
@@ -695,7 +681,6 @@ def render_player_html(recording: DemoRecording) -> str:
         ],
     }
     safe_json = json.dumps(plan_payload).replace("</", "<\\/")
-    version = html.escape(libvt.__version__)
     stage_label = (
         "Walkthrough stage. Use Left and Right arrow keys to step, "
         "Home and End to jump."
@@ -707,7 +692,6 @@ def render_player_html(recording: DemoRecording) -> str:
         '<div class="vt-player__bar">'
         '<div class="vt-player__title-group">'
         '<span class="vt-player__title">Terminal walkthrough</span>'
-        f'<span class="vt-player__badge">tested on libvt {version}</span>'
         "</div>"
         '<div class="vt-player__actions">'
         '<button type="button" class="vt-btn vt-btn--text" data-vt-copy'

@@ -126,20 +126,6 @@ html.no-js .vt-player .vt-inspector__item {
   letter-spacing: -0.01em;
 }
 
-.vt-player__badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.125rem 0.5rem;
-  border: 1px solid var(--vt-border);
-  border-radius: 999px;
-  background: var(--vt-surface);
-  color: var(--vt-fg-muted);
-  font-family: var(--vt-mono);
-  font-size: 0.71875rem;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
 .vt-player__actions {
   display: flex;
   align-items: center;
@@ -179,7 +165,6 @@ html.no-js .vt-player .vt-inspector__item {
 .vt-btn:focus-visible,
 .vt-code__step:focus-visible,
 .vt-controls__dot:focus-visible,
-.vt-inspector__pin:focus-visible,
 .vt-player__stage:focus-visible {
   outline: 2px solid var(--vt-accent);
   outline-offset: 2px;
@@ -278,10 +263,6 @@ html.no-js .vt-player .vt-inspector__item {
   background: color-mix(in srgb, var(--vt-accent) var(--vt-tint-current), transparent);
 }
 
-.vt-code__line.is-current.is-pinned {
-  box-shadow: inset 2px 0 0 var(--vt-accent);
-}
-
 .vt-code__gutter {
   position: sticky;
   inset-inline-start: 0;
@@ -338,10 +319,6 @@ html.no-js .vt-player .vt-inspector__item {
   color: #ffffff;
 }
 
-.vt-code__step.is-pinned {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--vt-accent) 30%, transparent);
-}
-
 .vt-code__src {
   min-width: 0;
   white-space: pre;
@@ -382,6 +359,7 @@ html.no-js .vt-player .vt-inspector__item {
   background: #161d2b;
   font-family: var(--vt-mono);
   font-size: 0.6875rem;
+  line-height: 1;
   color: #94a3b8;
 }
 
@@ -399,6 +377,9 @@ html.no-js .vt-player .vt-inspector__item {
 }
 
 .vt-term__label {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
   font-weight: 500;
   letter-spacing: 0.01em;
 }
@@ -413,13 +394,13 @@ html.no-js .vt-player .vt-inspector__item {
 .vt-term__pill {
   display: inline-flex;
   align-items: center;
-  padding: 0.08rem 0.4rem;
+  padding: 0.22rem 0.45rem;
   border: 1px solid #2a364b;
   border-radius: 0.25rem;
   background: #0f141d;
   color: #cbd5e1;
-  font-size: 0.65625rem;
-  line-height: 1.3;
+  font-size: 0.6875rem;
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -576,34 +557,6 @@ html.no-js .vt-player .vt-inspector__item {
 .vt-inspector__type {
   color: var(--vt-accent);
   font-weight: 600;
-}
-
-.vt-inspector__pin {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  flex: none;
-  min-height: 1.65rem;
-  padding: 0 0.45rem;
-  border: 1px solid var(--vt-border);
-  border-radius: 0.35rem;
-  background: var(--vt-surface-alt);
-  color: var(--vt-fg-muted);
-  font-family: var(--vt-sans);
-  font-size: 0.71875rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.vt-inspector__pin:hover {
-  color: var(--vt-fg);
-  border-color: color-mix(in srgb, var(--vt-accent) 45%, var(--vt-border));
-}
-
-.vt-inspector__pin[aria-pressed="true"] {
-  border-color: var(--vt-accent);
-  background: color-mix(in srgb, var(--vt-accent) 12%, var(--vt-surface));
-  color: var(--vt-accent);
 }
 
 .vt-inspector__json {
@@ -877,10 +830,6 @@ html.no-js .vt-player .vt-inspector__item {
     gap: 0.4rem 0.5rem;
   }
 
-  .vt-player__badge {
-    display: none;
-  }
-
   .vt-player__side {
     padding: 0.65rem;
   }
@@ -904,11 +853,6 @@ html.no-js .vt-player .vt-inspector__item {
 
   .vt-btn--icon {
     width: 2.35rem;
-  }
-
-  .vt-inspector__pin {
-    min-height: 2.1rem;
-    padding-inline: 0.6rem;
   }
 }
 

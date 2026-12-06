@@ -52,7 +52,6 @@
     var frames = Array.from(root.querySelectorAll("[data-vt-frame]"));
     var captions = Array.from(root.querySelectorAll("[data-vt-caption]"));
     var results = Array.from(root.querySelectorAll("[data-vt-result]"));
-    var pins = Array.from(root.querySelectorAll("[data-vt-pin]"));
     var dots = Array.from(root.querySelectorAll("[data-vt-mark]"));
     var fill = root.querySelector("[data-vt-fill]");
     var countEl = root.querySelector("[data-vt-count]");
@@ -71,7 +70,6 @@
 
     var state = {
       step: 1,
-      pinned: null,
       hover: null,
       playing: false,
       rest: true,
@@ -95,12 +93,11 @@
 
     function shownStep() {
       if (state.hover !== null) return state.hover;
-      if (state.pinned !== null) return state.pinned;
       return state.step;
     }
 
     function isAtRest() {
-      return state.rest && state.pinned === null && state.hover === null;
+      return state.rest && state.hover === null;
     }
 
     function scrollLinesIntoView(stepInfo) {
@@ -179,27 +176,19 @@
         else el.removeAttribute("aria-current");
       });
 
-      pins.forEach(function (btn) {
-        var active = state.pinned !== null && shown === state.pinned;
-        btn.setAttribute("aria-pressed", String(active));
-      });
-
       lines.forEach(function (lineEl) {
         var lineNo = Number(lineEl.dataset.vtLine);
         var inRange =
           !rest && range[0] > 0 && lineNo >= range[0] && lineNo <= range[1];
         var isHover = inRange && state.hover !== null;
-        var isPinned = inRange && state.pinned !== null && state.hover === null;
         lineEl.classList.toggle("is-current", inRange && !isHover);
         lineEl.classList.toggle("is-hover", isHover);
-        lineEl.classList.toggle("is-pinned", isPinned);
       });
 
       stepBtns.forEach(function (btn) {
         var idx = Number(btn.dataset.vtStepBtn);
         var active = !rest && idx === shown;
         btn.classList.toggle("is-current", active);
-        btn.classList.toggle("is-pinned", active && state.pinned === idx);
         if (active) btn.setAttribute("aria-current", "step");
         else btn.removeAttribute("aria-current");
       });
@@ -407,19 +396,6 @@
       dot.addEventListener("blur", hideTip, { signal: signal });
     });
 
-    pins.forEach(function (pin) {
-      pin.addEventListener(
-        "click",
-        function () {
-          var shown = shownStep();
-          state.rest = false;
-          state.pinned = state.pinned === shown ? null : shown;
-          render(false);
-        },
-        { signal: signal },
-      );
-    });
-
     if (togglePreviewBtn) {
       togglePreviewBtn.addEventListener(
         "click",
@@ -493,10 +469,6 @@
         } else if (event.key === "End") {
           event.preventDefault();
           go(total, true);
-        } else if (event.key === "Escape" && state.pinned !== null) {
-          event.preventDefault();
-          state.pinned = null;
-          render(false);
         } else if (
           event.key === " " &&
           target === stage
