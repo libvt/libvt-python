@@ -6,6 +6,12 @@ returned by {meth}`~libvt.contrib.tmux.control.TmuxPaneSync.handle_event` and
 wait for `LIVE` before reading the new dimensions. The terminal keeps its
 last frame until the new capture installs.
 
+:::{vt-player}
+:module: libvt.contrib.tmux.control
+:scope: module
+:compact:
+:::
+
 (tmux-row-bookmarks)=
 
 ## Keep a scrollback bookmark across updates
