@@ -6,6 +6,28 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Fixes
+
+#### Keep cooked PTY echoes and output intact during large bursts (#236)
+
+{class}`~libvt.aio.PtySession`, {func}`~libvt.contrib.subprocess.open_terminal`,
+and {func}`~libvt.contrib.subprocess.run_terminal` now drain ready child output
+before writing and pace outbound writes on Linux and macOS. Large input bursts
+no longer drop cooked terminal echoes or flush delayed echoes after child
+output, and POSIX PTYs enable UTF-8 canonical erase handling by default when
+available.
+
+### Documentation
+
+#### Interactive API examples and cross-linked code player (#236)
+
+The documentation player now covers every public module with standalone
+runnable examples, parameter variants, and async JSON loading backed by a
+published Schema v1 manifest. Inspector call and return-type signatures link
+directly to {doc}`api/index` autodoc targets and Python standard-library
+entries, and compact module-scoped players appear directly on API reference
+pages.
+
 ## libvt 0.0.1a7 (2026-12-05)
 
 `libvt` 0.0.1a7 adds synchronous PTY/ConPTY process control
