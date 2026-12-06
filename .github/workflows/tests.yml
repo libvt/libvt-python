@@ -98,21 +98,22 @@ jobs:
       UV_PYTHON: pypy@3.12
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "pypy-3.12"
       - uses: astral-sh/setup-uv@v10.2.0
         with:
           version-file: .tool-versions
           enable-cache: true
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "pypy-3.12"
+          cache-suffix: pypy-3.12
       - name: Install testing dependencies
-        run: uv sync --group testing
+        run: uv sync --no-dev --group testing
       - name: Verify PyPy 3.12 interpreter
-        run: uv run python -c "import sys; assert sys.implementation.name == 'pypy' and sys.version_info[:2] == (3, 12), sys.version"
+        run: uv run --no-sync python -c "import sys; assert sys.implementation.name == 'pypy' and sys.version_info[:2] == (3, 12), sys.version"
       - name: Tests (PyPy 3.12 + OSError / array('Q') parity)
-        run: uv run pytest -m ""
+        run: uv run --no-sync pytest -n auto -m ""
       - name: JIT throughput smoke (bench_vt.py)
-        run: uv run python scripts/bench_vt.py --warmup 25 --runs 10
+        run: uv run --no-sync python scripts/bench_vt.py --warmup 25 --runs 10
 
   test-ghostty:
     runs-on: ubuntu-24.04-arm
@@ -127,15 +128,15 @@ jobs:
       GHOSTTY_VT_DEPS_SHA256: "c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d"
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
       - uses: astral-sh/setup-uv@v10.2.0
         with:
           version-file: .tool-versions
           enable-cache: true
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
       - name: Install testing dependencies
-        run: uv sync --group testing
+        run: uv sync --no-dev --group testing
       - name: Cache compiled libghostty-vt
         id: cache-ghostty
         uses: actions/cache@v6
@@ -173,7 +174,7 @@ jobs:
           echo "Zig pin: ${ZIG_VERSION} (${ZIG_SHA256})"
           echo "libghostty-vt pin: ${GHOSTTY_VT_VERSION} (${GHOSTTY_VT_SHA256})"
           echo "Resolved library: ${lib_path}"
-          LIBGHOSTTY_VT_PATH="$lib_path" uv run pytest -m ghostty -v tests/test_differential_ghostty.py
+          LIBGHOSTTY_VT_PATH="$lib_path" uv run --no-sync pytest -m ghostty -v tests/test_differential_ghostty.py
 
   release:
     runs-on: ubuntu-latest

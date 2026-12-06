@@ -266,6 +266,7 @@ addopts = [
   "--doctest-docutils-modules",
   "-p no:doctest",
   "--strict-markers",
+  "--ignore=docs/conf.py",
 ]
 doctest_optionflags = [
   "ELLIPSIS",
