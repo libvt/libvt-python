@@ -1,13 +1,34 @@
+---
+hide-toc: true
+---
+
 (index)=
 
 # libvt
 
-Headless terminal emulator and VT parser for Python. Feed it terminal output to
-inspect screen contents, cursor positions, and cell styles, or use it to test
-terminal programs.
+Headless terminal emulator and VT parser for Python (`>= 3.12`, CPython and
+PyPy, typed, zero runtime dependencies) to inspect screen contents, cursor
+positions, and cell styles, or test terminal programs.
 
-Requires Python 3.12 or later (CPython and PyPy). Written in Python, with type
-annotations and no runtime dependencies.
+:::{vt-player}
+:::
+
+## Install
+
+:::{tab} uv
+```console
+$ uv add "libvt>=0.0.1a7,<0.1"
+```
+:::
+
+:::{tab} pip
+```console
+$ pip install "libvt>=0.0.1a7,<0.1"
+```
+:::
+
+`libvt` is in pre-alpha (`0.0.1a7`). Minor and `0.0.x` releases may include
+breaking API changes; pin `libvt>=0.0.1a7,<0.1` while the package is pre-1.0.
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
@@ -37,32 +58,6 @@ Contributing, code style, releases, and Architecture Decision Records `0001`–`
 :::
 
 ::::
-
-## Install
-
-```console
-$ uv add "libvt>=0.0.1a7,<0.1"
-```
-
-```console
-$ pip install "libvt>=0.0.1a7,<0.1"
-```
-
-`libvt` is in pre-alpha (`0.0.1a7`). Minor and `0.0.x` releases may include
-breaking API changes; pin `libvt>=0.0.1a7,<0.1` while the package is pre-1.0.
-
-## At a glance
-
-```python
->>> import libvt
->>> term = libvt.Terminal(rows=2, cols=20)
->>> term.feed(b"Loading 10%")
->>> term.feed(b"\r\x1b[2KLoading 20%")
->>> term.text
-'Loading 20%'
->>> term.cursor.row, term.cursor.col
-(0, 11)
-```
 
 ```{toctree}
 :hidden:
