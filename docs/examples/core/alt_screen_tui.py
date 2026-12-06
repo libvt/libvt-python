@@ -1,0 +1,43 @@
+# /// vt-example
+# id = "alt-screen-tui"
+# title = "Alternate screen TUI (?1049)"
+# category = "Core"
+# modules = ["libvt.screen", "libvt.modes"]
+# primary_module = "libvt.screen"
+# api_refs = ["libvt.screen.ScreenSet", "libvt.screen.ScreenSet.active_is_alt"]
+# summary = "Switch primary/alternate screen buffers cleanly for full-screen TUIs."
+# keywords = ["tui", "curses", "vim", "fzf", "alternate", "screen", "1049", "cup"]
+# icon = "layers"
+# order = 8
+# rows = 5
+# cols = 32
+# ///
+# @step0: tip="Empty screen", caption="No Terminal created yet."
+import libvt
+
+# @step: tip="Draw primary shell history", caption="Primary buffer holds the shell session before opening a TUI.", call="Primary shell buffer", returns="None"
+term = libvt.Terminal(rows=5, cols=32)
+term.feed_str("$ pytest -q\r\n47 passed\r\n$ ")
+# @capture: target=term, result={"is_alt": term.screens.active_is_alt, "lines": list(term.lines[:3])}
+
+# @step: tip="Enter ?1049 alternate screen", caption="CSI ?1049h swaps to the alternate buffer and renders the TUI.", call="term.screens.active_is_alt", returns="bool"
+alt_enter = (
+    b"\x1b[?1049h\x1b[H"
+    b"\x1b[1;36mSelect file\x1b[0m\r\n"
+    b"\x1b[7m > logs.py \x1b[0m\r\n"
+    b"   main.py "
+)
+term.feed(alt_enter)
+in_alt = term.screens.active_is_alt
+# @capture: target=term, trace=alt_enter, result={"is_alt": in_alt, "lines": list(term.lines[:3])}
+
+# @step: tip="Highlight second menu item", caption="CUP moves the inverted highlight bar to '> main.py'.", call="Move TUI selection", returns="None"
+alt_move = b"\x1b[2;1H   logs.py \r\n\x1b[7m > main.py \x1b[0m"
+term.feed(alt_move)
+# @capture: target=term, trace=alt_move, result={"lines": list(term.lines[:3])}
+
+# @step: tip="Exit ?1049 and restore shell", caption="CSI ?1049l restores the original shell buffer untouched.", call="term.lines (primary restored)", returns="tuple[str, ...]"
+alt_leave = b"\x1b[?1049l"
+term.feed(alt_leave)
+restored = term.lines
+# @capture: target=term, trace=alt_leave, result={"is_alt": term.screens.active_is_alt, "lines": list(restored[:3])}
