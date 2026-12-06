@@ -1,10 +1,26 @@
 # Changelog
 
-## libvt 0.0.1a7 (Yet to be released)
+## libvt 0.0.1a8 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a7 (2026-12-05)
+
+`libvt` 0.0.1a7 adds synchronous PTY/ConPTY process control
+({mod}`libvt.contrib.subprocess`), atomic mode-aware `send_line()`, extended
+`f13`–`f35` and modifier-only key encoding, public
+{class}`~libvt.recorder.TerminalRecorder` and
+{class}`~libvt.testing.SupportsVtTarget` protocols,
+{meth}`~libvt.terminal.Terminal.replace_from`, `--vt-replay-dir` offline
+failure replay (`python -m libvt replay`),
+{meth}`~libvt.snapshot.Snapshot.find_cells`, per-profile conformance matrices
+backed by a recorded `libghostty-vt` differential corpus, live `pytest`
+verification of plain `python` and `console` Markdown code blocks, fixes for
+live region alignment across scroll/reflow, snapshot immutability, sdist
+`examples/` inclusion, and full-display erase overhead, plus split per-module
+API docs and guides for `fzf`, `tmux` client screens, and The Last Beacon.
 
 ### What's new
 
