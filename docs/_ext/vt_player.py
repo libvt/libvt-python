@@ -11,7 +11,10 @@ from __future__ import annotations
 import functools
 import html
 import json
+import os
+import pathlib
 import typing as t
+import zlib
 
 from docutils import nodes
 from pygments import highlight
@@ -548,6 +551,24 @@ def _cached_non_default_ids() -> tuple[str, ...]:
     return tuple(ex.id for ex in examples[1:])
 
 
+_PLAYER_END_SENTINEL = '<span class="vt-player__end" hidden></span></section>'
+_PLAYER_JS_ASSET = "_static/js/vt-player.js"
+
+
+def _vt_player_js_url(app: Sphinx, context: dict[str, t.Any]) -> str:
+    """Resolve the cache-busted ``vt-player.js`` URL for *context*."""
+    pathto = context.get("pathto")
+    base_url = pathto(_PLAYER_JS_ASSET, 1) if callable(pathto) else _PLAYER_JS_ASSET
+    srcdir = getattr(app, "srcdir", None)
+    if srcdir is not None and "?" not in base_url:
+        js_path = pathlib.Path(os.fspath(srcdir)) / _PLAYER_JS_ASSET
+        if js_path.is_file():
+            content = js_path.read_bytes().translate(None, b"\r")
+            if content:
+                return f"{base_url}?v={zlib.crc32(content):08x}"
+    return base_url
+
+
 def _inject_player_no_flicker(
     app: Sphinx,
     pagename: str,
@@ -557,16 +578,21 @@ def _inject_player_no_flicker(
 ) -> None:
     """Prevent layout shift and flash of default example on player pages.
 
-    Injects a synchronous ``<style>`` + ``<script data-cfasync="false">`` pair
-    into ``metatags`` when the current page embeds ``:::{vt-player}:::`` so:
+    Injects a synchronous ``<style>``, ``<link rel="preload" as="script">``, and
+    ``<script data-cfasync="false">`` trio into ``metatags`` when the current page
+    embeds ``:::{vt-player}:::`` so:
 
     - ``data-vt-player-page`` sets the wide ``.content`` width before ``<body>``
       is parsed, avoiding streaming reflow when ``<section class="vt-player">``
       arrives later in the document;
     - ``data-vt-preview-hidden`` mirrors stored preview preferences before first
       paint so ``.vt-player__side`` does not flash open and collapse;
-    - ``data-vt-example-pending`` hides inner player slots (keeping outer
-      dimensions reserved) while a non-default ``?example=<id>`` query hydrates.
+    - ``data-vt-example-pending`` hides ``.vt-player`` (preserving reserved box
+      dimensions without showing an empty border) while a non-default
+      ``?example=<id>`` query hydrates;
+    - ``vt-player.js`` is preloaded in ``<head>`` and executed immediately after
+      the player sentinel closes so deep links hydrate before waiting for trailing
+      ``defer`` scripts at the end of ``<body>``.
     """
     if doctree is None or not isinstance(doctree, nodes.Node):
         return
@@ -575,16 +601,19 @@ def _inject_player_no_flicker(
     ):
         return
 
+    vt_js_url = _vt_player_js_url(app, context)
+    vt_js_attr = html.escape(vt_js_url, quote=True)
     ids_json = json.dumps(list(_cached_non_default_ids()), separators=(",", ":"))
     snippet = (
+        f'<link rel="preload" as="script" href="{vt_js_attr}" fetchpriority="high">'
         "<style>"
         "html[data-vt-player-page] .content{max-width:68rem;flex:1 1 68rem}"
         "@media (max-width:42rem){html[data-vt-player-page] .content"
         "{padding-inline:.75rem}}"
         "html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) "
         ".vt-player__side{display:none}"
-        "html[data-vt-example-pending] .vt-player:not([data-vt-live]) "
-        ":is(.vt-player__bar,.vt-player__stage,.vt-controls){visibility:hidden}"
+        "html[data-vt-example-pending] .vt-player:not([data-vt-live])"
+        "{visibility:hidden}"
         ".vt-player:not(:has(.vt-player__end)){visibility:hidden}"
         "</style>"
         '<script data-cfasync="false">(function(){'
@@ -606,6 +635,20 @@ def _inject_player_no_flicker(
         "})();</script>"
     )
     context["metatags"] = context.get("metatags", "") + snippet
+
+    body = context.get("body")
+    if isinstance(body, str) and _PLAYER_END_SENTINEL in body:
+        inline_script = f'<script src="{vt_js_attr}" data-cfasync="false"></script>'
+        context["body"] = body.replace(
+            _PLAYER_END_SENTINEL, f"{_PLAYER_END_SENTINEL}{inline_script}"
+        )
+        script_files = context.get("script_files")
+        if isinstance(script_files, list):
+            context["script_files"] = [
+                js
+                for js in script_files
+                if os.fspath(getattr(js, "filename", js)) != _PLAYER_JS_ASSET
+            ]
 
 
 def setup(app: Sphinx) -> ExtensionMetadata:

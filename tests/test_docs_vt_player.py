@@ -188,9 +188,18 @@ def test_no_flicker_head_injection_targets_player_pages_only() -> None:
 
     non_player_doc = docutils.utils.new_document("quickstart")
     non_player_doc += nodes.paragraph(text="Regular doc page")
-    other_ctx: dict[str, t.Any] = {"metatags": "<meta/>"}
+    other_scripts = ["_static/scripts/furo.js", "_static/js/vt-player.js"]
+    other_ctx: dict[str, t.Any] = {
+        "metatags": "<meta/>",
+        "body": "<p>Regular doc page</p>",
+        "script_files": other_scripts,
+    }
     _inject_player_no_flicker(app, "quickstart", "page.html", other_ctx, non_player_doc)
     assert other_ctx["metatags"] == "<meta/>"
+    assert other_ctx["script_files"] == [
+        "_static/scripts/furo.js",
+        "_static/js/vt-player.js",
+    ]
 
     none_ctx: dict[str, t.Any] = {}
     _inject_player_no_flicker(app, "genindex", "genindex.html", none_ctx, None)
@@ -198,7 +207,17 @@ def test_no_flicker_head_injection_targets_player_pages_only() -> None:
 
     player_doc = docutils.utils.new_document("index")
     player_doc += nodes.raw("", '<section class="vt-player" data-vt-player></section>')
-    home_ctx: dict[str, t.Any] = {"metatags": ""}
+    player_scripts = ["_static/scripts/furo.js", "_static/js/vt-player.js"]
+    home_ctx: dict[str, t.Any] = {
+        "metatags": "",
+        "body": (
+            '<section class="vt-player" data-vt-player>'
+            '<span class="vt-player__end" hidden></span></section>'
+            "<p>Install</p>"
+        ),
+        "script_files": player_scripts,
+        "pathto": lambda asset, _ref=1: f"_static/../../{asset}",
+    }
     _inject_player_no_flicker(app, "index", "page.html", home_ctx, player_doc)
 
     tags = home_ctx["metatags"]
@@ -206,5 +225,49 @@ def test_no_flicker_head_injection_targets_player_pages_only() -> None:
     assert "data-vt-player-page" in tags
     assert "data-vt-preview-hidden" in tags
     assert "data-vt-example-pending" in tags
+    assert (
+        '<link rel="preload" as="script" href="_static/../../_static/js/vt-player.js"'
+        ' fetchpriority="high">' in tags
+    )
+    assert (
+        "html[data-vt-example-pending] .vt-player:not([data-vt-live])"
+        "{visibility:hidden}" in tags
+    )
+    assert (
+        "html[data-vt-example-pending] .vt-player:not([data-vt-live]) "
+        ":is(.vt-player__bar,.vt-player__stage,.vt-controls)" not in tags
+    )
+    assert (
+        '<span class="vt-player__end" hidden></span></section>'
+        '<script src="_static/../../_static/js/vt-player.js"'
+        ' data-cfasync="false"></script>'
+    ) in home_ctx["body"]
+    assert home_ctx["script_files"] == ["_static/scripts/furo.js"]
+    assert player_scripts == ["_static/scripts/furo.js", "_static/js/vt-player.js"]
     assert '"osc-events-export"' in tags
     assert '"walkthrough"' not in tags
+
+    css_text = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "docs"
+        / "_static"
+        / "css"
+        / "vt-player.css"
+    ).read_text(encoding="utf-8")
+    assert (
+        "html[data-vt-example-pending] .vt-player:not([data-vt-live]) {\n"
+        "  visibility: hidden;"
+    ) in css_text
+
+    js_text = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "docs"
+        / "_static"
+        / "js"
+        / "vt-player.js"
+    ).read_text(encoding="utf-8")
+    assert "window.__vtInitPlayers = initPlayers;\n  initPlayers();" in js_text
+    assert (
+        'if (root.hasAttribute("data-vt-live") && controllers.has(root)) return;'
+        in js_text
+    )
