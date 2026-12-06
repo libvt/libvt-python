@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import runpy
@@ -27,6 +28,7 @@ from docs._ext.vt_player_runner import (
     compile_all,
     compile_variant,
     discover_example_specs,
+    variant_requirements_met,
     write_static_store,
 )
 from docs._ext.vt_player_schema import (
@@ -348,8 +350,15 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert "data-vt-picker" in rendered
     assert "data-vt-picker-input" in rendered
     assert "data-vt-random" in rendered
-    assert 'data-vt-example-opt="subprocess-pty"' in rendered
+    manifest_ids = {str(ex["id"]) for ex in manifest_examples}
+    for example_id in manifest_ids:
+        assert f'data-vt-example-opt="{example_id}"' in rendered
+    assert 'data-vt-example-opt="walkthrough"' in rendered
     assert 'data-vt-example-opt="tmux-composite"' in rendered
+    if os.name == "posix":
+        assert 'data-vt-example-opt="subprocess-pty"' in rendered
+    else:
+        assert 'data-vt-example-opt="subprocess-pty"' not in rendered
     assert "vt-code__rail" in rendered
     assert "data-vt-code-rail" in rendered
     assert "data-vt-code-rail-in" in rendered
@@ -1002,3 +1011,30 @@ def test_signature_autodoc_and_intersphinx_linking() -> None:
         in nested_html
     )
     assert 'href="https://docs.python.org/3/builtins/stdtypes.html#list"' in nested_html
+
+
+def test_posix_requirement_gating_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify ``requires = ['posix']`` examples are omitted on non-POSIX hosts."""
+    by_id = {spec.id: spec for spec in discover_example_specs()}
+
+    monkeypatch.setattr(os, "name", "nt")
+    nt_included = {
+        spec_id
+        for spec_id, spec in by_id.items()
+        if variant_requirements_met(spec, skip_optional_extras=True)[0]
+    }
+    assert "walkthrough" in nt_included
+    assert "tmux-composite" in nt_included
+    assert "subprocess-pty" not in nt_included
+    assert "aio-pty-session" not in nt_included
+
+    monkeypatch.setattr(os, "name", "posix")
+    posix_included = {
+        spec_id
+        for spec_id, spec in by_id.items()
+        if variant_requirements_met(spec, skip_optional_extras=True)[0]
+    }
+    assert "subprocess-pty" in posix_included
+    assert "aio-pty-session" in posix_included
