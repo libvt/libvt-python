@@ -68,6 +68,8 @@
 
     var stage = root.querySelector("[data-vt-stage]");
     var codeWrap = root.querySelector(".vt-code");
+    var codeRail = root.querySelector("[data-vt-code-rail]");
+    var codeRailIn = root.querySelector("[data-vt-code-rail-in]");
     var codeScroll = root.querySelector("[data-vt-code-scroll]");
     var codeBody = root.querySelector("[data-vt-code-body]");
     var framesWrap = root.querySelector("[data-vt-frames]");
@@ -109,7 +111,7 @@
     var steps = currentExample.steps || [];
     var total = Math.max(0, steps.length - 1);
 
-    var lines = Array.from(root.querySelectorAll("[data-vt-line]"));
+    var lines = Array.from(root.querySelectorAll(".vt-code__line[data-vt-line]"));
     var stepBtns = Array.from(root.querySelectorAll("[data-vt-step-btn]"));
     var frames = Array.from(root.querySelectorAll("[data-vt-frame]"));
     var captions = Array.from(root.querySelectorAll("[data-vt-caption]"));
@@ -124,6 +126,7 @@
     var lastRenderedExampleId = null;
     var lastRenderedStep = null;
     var lastRenderedRest = true;
+    var railObserver = null;
     var canHover = supportsHover();
 
     var state = {
@@ -132,6 +135,33 @@
       playing: false,
       rest: true,
     };
+
+    function followRail() {
+      if (!codeRail || !codeRailIn || !codeScroll) return;
+      var scrollbarH = Math.max(
+        0,
+        codeScroll.offsetHeight - codeScroll.clientHeight,
+      );
+      codeRail.style.bottom = scrollbarH + "px";
+      codeRailIn.style.transform = "translateY(" + -codeScroll.scrollTop + "px)";
+    }
+
+    function placeRail() {
+      if (!codeRail || !codeRailIn || !codeScroll) return;
+      if (codeScroll.clientHeight === 0) return;
+      var origin = codeScroll.getBoundingClientRect().top - codeScroll.scrollTop;
+      Array.from(codeRailIn.children).forEach(function (item) {
+        var lineNo = Number(item.dataset.vtLine);
+        var lineEl = lineNo > 0 ? lines[lineNo - 1] : null;
+        if (!lineEl) return;
+        var box = lineEl.getBoundingClientRect();
+        if (box.height === 0) return;
+        var y = box.top - origin + (box.height - item.offsetHeight) / 2;
+        item.style.setProperty("--vt-y", y + "px");
+      });
+      followRail();
+      codeRail.setAttribute("data-vt-placed", "");
+    }
 
     function clearChangedCells() {
       if (flashTimer !== null) {
@@ -205,6 +235,7 @@
     signal.addEventListener("abort", function () {
       stop();
       if (stepCtrl) stepCtrl.abort();
+      if (railObserver) railObserver.disconnect();
       if (copyTimer !== null) clearTimeout(copyTimer);
       if (rollTimer !== null) clearTimeout(rollTimer);
       if (flashTimer !== null) clearTimeout(flashTimer);
@@ -336,7 +367,9 @@
       stepBtns.forEach(function (btn) {
         var idx = Number(btn.dataset.vtStepBtn);
         var active = !rest && idx === shown;
+        var hovered = !rest && state.hover === idx;
         btn.classList.toggle("is-current", active);
+        btn.classList.toggle("is-hover", hovered);
         if (active) btn.setAttribute("aria-current", "step");
         else btn.removeAttribute("aria-current");
       });
@@ -448,10 +481,21 @@
       stepCtrl = new AbortController();
       var exSignal = stepCtrl.signal;
 
-      function setLineGroupHover(stepIdx, hovered) {
+      function setLineGroupHover(stepIds, hovered) {
+        var idSet = new Set(stepIds);
         lines.forEach(function (lineEl) {
-          if (Number(lineEl.dataset.vtLineStep) === stepIdx) {
+          var raw = lineEl.dataset.vtLineStep;
+          if (!raw) return;
+          var hits = raw.split(",").some(function (tok) {
+            return idSet.has(Number(tok));
+          });
+          if (hits) {
             lineEl.classList.toggle("is-line-hover", hovered);
+          }
+        });
+        stepBtns.forEach(function (btn) {
+          if (idSet.has(Number(btn.dataset.vtStepBtn))) {
+            btn.classList.toggle("is-line-hover", hovered);
           }
         });
       }
@@ -459,14 +503,27 @@
       lines.forEach(function (lineEl) {
         var rawStep = lineEl.dataset.vtLineStep;
         if (!rawStep) return;
-        var idx = Number(rawStep);
+        var stepIds = rawStep
+          .split(",")
+          .map(Number)
+          .filter(function (n) {
+            return n > 0;
+          });
+        if (!stepIds.length) return;
         lineEl.addEventListener(
           "click",
           function (event) {
-            if (event.target.closest(".vt-code__step")) return;
+            if (event.target.closest(".vt-code__step, .vt-code__step-group")) {
+              return;
+            }
             var sel = window.getSelection ? window.getSelection() : null;
             if (sel && !sel.isCollapsed) return;
-            go(idx, false);
+            var activeIdx = state.rest ? -1 : stepIds.indexOf(state.step);
+            var targetStep =
+              activeIdx >= 0
+                ? stepIds[(activeIdx + 1) % stepIds.length]
+                : stepIds[0];
+            go(targetStep, false);
           },
           { signal: exSignal },
         );
@@ -474,14 +531,14 @@
           lineEl.addEventListener(
             "mouseenter",
             function () {
-              setLineGroupHover(idx, true);
+              setLineGroupHover(stepIds, true);
             },
             { signal: exSignal },
           );
           lineEl.addEventListener(
             "mouseleave",
             function () {
-              setLineGroupHover(idx, false);
+              setLineGroupHover(stepIds, false);
             },
             { signal: exSignal },
           );
@@ -559,18 +616,41 @@
       });
     }
 
+    function createBeadButton(step, lineNo, shared) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "vt-code__step";
+      btn.dataset.vtStepBtn = String(step.index);
+      btn.dataset.vtN = String(step.index);
+      btn.dataset.vtLine = String(lineNo);
+      if (shared) btn.setAttribute("data-shared", "");
+      btn.setAttribute("aria-label", "Step " + step.index + ": " + step.tip);
+      return btn;
+    }
+
     function renderExampleDom(example) {
       var exSteps = example.steps || [];
       var exTotal = Math.max(0, exSteps.length - 1);
       var exDenom = Math.max(1, exTotal);
-      var stepByStart = new Map();
-      var stepByLine = new Map();
+      var stepsByStart = new Map();
+      var stepsByLine = new Map();
       exSteps.forEach(function (st) {
         if (st.index > 0 && st.lines && st.lines[0] > 0) {
-          stepByStart.set(st.lines[0], st);
-          var endLine = st.lines[1] || st.lines[0];
-          for (var ln = st.lines[0]; ln <= endLine; ln += 1) {
-            stepByLine.set(ln, st.index);
+          var startLine = st.lines[0];
+          var group = stepsByStart.get(startLine);
+          if (!group) {
+            group = [];
+            stepsByStart.set(startLine, group);
+          }
+          group.push(st);
+          var endLine = st.lines[1] || startLine;
+          for (var ln = startLine; ln <= endLine; ln += 1) {
+            var lineList = stepsByLine.get(ln);
+            if (!lineList) {
+              lineList = [];
+              stepsByLine.set(ln, lineList);
+            }
+            lineList.push(st.index);
           }
         }
       });
@@ -582,36 +662,36 @@
           var lineEl = document.createElement("div");
           lineEl.className = "vt-code__line";
           lineEl.dataset.vtLine = String(lineNo);
-          var lineStep = stepByLine.get(lineNo);
-          if (lineStep !== undefined) {
-            lineEl.dataset.vtLineStep = String(lineStep);
-          }
-
-          var gutter = document.createElement("span");
-          gutter.className = "vt-code__gutter";
-          var st = stepByStart.get(lineNo);
-          if (st) {
-            var btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "vt-code__step";
-            btn.dataset.vtStepBtn = String(st.index);
-            btn.setAttribute("aria-label", "Step " + st.index + ": " + st.tip);
-            btn.textContent = String(st.index);
-            gutter.appendChild(btn);
-          } else {
-            var blank = document.createElement("span");
-            blank.className = "vt-code__blank";
-            blank.setAttribute("aria-hidden", "true");
-            gutter.appendChild(blank);
+          var lineSteps = stepsByLine.get(lineNo);
+          if (lineSteps && lineSteps.length) {
+            lineEl.dataset.vtLineStep = lineSteps.join(",");
           }
 
           var src = document.createElement("span");
           src.className = "vt-code__src";
           src.innerHTML = lineHtml || "&nbsp;";
 
-          lineEl.appendChild(gutter);
           lineEl.appendChild(src);
           codeBody.appendChild(lineEl);
+        });
+      }
+
+      if (codeRail && codeRailIn) {
+        codeRail.removeAttribute("data-vt-placed");
+        codeRailIn.innerHTML = "";
+        stepsByStart.forEach(function (group, lineNo) {
+          if (group.length === 1) {
+            codeRailIn.appendChild(createBeadButton(group[0], lineNo, false));
+          } else {
+            var groupEl = document.createElement("div");
+            groupEl.className = "vt-code__step-group";
+            groupEl.dataset.vtLine = String(lineNo);
+            groupEl.dataset.sharedCount = String(group.length);
+            group.forEach(function (st) {
+              groupEl.appendChild(createBeadButton(st, lineNo, true));
+            });
+            codeRailIn.appendChild(groupEl);
+          }
         });
       }
 
@@ -765,7 +845,7 @@
         });
       }
 
-      lines = Array.from(root.querySelectorAll("[data-vt-line]"));
+      lines = Array.from(root.querySelectorAll(".vt-code__line[data-vt-line]"));
       stepBtns = Array.from(root.querySelectorAll("[data-vt-step-btn]"));
       frames = Array.from(root.querySelectorAll("[data-vt-frame]"));
       captions = Array.from(root.querySelectorAll("[data-vt-caption]"));
@@ -775,6 +855,7 @@
       if (codeScroll) codeScroll.scrollTop = 0;
       if (resultsWrap) resultsWrap.scrollTop = 0;
       bindStepControls();
+      placeRail();
     }
 
     function updatePickerSelection(example) {
@@ -1048,6 +1129,7 @@
       if (previewLabel) {
         previewLabel.textContent = hidden ? "Show preview" : "Hide preview";
       }
+      placeRail();
     }
 
     try {
@@ -1174,6 +1256,17 @@
       { signal: signal },
     );
 
+    if (codeScroll) {
+      codeScroll.addEventListener("scroll", followRail, {
+        passive: true,
+        signal: signal,
+      });
+      if (typeof ResizeObserver === "function") {
+        railObserver = new ResizeObserver(placeRail);
+        railObserver.observe(codeScroll);
+      }
+    }
+
     bindStepControls();
 
     var initialRendered = false;
@@ -1192,6 +1285,7 @@
     if (!initialRendered) {
       render(false);
     }
+    placeRail();
     root.setAttribute("data-vt-live", "");
     document.documentElement.removeAttribute("data-vt-example-pending");
   }

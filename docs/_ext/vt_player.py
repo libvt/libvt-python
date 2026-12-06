@@ -364,40 +364,71 @@ def _render_picker_html(examples: tuple[DemoExample, ...], default: DemoExample)
     )
 
 
+def _render_code_rail_html(steps: tuple[DemoStep, ...]) -> str:
+    """Render border-edge step bead buttons aligned to code start lines."""
+    steps_by_start: dict[int, list[DemoStep]] = {}
+    for step in steps:
+        if step.index > 0 and step.lines[0] > 0:
+            steps_by_start.setdefault(step.lines[0], []).append(step)
+
+    rail_parts: list[str] = []
+    for line_no, group in steps_by_start.items():
+        if len(group) == 1:
+            step = group[0]
+            tip_attr = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
+            rail_parts.append(
+                '<button type="button" class="vt-code__step"'
+                f' data-vt-step-btn="{step.index}"'
+                f' data-vt-n="{step.index}"'
+                f' data-vt-line="{line_no}"'
+                f' aria-label="{tip_attr}"></button>'
+            )
+        else:
+            btns: list[str] = []
+            for step in group:
+                tip_attr = html.escape(
+                    f"Step {step.index}: {step.short_tip}", quote=True
+                )
+                btns.append(
+                    '<button type="button" class="vt-code__step"'
+                    f' data-vt-step-btn="{step.index}"'
+                    f' data-vt-n="{step.index}"'
+                    f' data-vt-line="{line_no}"'
+                    " data-shared"
+                    f' aria-label="{tip_attr}"></button>'
+                )
+            rail_parts.append(
+                f'<div class="vt-code__step-group" data-vt-line="{line_no}"'
+                f' data-shared-count="{len(group)}">'
+                f"{''.join(btns)}</div>"
+            )
+    return "".join(rail_parts)
+
+
 def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
     """Build complete progressive-enhancement HTML for the multi-example player."""
     default = examples[0]
     total = len(default.steps) - 1
     opening = total
-    step_by_start: dict[int, DemoStep] = {
-        step.lines[0]: step for step in default.steps if step.index > 0
-    }
-    step_by_line: dict[int, int] = {
-        line_no: step.index
-        for step in default.steps
-        if step.index > 0
-        for line_no in range(step.lines[0], step.lines[1] + 1)
-    }
+    steps_by_line: dict[int, list[int]] = {}
+    for step in default.steps:
+        if step.index > 0 and step.lines[0] > 0:
+            for line_no in range(step.lines[0], step.lines[1] + 1):
+                steps_by_line.setdefault(line_no, []).append(step.index)
     highlighted_lines = _highlight_python_lines(default.source)
+    rail_html = _render_code_rail_html(default.steps)
 
     code_rows: list[str] = []
     for line_no, line_html in enumerate(highlighted_lines, start=1):
-        step = step_by_start.get(line_no)
-        line_step = step_by_line.get(line_no)
-        step_attr = f' data-vt-line-step="{line_step}"' if line_step is not None else ""
-        if step is not None:
-            tip_attr = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
-            gutter = (
-                '<button type="button" class="vt-code__step"'
-                f' data-vt-step-btn="{step.index}"'
-                f' aria-label="{tip_attr}">{step.index}</button>'
-            )
-        else:
-            gutter = '<span class="vt-code__blank" aria-hidden="true"></span>'
+        line_steps = steps_by_line.get(line_no)
+        step_attr = (
+            f' data-vt-line-step="{",".join(str(idx) for idx in line_steps)}"'
+            if line_steps
+            else ""
+        )
         inner = line_html or "&nbsp;"
         code_rows.append(
             f'<div class="vt-code__line" data-vt-line="{line_no}"{step_attr}>'
-            f'<span class="vt-code__gutter">{gutter}</span>'
             f'<span class="vt-code__src">{inner}</span>'
             "</div>"
         )
@@ -471,6 +502,9 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
         f' aria-label="{stage_label}">'
         '<div class="vt-player__code" data-vt-code>'
         '<div class="vt-code highlight">'
+        '<div class="vt-code__rail" data-vt-code-rail>'
+        f'<div class="vt-code__rail-in" data-vt-code-rail-in>{rail_html}</div>'
+        "</div>"
         '<div class="vt-code__pre" data-vt-code-scroll>'
         f"<code data-vt-code-body>{''.join(code_rows)}</code>"
         "</div></div></div>"

@@ -13,6 +13,8 @@ import docutils.utils
 from docutils import nodes
 
 from docs._ext.vt_player import (
+    DemoExample,
+    DemoStep,
     _inject_player_no_flicker,
     build_demo_catalog,
     build_demo_recording,
@@ -144,6 +146,14 @@ def test_render_catalog_html_embeds_searchable_picker_and_json() -> None:
     assert 'data-vt-example-opt="subprocess-pty"' in rendered
     assert 'data-vt-example-opt="tmux-composite"' in rendered
     assert 'data-vt-line-step="2"' in rendered
+    assert "vt-code__rail" in rendered
+    assert "data-vt-code-rail" in rendered
+    assert "data-vt-code-rail-in" in rendered
+    assert 'data-vt-step-btn="1"' in rendered
+    assert 'data-vt-n="1"' in rendered
+    assert 'data-vt-line="4"' in rendered
+    assert "vt-code__gutter" not in rendered
+    assert "vt-code__blank" not in rendered
     assert "vt-btn--play" in rendered
     assert "<span data-vt-play-label>Play</span>" in rendered
     assert (
@@ -247,6 +257,89 @@ def test_no_flicker_head_injection_targets_player_pages_only() -> None:
     assert '"osc-events-export"' in tags
     assert '"walkthrough"' not in tags
 
+
+def test_shared_line_steps_group_into_bead_pill() -> None:
+    """Verify steps sharing a starting line group into ``.vt-code__step-group``."""
+    from docs._ext.vt_player import _render_code_rail_html
+
+    base_frame = build_demo_recording().steps[0].frame
+    shared_steps = (
+        DemoStep(
+            index=0,
+            lines=(0, 0),
+            call="init",
+            return_type="None",
+            short_tip="Initial state",
+            caption="Initial state",
+            result_json="{}",
+            vt_trace=(),
+            frame=base_frame,
+        ),
+        DemoStep(
+            index=1,
+            lines=(1, 1),
+            call="step 1",
+            return_type="None",
+            short_tip="First pass on line 1",
+            caption="First pass",
+            result_json="{}",
+            vt_trace=(),
+            frame=base_frame,
+        ),
+        DemoStep(
+            index=2,
+            lines=(1, 1),
+            call="step 2",
+            return_type="None",
+            short_tip="Second pass on line 1",
+            caption="Second pass",
+            result_json="{}",
+            vt_trace=(),
+            frame=base_frame,
+        ),
+        DemoStep(
+            index=3,
+            lines=(2, 2),
+            call="step 3",
+            return_type="None",
+            short_tip="Single step on line 2",
+            caption="Third step",
+            result_json="{}",
+            vt_trace=(),
+            frame=base_frame,
+        ),
+    )
+    rail_html = _render_code_rail_html(shared_steps)
+    assert (
+        '<div class="vt-code__step-group" data-vt-line="1" data-shared-count="2">'
+        in rail_html
+    )
+    assert (
+        'data-vt-step-btn="1" data-vt-n="1" data-vt-line="1" data-shared' in rail_html
+    )
+    assert (
+        'data-vt-step-btn="2" data-vt-n="2" data-vt-line="1" data-shared' in rail_html
+    )
+    assert (
+        'data-vt-step-btn="3" data-vt-n="3" data-vt-line="2" aria-label=' in rail_html
+    )
+
+    example = DemoExample(
+        id="shared-lines",
+        title="Shared lines",
+        category="Core",
+        summary="Shared-line bead test",
+        keywords="shared",
+        icon="terminal",
+        source="a = 1\nb = 2",
+        rows=base_frame.rows,
+        cols=base_frame.cols,
+        steps=shared_steps,
+    )
+    rendered = render_player_html(example)
+    assert 'data-vt-line-step="1,2"' in rendered
+    assert 'data-shared-count="2"' in rendered
+
     css_text = (
         pathlib.Path(__file__).resolve().parents[1]
         / "docs"
@@ -271,3 +364,5 @@ def test_no_flicker_head_injection_targets_player_pages_only() -> None:
         'if (root.hasAttribute("data-vt-live") && controllers.has(root)) return;'
         in js_text
     )
+    assert 'querySelectorAll(".vt-code__line[data-vt-line]")' in js_text
+    assert 'querySelectorAll("[data-vt-line]")' not in js_text
