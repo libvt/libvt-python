@@ -2,6 +2,10 @@
 # id = "walkthrough"
 # title = "Terminal walkthrough"
 # category = "Core"
+# topic = "terminal-basics"
+# nav_title = "Terminal walkthrough"
+# recipe_title = "How to emulate a terminal in Python with libvt"
+# seo_description = "Parse ANSI/VT500 escape sequences, render truecolor SGR and curly underlines, read DSR replies, handle ?2026 sync frames, and capture a Snapshot in Python."
 # modules = ["libvt", "libvt.terminal"]
 # primary_module = "libvt"
 # api_refs = [
