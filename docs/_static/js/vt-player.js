@@ -247,8 +247,12 @@
       tipEl.hidden = false;
       var railRect = railEl.getBoundingClientRect();
       var dotRect = dot.getBoundingClientRect();
+      var tipWidth = tipEl.getBoundingClientRect().width;
+      var half = tipWidth / 2;
+      var minX = Math.min(half, railRect.width / 2);
+      var maxX = Math.max(minX, railRect.width - half);
       var center = dotRect.left + dotRect.width / 2 - railRect.left;
-      var clamped = Math.max(48, Math.min(railRect.width - 48, center));
+      var clamped = Math.max(minX, Math.min(maxX, center));
       tipEl.style.setProperty("--vt-tip-x", clamped + "px");
     }
 

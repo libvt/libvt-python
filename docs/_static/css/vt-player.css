@@ -167,7 +167,7 @@ html.no-js .vt-player .vt-inspector__item {
   line-height: 1.2;
   cursor: pointer;
   list-style: none;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color 120ms ease;
 }
 
 .vt-picker__trigger::-webkit-details-marker {
@@ -236,20 +236,12 @@ html.no-js .vt-player .vt-inspector__item {
   box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
 }
 
-body[data-theme="dark"] .vt-picker:not([open]) > .vt-picker__panel {
-  display: none;
-}
-
-.vt-picker__panel {
+body[data-theme="dark"] .vt-picker__panel {
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
 @media (prefers-color-scheme: dark) {
-  body:not([data-theme="light"]) .vt-picker:not([open]) > .vt-picker__panel {
-  display: none;
-}
-
-.vt-picker__panel {
+  body:not([data-theme="light"]) .vt-picker__panel {
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
   }
 }
@@ -579,7 +571,7 @@ body[data-theme="dark"] .vt-reroll:hover {
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: border-color 120ms ease;
 }
 
 .vt-btn--icon {
@@ -720,7 +712,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
   grid-template-columns: 2.1rem minmax(0, 1fr);
   align-items: center;
   padding-inline-end: 1rem;
-  transition: background-color 110ms ease, opacity 140ms ease;
+  transition: opacity 140ms ease;
 }
 
 .vt-code.is-stepping .vt-code__line:not(.is-current):not(.is-hover) {
@@ -749,7 +741,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
   align-self: stretch;
   background: var(--vt-code-bg);
   user-select: none;
-  transition: background-color 110ms ease, box-shadow 120ms ease;
+  transition: box-shadow 120ms ease;
 }
 
 .vt-code__line.is-line-hover .vt-code__gutter {
@@ -789,7 +781,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease;
+  transition: border-color 120ms ease, opacity 120ms ease, transform 120ms ease;
 }
 
 .vt-code__step:hover,
@@ -1236,6 +1228,9 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
   bottom: calc(100% + 0.35rem);
   left: var(--vt-tip-x, 50%);
   transform: translateX(-50%);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 0.22rem 0.5rem;
   border: 1px solid var(--vt-border);
   border-radius: 0.35rem;
@@ -1298,11 +1293,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
 
 /* Mobile portrait dropdown as bottom sheet */
 @media (max-width: 34rem) {
-  .vt-picker:not([open]) > .vt-picker__panel {
-  display: none;
-}
-
-.vt-picker__panel {
+  .vt-picker__panel {
     position: fixed;
     inset: auto 0 0 0;
     top: auto;
@@ -1327,11 +1318,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
 
 /* Small landscape viewports: dropdown as left side sheet */
 @media (max-height: 32rem) and (orientation: landscape) {
-  .vt-picker:not([open]) > .vt-picker__panel {
-  display: none;
-}
-
-.vt-picker__panel {
+  .vt-picker__panel {
     position: fixed;
     inset: 0 auto 0 0;
     width: min(24rem, 78vw);
@@ -1363,9 +1350,9 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
 
 /* Small landscape viewports (phones rotated horizontally): keep side-by-side compact */
 @media (max-height: 32rem) and (orientation: landscape) {
-  @container vt-player (min-width: 34rem) {
+  @container vt-player (min-width: 31rem) {
     .vt-player__stage {
-      grid-template-columns: minmax(0, 1fr) minmax(17rem, 1fr);
+      grid-template-columns: minmax(0, 1fr) minmax(14.5rem, 0.95fr);
       grid-template-rows: minmax(0, 1fr);
       height: min(21rem, 72dvh);
     }
