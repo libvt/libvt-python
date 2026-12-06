@@ -713,7 +713,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
 .vt-code__line {
   display: block;
   padding-inline: 0.75rem 1rem;
-  transition: opacity 140ms ease, box-shadow 120ms ease;
+  transition: opacity 140ms ease;
 }
 
 .vt-code.is-stepping .vt-code__line:not(.is-current):not(.is-hover):not(.is-line-hover) {
@@ -726,12 +726,10 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
 
 .vt-code__line.is-hover {
   background: color-mix(in srgb, var(--vt-accent) var(--vt-tint-hover), transparent);
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--vt-accent) 60%, transparent);
 }
 
 .vt-code__line.is-current {
   background: color-mix(in srgb, var(--vt-accent) var(--vt-tint-current), transparent);
-  box-shadow: inset 2px 0 0 var(--vt-accent);
 }
 
 /* Border-edge step beads centered on .vt-player's 1px left border */
