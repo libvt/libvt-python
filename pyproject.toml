@@ -79,6 +79,7 @@ dev = [
 ]
 docs = [
   "gp-sphinx==0.1.0a39",
+  "pydantic>=2.12",
   "sphinx-autodoc-api-style==0.1.0a39",
   "sphinx-autodoc-pytest-fixtures==0.1.0a39",
   "sphinx-autobuild",
@@ -254,6 +255,7 @@ convention = "numpy"
 [tool.ruff.lint.per-file-ignores]
 "*/__init__.py" = ["F401"]
 "docs/conf.py" = ["S102"]
+"docs/examples/**/*.py" = ["I002", "D100", "D102", "D103", "E501", "T201"]
 "tests/_docs_codeblocks.py" = ["S102"]
 "scripts/benchmark.py" = ["B008"]
 "scripts/bench_vt.py" = ["T201"]
@@ -267,6 +269,7 @@ addopts = [
   "-p no:doctest",
   "--strict-markers",
   "--ignore=docs/conf.py",
+  "--ignore=docs/examples",
 ]
 doctest_optionflags = [
   "ELLIPSIS",
