@@ -141,85 +141,86 @@ Badges are few and load-bearing.
 ## Documented examples that run
 
 Examples in this repository are tests. This section is the contract for
-writing one the test suite can actually see, and it is this repo's real
-mechanism — read from `pyproject.toml`'s `[tool.pytest.ini_options]` and
-the root `conftest.py`, not assumed.
+writing one the test suite executes, matching `pyproject.toml`'s
+`[tool.pytest.ini_options]`, root `conftest.py`, and
+`tests/_docs_codeblocks.py`.
 
-**A fence tag is cosmetic. Only a `>>> ` prompt executes.** A block
-written as
+**Three Markdown block forms execute under `pytest`:**
 
-    ```python
-    term = Terminal(rows=2, cols=20)
-    ```
+1. **Doctest `python` fences** (`>>> ` prompts) in docstrings, `README.md`,
+   and `docs/**/*.md` run through `gp-libs`' docutils collector
+   (`--doctest-docutils-modules`, `-p no:doctest`) with `ELLIPSIS` and
+   `NORMALIZE_WHITESPACE` enabled globally.
+2. **Plain `python` fences** (no `>>> ` prompts) in `README.md` and
+   `docs/**/*.md` run through `conftest.py`'s `pytest_collect_file` hook
+   (`tests._docs_codeblocks`, marked `documentation`). Each block runs in
+   isolation with no implicit globals, so every plain `python` block must
+   include explicit imports. Blocks that define top-level `def test_*`,
+   `async def test_*`, or `class Test*` definitions without calling them
+   execute inside a temporary `pytest` run against the real
+   `libvt.pytest_plugin` fixtures (and blocks requesting `vt_snapshot` run
+   `--snapshot-update` followed by a deterministic match pass when `syrupy` is
+   active).
+3. **`console` fences and `{literalinclude}` directives** in `README.md`
+   and `docs/**/*.md` run through the same `documentation` collector.
+   Runnable commands (`python -m libvt`, `printf ... | python -m libvt`,
+   `examples/`, read-only `scripts/`, and explicit non-recursive `pytest`
+   targets under `tests/` or `examples/`) execute with `$HOME`, `XDG_*`,
+   and `TMPDIR` redirected into a temporary directory; expected output
+   lines beneath a runnable `$ ` command are compared against UTF-8 stdout.
+   Network- or environment-mutating blocks (package installs,
+   `docs/project/releasing.md` git templates, interactive TUI loops, and
+   optional external-tool invocations) are classified non-runnable, reject
+   trailing lines, and run static checks. Any unclassified shell or
+   `console` fence fails `pytest`.
 
-is prose that looks like a test. Nothing collects it, nothing runs it,
-and it can be wrong for years. The same block written with prompts is a
-test:
+**The fence tag is `python`** for executable Python snippets or doctests
+and `console` for shell commands at a `$ ` prompt. Use
+`uv run pytest -m documentation` to run only the Markdown code-block and
+`{literalinclude}` checks, or target a single page such as
+`uv run pytest README.md`.
 
-    ```python
-    >>> term = Terminal(rows=2, cols=20)
-    ```
+**Where examples run.** `testpaths` lists `src/libvt`, `tests`, `docs`,
+and `README.md`. The docs code-block collector lives in
+`tests/_docs_codeblocks.py` (included in sdists, excluded from built wheels
+and `pytest11` entry points). Every `python` fence in `MIGRATION` is
+classified as a historical `# Before` / `# After` block and checked in
+`tests/test_docs_codeblocks.py`.
 
-This is the single most expensive mistake available when editing
-documentation, because removing the prompts leaves a green test suite
-and a silently deleted test. When editing a file that contains examples,
-count the prompts before and after.
+**`# doctest: +SKIP` is not permitted.** Use fixtures or explicit platform
+guards instead.
 
-**The fence tag is `python`** for a doctest session and `console` for a
-shell command at a `$` prompt.
+**Do not downgrade an example to an unexecuted block to make it pass.**
+If an example fails, fix the example or fix the code.
 
-**Where examples run.** `testpaths` lists `src/libvt`, `tests`,
-`docs`, and `README.md`. `addopts` sets `--doctest-docutils-modules` and
-`-p no:doctest`: the stdlib `doctest` pytest plugin is disabled, and
-`gp-libs`' docutils-based collector (`pytest_doctest_docutils`, loaded
-under the `sphinx` entry-point name) runs in its place. That collector
-reads doctests out of `.py` docstrings *and* out of any Markdown or
-reStructuredText page docutils parses — which is why a `>>> ` block in
-`README.md` or under `docs/` is executed exactly like one in a
-docstring. `ELLIPSIS` and `NORMALIZE_WHITESPACE` are enabled globally
-(`doctest_optionflags`), so `...` elides variable output and whitespace
-differences do not fail a comparison. Reach for an inline
-`# doctest: +FLAG` only for the block that needs something more.
+**The `doctest_namespace` fixtures.** Root `conftest.py`'s
+`_seed_doctest_namespace` autouse fixture populates `doctest_namespace` for
+`>>> ` doctests only (`libvt`, `Terminal`, `AnsiColor`, `assert_screen`,
+`assert_screen_box`, and `vt_*` fixtures). Plain `python` blocks never
+receive `doctest_namespace`; standalone doctest blocks on `README.md`,
+`docs/quickstart.md`, and testing/snapshot/API pages also verify explicit
+imports in `tests/test_libvt.py`.
 
-**`# doctest: +SKIP` is not permitted.** It is a workaround that tests
-nothing. Use the fixtures.
+**Cross-platform examples.** `pytest` executes `README.md` and `docs/`
+blocks on Linux, macOS, Windows, and PyPy in CI. Keep documentation
+examples portable across those targets (for example, guard POSIX-only
+`open_pty()` calls or drive `AsyncTerminalStream` with an in-memory
+`asyncio.StreamReader`).
 
-**Do not downgrade a doctest to a non-executed block to make it pass.**
-A `.. code-block::` or an unprompted fence does not run. If an example
-cannot pass, fix the example or fix the code.
-
-**The `doctest_namespace` fixtures.** The root `conftest.py`'s
-`_seed_doctest_namespace` autouse fixture populates `doctest_namespace`
-before every doctest in the suite runs, making common entry points
-available without boilerplate: `libvt`, `Terminal`, `AnsiColor`,
-`assert_screen`, and `assert_screen_box`. Standalone documentation blocks
-should still show explicit imports when doing so makes the first example
-on a page clear to a reader copying it.
-
-**Cross-platform doctests.** `pytest` executes `README.md` and `docs/`
-doctests on Linux, macOS, and Windows in CI. Keep documentation doctests
-portable across all three platforms (for example, drive
-`AsyncTerminalStream` with an in-memory `asyncio.StreamReader` rather
-than calling POSIX-only `open_pty()` inside an unguarded doctest).
-
-**`# doctest: +HIDE`.** A `gp-libs` extension flag: it is a no-op for
-execution and checking — the line still runs and its output, if any, is
-still verified — but it tells the Sphinx-rendered docs to drop that line
-from the page. Use it to set up state a docstring's *Examples* section
-does not need to show:
+**`# doctest: +HIDE`.** A `gp-libs` extension flag for `>>> ` doctests: the
+line still runs and its output is verified, while Sphinx omits that line
+from rendered HTML. Use plain `python` fences instead of `# doctest: +HIDE`
+shims for copy-pasteable `pytest` examples.
 
 ```python
 >>> term = Terminal(rows=2, cols=20)  # doctest: +HIDE
 >>> term.feed(b"ready")  # doctest: +HIDE
 ```
 
-**Every code block on a `docs/` page is an independent doctest.** Blocks
-do not share a session: each one gets a fresh copy of
-`doctest_namespace`. A later block cannot use a `term` an earlier block
-created — the name is not defined there. Write every block
-self-contained. Order is load-bearing for the reader's narrative, not
-for state — reorder, add, or drop a block as the prose demands, and keep
-the story coherent.
+**Every code block on a `docs/` page is independent.** Blocks do not share
+state: doctests receive a fresh copy of `doctest_namespace`, and plain
+`python` blocks run in a fresh empty namespace. Write every block
+self-contained.
 
 **Docstring examples** use the NumPy `Examples` section:
 
@@ -228,15 +229,6 @@ the story coherent.
     >>> from example import add
     >>> add(2, 2)
     4
-
-**Room to grow.** The docutils collector reads `.md` and `.rst`
-wherever it is loaded, which is everywhere in this repository. A
-prompted block added to a documentation page is executed from that
-moment with no configuration change. The MyST `{doctest}` directive and
-the reStructuredText `.. doctest::` directive are also registered and
-available for a case that ever needs an explicitly marked block, rather
-than a plain prompted fence. This section is where any additional
-executed-block format is documented when one is adopted.
 
 ## Documentation pages
 

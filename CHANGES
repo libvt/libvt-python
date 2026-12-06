@@ -175,6 +175,19 @@ Add dedicated API reference pages for {mod}`libvt.views`,
 `syrupy`) into per-module directories, and add Sphinx `rediraffe` redirects for
 moved API URLs.
 
+### Development
+
+#### Execute plain Python and console Markdown code blocks in `pytest` (#219)
+
+`pytest` now collects and runs plain `python` code blocks, runnable `console`
+commands, and MyST `{literalinclude}` directives across `README.md` and
+`docs/` alongside `>>> ` doctests (`pytest -m documentation`). Plain `python`
+blocks run in isolation with explicit imports (and top-level `def test_*`
+examples run against the real {mod}`libvt.pytest_plugin` fixtures), runnable
+`console` blocks execute in a temporary sandbox, and unclassified shell fences
+fail CI. The harness lives under `tests/` and stays excluded from built wheels
+and `pytest11` entry points.
+
 ## libvt 0.0.1a6 (2026-12-05)
 
 `libvt` 0.0.1a6 adds soft-wrapped logical-line reading and `wait_for()`

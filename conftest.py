@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import pathlib
 import typing as t
 
 import pytest
@@ -40,3 +41,15 @@ def _seed_doctest_namespace(
         "syrupy"
     ) is not None and request.config.pluginmanager.hasplugin("syrupy"):
         doctest_namespace["vt_snapshot"] = request.getfixturevalue("vt_snapshot")
+
+
+def pytest_collect_file(
+    file_path: pathlib.Path,
+    parent: pytest.Collector,
+) -> pytest.Collector | None:
+    """Collect plain Python, console, and literalinclude blocks from Markdown docs."""
+    if file_path.suffix.lower() != ".md":
+        return None
+    from tests._docs_codeblocks import collect_markdown_codeblocks
+
+    return collect_markdown_codeblocks(file_path, parent)

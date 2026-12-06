@@ -350,35 +350,41 @@ def test_cross_platform_classifiers_and_ci_workflows() -> None:
         assert '--paths "/*"' in docs_txt
 
 
-def test_markdown_python_fences_carry_doctest_prompts() -> None:
-    """Every ``python`` fence in ``README.md`` and ``docs/`` executes as a doctest."""
+def test_markdown_code_fences_are_collected_and_classified() -> None:
+    """Every ``python`` and ``console`` fence in ``README.md`` and ``docs/`` runs."""
+    from tests._docs_codeblocks import (
+        PYTHON_LANGUAGES,
+        SHELL_LANGUAGES,
+        ConsoleKind,
+        classify_console_block,
+        is_checked_markdown,
+        parse_markdown_blocks,
+    )
+
     repo_root = pathlib.Path(__file__).resolve().parent.parent
-    md_files = [repo_root / "README.md", *sorted((repo_root / "docs").rglob("*.md"))]
-    unprompted: list[str] = []
+    candidates = [
+        repo_root / "README.md",
+        *sorted((repo_root / "docs").rglob("*.md")),
+    ]
+    md_files = [path for path in candidates if is_checked_markdown(path, repo_root)]
+    unclassified: list[str] = []
+    python_blocks = 0
+    console_blocks = 0
     for path in md_files:
-        if "_build" in path.parts or path.name in ("AGENTS.md", "CLAUDE.md"):
-            continue
-        lines = path.read_text(encoding="utf-8").splitlines()
-        idx = 0
-        while idx < len(lines):
-            match = re.match(r"^([`~]{3,})python\s*$", lines[idx])
-            if match is None:
-                idx += 1
-                continue
-            delim = match.group(1)
-            start_line = idx + 1
-            idx += 1
-            body: list[str] = []
-            while idx < len(lines) and not re.match(
-                rf"^{re.escape(delim)}\s*$", lines[idx]
-            ):
-                body.append(lines[idx])
-                idx += 1
-            if not any(ln.lstrip().startswith(">>>") for ln in body):
-                rel = path.relative_to(repo_root).as_posix()
-                unprompted.append(f"{rel}:{start_line}")
-            idx += 1
-    assert unprompted == []
+        for block in parse_markdown_blocks(path, repo_root):
+            if block.language in PYTHON_LANGUAGES:
+                python_blocks += 1
+            elif block.language in SHELL_LANGUAGES:
+                console_blocks += 1
+                _, classifications = classify_console_block(block)
+                unclassified.extend(
+                    f"{block.rel_path}:{block.start_line} ({item.reason})"
+                    for item in classifications
+                    if item.kind is ConsoleKind.UNCLASSIFIED
+                )
+    assert python_blocks > 0
+    assert console_blocks > 0
+    assert unclassified == []
 
 
 def test_documented_examples_include_explicit_imports(
@@ -386,6 +392,11 @@ def test_documented_examples_include_explicit_imports(
 ) -> None:
     """Blocks in ``README.md``, ``quickstart``, and topic/API pages carry imports."""
     from libvt.parser import Parser
+    from tests._docs_codeblocks import (
+        PYTHON_LANGUAGES,
+        is_checked_markdown,
+        parse_markdown_blocks,
+    )
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     pages = (
@@ -401,14 +412,23 @@ def test_documented_examples_include_explicit_imports(
         "syrupy"
     ) is not None and request.config.pluginmanager.hasplugin("syrupy")
     flags = doctest.ELLIPSIS | doctest.NORMALIZE_WHITESPACE
-    fence_re = re.compile(r"(?m)^([`~]{3,})python\s*\n(.*?)\n\1\s*$", re.DOTALL)
 
     for rel in pages:
         path = repo_root / rel
         assert path.is_file(), rel
-        text = path.read_text(encoding="utf-8")
-        for idx, match in enumerate(fence_re.finditer(text)):
-            code = re.sub(r"\s*#\s*doctest:\s*\+HIDE\b", "", match.group(2))
+        blocks = [
+            blk
+            for blk in parse_markdown_blocks(path, repo_root)
+            if blk.language in PYTHON_LANGUAGES
+        ]
+        assert blocks, f"expected at least one python block in {rel}"
+        for idx, block in enumerate(blocks):
+            if not block.has_doctest_prompts:
+                # Plain python blocks are collected and executed independently
+                # with zero implicit globals by MarkdownCodeBlocksFile.
+                assert is_checked_markdown(path, repo_root), rel
+                continue
+            code = re.sub(r"\s*#\s*doctest:\s*\+HIDE\b", "", block.body)
             if "syrupy" in code and not has_syrupy:
                 continue
             globs: dict[str, object] = {}

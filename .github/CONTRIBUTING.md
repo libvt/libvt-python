@@ -69,12 +69,13 @@ Test:
 $ uv run pytest
 ```
 
-Documentation is a gate, not a courtesy. Examples in docstrings,
-documentation pages, and `README.md` are executed by `pytest`; the
-doctest flags live in `pyproject.toml`, so there is no separate doctest
-step and a green `pytest` is the proof. Which blocks qualify, and the
-one mistake that silently removes a test, are in
-[WRITING.md](WRITING.md#documented-examples-that-run).
+Documentation is a gate, not a courtesy. Doctests in docstrings,
+documentation pages, and `README.md` — together with plain `python` fences,
+runnable `console` fences, and `{literalinclude}` directives in `README.md`
+and `docs/` — are collected and executed by `pytest` (run
+`uv run pytest -m documentation` to target only Markdown code-block checks).
+The rules for executable blocks and explicit classification of non-runnable
+commands are in [WRITING.md](WRITING.md#documented-examples-that-run).
 
 Use the [test bite gate](../REVIEW.md#4-test-bite) to prove a regression
 fails for the reason it claims to catch. For bug fixes and behavioral
