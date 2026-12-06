@@ -411,6 +411,7 @@ def _make_sandbox_env(sandbox_dir: pathlib.Path) -> dict[str, str]:
     env[_RECURSION_ENV_VAR] = "1"
     env.pop("COVERAGE_PROCESS_START", None)
     env.pop("COV_CORE_SOURCE", None)
+    env.pop("PYTEST_ADDOPTS", None)
     return env
 
 
@@ -1511,18 +1512,18 @@ def _run_fire_evidence_command(
             )
             raise CodeBlockError(msg)
         normalized = "\n".join(
-            pathlib.Path(line).as_posix() for line in result.stdout.splitlines()
+            sorted(pathlib.Path(line).as_posix() for line in result.stdout.splitlines())
         )
         _assert_expected_output(cmd.expected_output, normalized, location, cmd.command)
     else:
-        reports = sorted(evidence_dir.rglob("fire.json"))
+        reports = list(evidence_dir.rglob("fire.json"))
         if not reports:
             msg = f"{location}: no fire.json reports in {evidence_dir}"
             raise CodeBlockError(msg)
         if cmd.expected_output:
             resolved_sandbox = sandbox_dir.resolve()
             actual = "\n".join(
-                p.relative_to(resolved_sandbox).as_posix() for p in reports
+                sorted(p.relative_to(resolved_sandbox).as_posix() for p in reports)
             )
             _assert_expected_output(cmd.expected_output, actual, location, cmd.command)
 

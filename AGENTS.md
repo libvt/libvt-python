@@ -28,10 +28,10 @@ what was asked for.
 | `tests/` | Functional, property-fuzz, PTY, CLI, and fixture tests organized by module under test |
 | `docs/` | Sphinx/MyST site: `topics/` (concepts), `api/` (autodoc), `project/` (contributing, releasing, ADRs `0001`–`0010`) |
 | `scripts/` | Unicode table generator (`generate_ucd.py`) and VT throughput benchmarks (`bench_vt.py`, `benchmark.py`) |
-| `README.md` | Doctested quickstart — every `>>> ` block is a real test |
+| `README.md` | Executable quickstart — plain `python` and runnable `console` blocks run via `tests/_docs_codeblocks.py` alongside doctests |
 | `CHANGES` | The changelog, rendered as a docs page |
 | `MIGRATION` | Deprecation and migration notes |
-| `conftest.py` | Root fixtures, including `doctest_namespace` seeding |
+| `conftest.py` | Root fixtures (`doctest_namespace` seeding) and `pytest_collect_file` hook for `tests/_docs_codeblocks.py` |
 
 ## Which policy applies
 
