@@ -46,6 +46,10 @@ docs/_mermaid_cache/
 docs/_static/fonts/
 docs/_static/css/fonts.css
 
+# Generated Sphinx recipe pages from docs/examples containers
+docs/examples/index.md
+docs/examples/*/*.md
+
 # Editors
 .idea
 .ropeproject
