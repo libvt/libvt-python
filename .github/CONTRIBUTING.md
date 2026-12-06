@@ -192,6 +192,22 @@ should pin `libvt>=0.0.1a6,<0.1` (and `>=0.x,<0.y` from `0.1.0` onward).
    builds and publishes to PyPI via OIDC trusted publishing —
    there is no manual upload step.
 
+## Posture
+
+`REVIEW.md` opens with this repository's posture. It tells a reviewer
+how to treat a compatibility shim, meaning code kept only so an older
+caller keeps working:
+
+- `experimental`: the public interface can still change between
+  releases. Repair a wrong boundary at its owner and update callers in
+  the same change. A shim is residue unless a named consumer needs it
+  and its removal condition is recorded.
+- `stable`: users depend on the released interface. A breaking change
+  ships with a shim or a deprecation path, a changelog entry and
+  migration notes. A shim stays until its removal condition is met.
+- `private`: the repository has no outside consumers. Change every
+  caller in the same pull request and keep no shim.
+
 ## Pull requests
 
 Use [REVIEW.md](../REVIEW.md) for design and pull request review.

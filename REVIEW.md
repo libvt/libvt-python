@@ -1,5 +1,9 @@
 # Design and pull request review
 
+Posture: `experimental` (pre-alpha; no compatibility promise yet).
+[Posture](.github/CONTRIBUTING.md#posture) defines `experimental`, `stable`
+and `private`.
+
 Review the complete change from its base, including local edits and new files.
 Stop at the first failing gate and record its cause. Resume at the earliest
 affected gate after a repair. Collect the pre-edit reproduction before
@@ -120,3 +124,23 @@ for screen regressions. Choose the boundaries that can trigger the defect.
   rules for path handling.
 - Stream and PTY EOF, cancellation, backpressure and private socket
   ownership for transport and multiplexer changes.
+
+## 5. Verdict
+
+These rules decide which findings block.
+
+- **Base run**: A finding that code misbehaves shows its check run on `<base>`
+  and on the change, with one line of output from each.
+- **Existing and separate**: Behavior `<base>` already has does not block.
+  Report it as a `NOTE`, unless the change adds a promise the behavior breaks;
+  then the broken promise is the finding.
+- **Unverified**: A gate nobody ran is unverified. Name the command that would
+  run it. It holds the merge until someone runs it, and it does not make the
+  verdict `BLOCK`.
+- **Behavior defects**: A behavior defect blocks when a caller can reach it in
+  a supported environment, or when it breaks a promise in the pull request
+  description, a docstring, help text or the changelog. Otherwise it is a
+  `NOTE`.
+- **Checks and claims**: A weakened check, a rule written in a second place
+  and a behavior claimed as tested with no test that bites block whether or
+  not a caller reaches them.
