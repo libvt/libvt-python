@@ -84,22 +84,34 @@ owner call when modified production files are restored to `<base>` and
 newly added production files are removed temporarily:
 
 ```console
-$ mapfile -t mod_py < <(
-    git diff --name-only -M --diff-filter=MDR <base>..HEAD -- '*.py' |
-      rg -v '(^|/)tests?/|(^|/)conftest\.py$|(^|/)test_[^/]*\.py$|_test\.py$'
-  ) &&
-  mapfile -t add_py < <(
-    git diff --name-only -M --diff-filter=A <base>..HEAD -- '*.py' |
-      rg -v '(^|/)tests?/|(^|/)conftest\.py$|(^|/)test_[^/]*\.py$|_test\.py$'
-  ) &&
-  test $(( ${#mod_py[@]} + ${#add_py[@]} )) -gt 0 &&
-  { [ "${#mod_py[@]}" -eq 0 ] ||
-      git restore --source=<base> --worktree -- "${mod_py[@]}"; } &&
-  { [ "${#add_py[@]}" -eq 0 ] || rm -f -- "${add_py[@]}"; } &&
-  ! uv run pytest -x &&
-  git restore --source=HEAD --worktree -- "${mod_py[@]}" "${add_py[@]}" &&
-  uv run pytest
+$ : "${BITE_TEST:?set BITE_TEST to the regression test}" && \
+  wt=$(mktemp -d) && \
+  git worktree add --quiet --detach "$wt" HEAD && \
+  ( cd "$wt" && \
+    base=${BITE_BASE:-origin/master} && \
+    git diff --name-only --no-renames "$base" HEAD | \
+    grep -E '\.py$' | \
+    grep -Ev '(^|/)tests?/|(^|/)conftest\.py$|(^|/)test_[^/]*\.py$|_test\.py$' \
+      > bite.files && \
+    git restore --source="$base" --worktree \
+      --pathspec-from-file=bite.files && \
+    { uv run pytest -rf "$BITE_TEST" 2>&1 | tee bite.log; \
+      grep -E '^FAILED ' bite.log | \
+        grep -F -- "$BITE_TEST" | \
+        grep -Ev 'ImportError|ModuleNotFoundError'; } ); \
+  bite=$?; \
+  git worktree remove --force "$wt"; \
+  test "$bite" -eq 0
 ```
+
+This runs in a disposable `git worktree` at `HEAD`, so the checkout and any
+uncommitted edit stay untouched; commit the change first. Set `BITE_TEST` to a
+pytest node id such as `tests/test_x.py::test_name`. `BITE_BASE` defaults to
+`origin/master`; set it to the pre-fix commit when the defect was introduced
+earlier in the same pull request. The command succeeds only when the runner
+reports that test as failed, and it prints the failure line. A missing runner,
+a build error or an import error prints no such line, so it is not a bite.
+Check that the printed failure is the assertion that describes the defect.
 
 ### Clean-room provenance
 
@@ -179,6 +191,22 @@ should pin `libvt>=0.0.1a6,<0.1` (and `>=0.x,<0.y` from `0.1.0` onward).
 4. The owner tags (`git tag v<version>`) and pushes the tag. CI then
    builds and publishes to PyPI via OIDC trusted publishing —
    there is no manual upload step.
+
+## Posture
+
+`REVIEW.md` opens with this repository's posture. It tells a reviewer
+how to treat a compatibility shim, meaning code kept only so an older
+caller keeps working:
+
+- `experimental`: the public interface can still change between
+  releases. Repair a wrong boundary at its owner and update callers in
+  the same change. A shim is residue unless a named consumer needs it
+  and its removal condition is recorded.
+- `stable`: users depend on the released interface. A breaking change
+  ships with a shim or a deprecation path, a changelog entry and
+  migration notes. A shim stays until its removal condition is met.
+- `private`: the repository has no outside consumers. Change every
+  caller in the same pull request and keep no shim.
 
 ## Pull requests
 
