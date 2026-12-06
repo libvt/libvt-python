@@ -204,6 +204,15 @@ examples run against the real {mod}`libvt.pytest_plugin` fixtures), runnable
 fail CI. The harness lives under `tests/` and stays excluded from built wheels
 and `pytest11` entry points.
 
+#### Repository moved from `tmux-python/libvt` to `libvt/libvt-python` (#216)
+
+This release is the first published from the moved
+[`libvt/libvt-python`](https://github.com/libvt/libvt-python) repository
+(previously `tmux-python/libvt`). Package metadata, documentation links, and
+PyPI GitHub Actions Trusted Publishing now point at `libvt/libvt-python`; this
+intentional transfer causes PyPI's 14-day *Change of provenance* notice on
+`0.0.1a7` (see [#224](https://github.com/libvt/libvt-python/issues/224)).
+
 ## libvt 0.0.1a6 (2026-12-05)
 
 `libvt` 0.0.1a6 adds soft-wrapped logical-line reading and `wait_for()`
