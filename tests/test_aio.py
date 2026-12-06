@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import contextlib
 import contextvars
 import errno
@@ -14,6 +15,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 import typing as t
 
 import pytest
@@ -26,6 +28,12 @@ from libvt.aio import (
     _pack_winsize,
     open_pty,
 )
+from libvt.aio._pty_driver import (
+    _DARWIN_PTY_DRIVER,
+    _LINUX_PTY_DRIVER,
+    _POSIX_PTY_DRIVER,
+    _pty_driver_for_platform,
+)
 from libvt.config import ColorScheme, ScreenBehavior
 from libvt.events import RenderHoldChanged
 from libvt.exc import TerminalTimeoutError, UnsafePasteError
@@ -33,6 +41,7 @@ from libvt.input import MouseAction, MouseButton, MouseEvent
 from libvt.modes import Mode
 from libvt.parser import ParserState
 from libvt.pytest_plugin import PtyFactory, TerminalFactory
+from libvt.recorder import find_flight_recorder
 from libvt.snapshot import CellSpan
 
 
@@ -2125,3 +2134,130 @@ async def test_open_pty_send_line_repro_and_atomicity() -> None:
             await drain_task
         assert pty_cancel_err.value.errno == errno.ECANCELED
         await close_task
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX PTY")
+async def test_pty_session_paces_large_cooked_writes_without_echo_starvation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cap per-turn master writes so cooked echoes cannot overflow during bursts."""
+    line = b"a" * 63 + b"\n"
+    reader = (
+        "import sys\n"
+        "count = 0\n"
+        "for row in sys.stdin:\n"
+        "    if row.strip() == 'END':\n"
+        "        break\n"
+        "    count += 1\n"
+        "print(f'LINES={count}')\n"
+    )
+    master_fd = -1
+    write_sizes: list[int] = []
+    real_write = os.write
+
+    def tracked_write(fd: int, data: collections.abc.Buffer) -> int:
+        n = real_write(fd, data)
+        if fd == master_fd:
+            write_sizes.append(n)
+            time.sleep(0.002)
+        return n
+
+    monkeypatch.setattr(os, "write", tracked_write)
+    async with open_pty(
+        (sys.executable, "-u", "-c", reader),
+        rows=24,
+        cols=80,
+        tty_mode="cooked",
+        write_high_water=0,
+    ) as session:
+        master_fd = session._master_fd
+        driver_limit = session._driver.write_chunk_bytes
+        session.send(line * 1_024)
+        await session.drain()
+        for _ in range(226):
+            session.send(line)
+        session.send(b"END\n")
+        await session.drain()
+        snap = await session.wait_for("LINES=1250", timeout=10.0)
+        assert await session.process.wait() == 0
+
+    assert write_sizes
+    assert max(write_sizes) <= driver_limit
+    assert "LINES=1250" in snap.text
+    recorder = find_flight_recorder(session.terminal.recorder)
+    assert recorder is not None
+    assert recorder.total_bytes == 81_267
+    assert recorder.tail(64).endswith(b"END\r\nLINES=1250\r\n")
+
+
+async def test_posix_pty_driver_selection_and_darwin_drain_semantics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify OS PTY driver selection, looped 1 KiB XNU reads, and read-before-write."""
+    assert _pty_driver_for_platform("linux") is _LINUX_PTY_DRIVER
+    assert _pty_driver_for_platform("linux-musl") is _LINUX_PTY_DRIVER
+    assert _pty_driver_for_platform("darwin") is _DARWIN_PTY_DRIVER
+    assert _pty_driver_for_platform("freebsd14") is _POSIX_PTY_DRIVER
+    assert _DARWIN_PTY_DRIVER.write_chunk_bytes == 512
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert _pty_driver_for_platform() is _DARWIN_PTY_DRIVER
+
+    # Simulate macOS XNU capping each os.read(master_fd, N) at 1,024 bytes.
+    xnu_chunks = iter([b"A" * 1_024, b"B" * 1_024, b"C" * 1_024, b"D" * 1_024, b""])
+
+    def fake_xnu_read(fd: int, size: int) -> bytes:
+        assert fd == 123
+        assert size <= _DARWIN_PTY_DRIVER.read_chunk_bytes
+        nxt = next(xnu_chunks)
+        if not nxt:
+            raise BlockingIOError
+        return nxt
+
+    monkeypatch.setattr(os, "read", fake_xnu_read)
+    data, hit_eof, err = _DARWIN_PTY_DRIVER.read_nonblocking(123)
+    assert len(data) == 4_096
+    assert data == (b"A" * 1_024 + b"B" * 1_024 + b"C" * 1_024 + b"D" * 1_024)
+    assert hit_eof is False
+    assert err is None
+
+    # Simulate kqueue delivering _on_writable before _on_readable on Darwin.
+    ops: list[tuple[str, int]] = []
+    inbound_queue = iter([b"ECHO_FIRST\r\n"])
+
+    def fake_kqueue_read(fd: int, size: int) -> bytes:
+        assert fd == 456
+        try:
+            chunk = next(inbound_queue)
+        except StopIteration as exc:
+            raise BlockingIOError from exc
+        ops.append(("read", len(chunk)))
+        return chunk
+
+    def fake_kqueue_write(fd: int, buf: collections.abc.Buffer) -> int:
+        assert fd == 456
+        raw = bytes(buf)
+        assert len(raw) <= 512
+        ops.append(("write", len(raw)))
+        return len(raw)
+
+    monkeypatch.setattr(os, "read", fake_kqueue_read)
+    monkeypatch.setattr(os, "write", fake_kqueue_write)
+
+    term = libvt.Terminal(rows=4, cols=40)
+    session = PtySession(
+        master_fd=456,
+        process=t.cast("asyncio.subprocess.Process", object()),
+        terminal=term,
+        write_high_water=0,
+        _driver=_DARWIN_PTY_DRIVER,
+    )
+    session._loop = asyncio.get_running_loop()
+    session._write_queue.append(bytearray(b"x" * 1_200))
+    session._write_buffered_bytes = 1_200
+    session._drain_event.clear()
+
+    session._on_writable()
+    assert ops == [("read", 12), ("write", 512)]
+    assert session.write_buffer_size == 688
+    assert "ECHO_FIRST" in term.committed.text
