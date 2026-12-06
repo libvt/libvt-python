@@ -1,10 +1,9 @@
-"""Render an interactive, tested libvt code-and-preview player directive.
+"""Render an interactive, searchable ``libvt`` example player directive.
 
 Registers the ``vt-player`` MyST/docutils directive (``:::{vt-player}``) which
-executes the displayed Python walkthrough against the live :mod:`libvt`
-package at build time, captures each step's real screen grid, cursor state,
-SGR cell attributes, mode flags, and decoded VT sequences, and emits
-accessible HTML paired with ``vt-player.css`` and ``vt-player.js``.
+executes the 12-example catalog in :mod:`vt_player_examples` against the live
+:mod:`libvt` package at build time and emits progressive-enhancement HTML
+paired with ``vt-player.css`` and ``vt-player.js``.
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ from __future__ import annotations
 import html
 import json
 import typing as t
-from dataclasses import dataclass
 
 from docutils import nodes
 from pygments import highlight
@@ -20,43 +18,49 @@ from pygments.formatters.html import HtmlFormatter
 from pygments.lexers.python import PythonLexer
 from sphinx.util.docutils import SphinxDirective
 
-import libvt
-from libvt.codec import explain
-from libvt.modes import Mode
-from libvt.style import AnsiColor, Color, RgbColor, Style, UnderlineStyle
+from docs._ext.vt_player_examples import (
+    DemoExample,
+    DemoStep,
+    RenderedCell,
+    TerminalFrame,
+    build_demo_catalog,
+    build_demo_recording,
+)
 
 if t.TYPE_CHECKING:
     from sphinx.application import Sphinx
     from sphinx.util.typing import ExtensionMetadata
 
-_DEMO_ROWS = 6
-_DEMO_COLS = 34
-
-_ANSI_16_CSS: tuple[str, ...] = (
-    "#1e2430",
-    "#f87171",
-    "#4ade80",
-    "#facc15",
-    "#60a5fa",
-    "#c084fc",
-    "#22d3ee",
-    "#e2e8f0",
-    "#64748b",
-    "#fca5a5",
-    "#86efac",
-    "#fde047",
-    "#93c5fd",
-    "#d8b4fe",
-    "#67e8f9",
-    "#f8fafc",
-)
-_CUBE_STEPS: tuple[int, ...] = (0, 95, 135, 175, 215, 255)
-_DEFAULT_FG = "#e6edf3"
-_DEFAULT_BG = "#11161f"
+__all__ = [
+    "DemoExample",
+    "DemoStep",
+    "RenderedCell",
+    "TerminalFrame",
+    "VtPlayerDirective",
+    "build_demo_catalog",
+    "build_demo_recording",
+    "render_catalog_html",
+    "render_player_html",
+    "setup",
+]
 
 _SVG_ATTRS = (
     'viewBox="0 0 16 16" fill="none" stroke="currentColor" '
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"'
+)
+_ICON_CARET = (
+    f'<svg class="vt-picker__caret" width="12" height="12" '
+    f'stroke-width="1.6" {_SVG_ATTRS}><path d="m4 6 4 4 4-4"/></svg>'
+)
+_ICON_SEARCH = (
+    '<svg class="vt-picker__search-icon" viewBox="0 0 16 16" width="14" '
+    'height="14" fill="none" stroke="currentColor" stroke-width="1.5" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg>'
+)
+_ICON_CLOSE = (
+    f'<svg class="vt-icon" width="14" height="14" stroke-width="1.7" '
+    f'{_SVG_ATTRS}><path d="M4 4l8 8M12 4l-8 8"/></svg>'
 )
 _ICON_COPY = (
     f'<svg class="vt-icon" width="14" height="14" stroke-width="1.5" {_SVG_ATTRS}>'
@@ -94,432 +98,6 @@ _ICON_FULLSCREEN = (
     '<path d="M6 2.5H2.5V6M10 2.5h3.5V6M6 13.5H2.5V10M10 13.5h3.5V10"/></svg>'
 )
 
-_DEMO_SOURCE = """\
-import libvt
-from libvt.modes import Mode
-
-term = libvt.Terminal(rows=6, cols=34)
-
-term.feed(
-    b"\\x1b[1;38;2;96;165;250mlibvt\\x1b[0m"
-    b" \\x1b[2mv0.0.1a7\\x1b[0m\\r\\n"
-    b"\\x1b[32m\\xe2\\x9c\\x93\\x1b[0m parser   "
-    b"\\x1b[4:3;58:2::245:158:11mready\\x1b[0m\\r\\n"
-    b"  build    \\x1b[33mrunning 40%\\x1b[0m"
-)
-
-term.feed(
-    b"\\r\\x1b[2K\\x1b[32m\\xe2\\x9c\\x93\\x1b[0m "
-    b"build    \\x1b[1;32mdone 100%\\x1b[0m"
-)
-
-term.feed(b"\\x1b[6n")
-reply = term.drain_replies()
-
-cell = term[1, 11]
-
-term.feed(
-    b"\\x1b[?2026h\\r\\n"
-    b"\\x1b[7m STATUS \\x1b[0m 2/2 checks passed"
-)
-staged = term.committed.lines
-
-term.feed(b"\\x1b[?2026l")
-committed = term.committed.lines
-
-snap = term.snapshot()"""
-
-
-@dataclass(frozen=True, slots=True)
-class RenderedCell:
-    """Single terminal cell serialized from a live ``libvt`` screen."""
-
-    text: str
-    style_css: str
-    classes: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class TerminalFrame:
-    """Captured terminal grid, cursor, and mode state for one player step."""
-
-    step: int
-    rows: int
-    cols: int
-    cursor_row: int
-    cursor_col: int
-    cursor_visible: bool
-    sync_active: bool
-    inspect_cell: tuple[int, int] | None
-    grid: tuple[tuple[RenderedCell, ...], ...]
-    lines: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class DemoStep:
-    """One interactive step of the front-page ``libvt`` walkthrough."""
-
-    index: int
-    lines: tuple[int, int]
-    call: str
-    return_type: str
-    short_tip: str
-    caption: str
-    result_json: str
-    vt_trace: tuple[tuple[str, str, str], ...]
-    frame: TerminalFrame
-
-
-@dataclass(frozen=True, slots=True)
-class DemoRecording:
-    """Complete verified recording of the front-page walkthrough."""
-
-    source: str
-    rows: int
-    cols: int
-    steps: tuple[DemoStep, ...]
-
-
-def _color_to_css(color: Color) -> str | None:
-    """Resolve a ``libvt`` color to a CSS hex/rgb string."""
-    if color is None:
-        return None
-    if isinstance(color, RgbColor):
-        return f"rgb({color.r}, {color.g}, {color.b})"
-    idx = int(color) if isinstance(color, AnsiColor) else color.index
-    if idx < 16:
-        return _ANSI_16_CSS[idx]
-    if idx < 232:
-        n = idx - 16
-        r = _CUBE_STEPS[n // 36]
-        g = _CUBE_STEPS[(n // 6) % 6]
-        b = _CUBE_STEPS[n % 6]
-        return f"rgb({r}, {g}, {b})"
-    gray = 8 + (idx - 232) * 10
-    return f"rgb({gray}, {gray}, {gray})"
-
-
-def _cell_style_css(style: Style) -> tuple[str, tuple[str, ...]]:
-    """Convert a ``libvt`` ``Style`` into inline CSS and semantic classes."""
-    decls: list[str] = []
-    classes: list[str] = []
-    fg = _color_to_css(style.fg)
-    bg = _color_to_css(style.bg)
-    if style.reverse:
-        fg, bg = (bg or _DEFAULT_BG), (fg or _DEFAULT_FG)
-    if fg is not None:
-        decls.append(f"color:{fg}")
-    if bg is not None:
-        decls.append(f"background:{bg}")
-    if style.bold:
-        classes.append("is-bold")
-    if style.dim:
-        classes.append("is-dim")
-    if style.italic:
-        classes.append("is-italic")
-    if style.strikethrough:
-        classes.append("is-strike")
-    if style.underline != UnderlineStyle.NONE:
-        classes.append(f"is-ul-{style.underline.name.lower()}")
-        ul_color = _color_to_css(style.underline_color)
-        if ul_color is not None:
-            decls.append(f"text-decoration-color:{ul_color}")
-    return ";".join(decls), tuple(classes)
-
-
-def _capture_frame(
-    term: libvt.Terminal | None,
-    *,
-    step: int,
-    inspect_cell: tuple[int, int] | None = None,
-) -> TerminalFrame:
-    """Capture the real cell grid, cursor, and sync mode from *term*."""
-    if term is None:
-        empty_row = tuple(
-            RenderedCell(text=" ", style_css="", classes=()) for _ in range(_DEMO_COLS)
-        )
-        return TerminalFrame(
-            step=step,
-            rows=_DEMO_ROWS,
-            cols=_DEMO_COLS,
-            cursor_row=0,
-            cursor_col=0,
-            cursor_visible=False,
-            sync_active=False,
-            inspect_cell=None,
-            grid=tuple(empty_row for _ in range(_DEMO_ROWS)),
-            lines=("",) * _DEMO_ROWS,
-        )
-
-    grid: list[tuple[RenderedCell, ...]] = []
-    cur = term.cursor
-    for r in range(term.rows):
-        row_cells: list[RenderedCell] = []
-        for c in range(term.cols):
-            cell = term[r, c]
-            style_css, classes = _cell_style_css(cell.style)
-            text = cell.text or " "
-            row_cells.append(
-                RenderedCell(text=text, style_css=style_css, classes=classes)
-            )
-        grid.append(tuple(row_cells))
-
-    return TerminalFrame(
-        step=step,
-        rows=term.rows,
-        cols=term.cols,
-        cursor_row=cur.row,
-        cursor_col=cur.col,
-        cursor_visible=cur.visible,
-        sync_active=term.modes.is_set(Mode.SYNCHRONIZED_OUTPUT),
-        inspect_cell=inspect_cell,
-        grid=tuple(grid),
-        lines=term.lines,
-    )
-
-
-def _trace_bytes(data: bytes) -> tuple[tuple[str, str, str], ...]:
-    """Disassemble *data* with ``libvt.codec.explain`` for step inspection."""
-    return tuple((tok.kind, tok.mnemonic, tok.summary) for tok in explain(data))
-
-
-def build_demo_recording() -> DemoRecording:
-    """Execute the front-page walkthrough on a real :class:`libvt.Terminal`."""
-    steps: list[DemoStep] = []
-
-    steps.append(
-        DemoStep(
-            index=0,
-            lines=(0, 0),
-            call="Before first call",
-            return_type="None",
-            short_tip="No Terminal created yet",
-            caption="No Terminal instance has been constructed yet.",
-            result_json=json.dumps({"terminal": None}, indent=2),
-            vt_trace=(),
-            frame=_capture_frame(None, step=0),
-        )
-    )
-
-    # Step 1: Construct Terminal(rows=6, cols=34)
-    term = libvt.Terminal(rows=_DEMO_ROWS, cols=_DEMO_COLS)
-    steps.append(
-        DemoStep(
-            index=1,
-            lines=(4, 4),
-            call="libvt.Terminal(rows=6, cols=34)",
-            return_type="Terminal",
-            short_tip="Allocate 6x34 screen buffer",
-            caption="Creates an empty 6x34 terminal screen with the cursor at (0, 0).",
-            result_json=json.dumps(
-                {
-                    "rows": term.rows,
-                    "cols": term.cols,
-                    "cursor": [term.cursor.row, term.cursor.col],
-                },
-                indent=2,
-            ),
-            vt_trace=(),
-            frame=_capture_frame(term, step=1),
-        )
-    )
-
-    # Step 2: Feed styled output with truecolor and curly underline
-    feed_1 = (
-        b"\x1b[1;38;2;96;165;250mlibvt\x1b[0m"
-        b" \x1b[2mv0.0.1a7\x1b[0m\r\n"
-        b"\x1b[32m\xe2\x9c\x93\x1b[0m parser   "
-        b"\x1b[4:3;58:2::245:158:11mready\x1b[0m\r\n"
-        b"  build    \x1b[33mrunning 40%\x1b[0m"
-    )
-    term.feed(feed_1)
-    steps.append(
-        DemoStep(
-            index=2,
-            lines=(6, 12),
-            call="term.feed(...)",
-            return_type="None",
-            short_tip="Render SGR truecolor and curly underline",
-            caption=(
-                "Parses truecolor, dim, ANSI green/yellow, and a curly RGB underline."
-            ),
-            result_json=json.dumps(
-                {
-                    "cursor": [term.cursor.row, term.cursor.col],
-                    "lines": list(term.lines[:3]),
-                },
-                indent=2,
-            ),
-            vt_trace=_trace_bytes(feed_1),
-            frame=_capture_frame(term, step=2),
-        )
-    )
-
-    # Step 3: Overwrite active line via CR + EL (2K)
-    feed_2 = b"\r\x1b[2K\x1b[32m\xe2\x9c\x93\x1b[0m build    \x1b[1;32mdone 100%\x1b[0m"
-    term.feed(feed_2)
-    steps.append(
-        DemoStep(
-            index=3,
-            lines=(14, 17),
-            call="term.feed(...)",
-            return_type="None",
-            short_tip="CR + EL erases and rewrites row 2",
-            caption=(
-                "Carriage return plus EL (CSI 2K) clears row 2 in place "
-                "for 'done 100%'."
-            ),
-            result_json=json.dumps(
-                {
-                    "cursor": [term.cursor.row, term.cursor.col],
-                    "row_2": term.lines[2],
-                },
-                indent=2,
-            ),
-            vt_trace=_trace_bytes(feed_2),
-            frame=_capture_frame(term, step=3),
-        )
-    )
-
-    # Step 4: Device Status Report query & drain_replies()
-    feed_3 = b"\x1b[6n"
-    term.feed(feed_3)
-    reply = term.drain_replies()
-    steps.append(
-        DemoStep(
-            index=4,
-            lines=(19, 20),
-            call="term.drain_replies()",
-            return_type="bytes",
-            short_tip="Read DSR cursor report reply",
-            caption=(
-                "CSI 6n queues a DSR cursor report; drain_replies() returns the bytes."
-            ),
-            result_json=json.dumps(
-                {
-                    "reply": repr(reply),
-                    "cursor_1_based": [term.cursor.row + 1, term.cursor.col + 1],
-                },
-                indent=2,
-            ),
-            vt_trace=_trace_bytes(feed_3),
-            frame=_capture_frame(term, step=4),
-        )
-    )
-
-    # Step 5: Inspect cell style at (1, 11)
-    cell = term[1, 11]
-    steps.append(
-        DemoStep(
-            index=5,
-            lines=(22, 22),
-            call="term[1, 11]",
-            return_type="Cell",
-            short_tip="Inspect cell text and curly underline",
-            caption=(
-                "Zero-based cell indexing exposes exact text, width, and SGR "
-                "attributes."
-            ),
-            result_json=json.dumps(
-                {
-                    "text": cell.text,
-                    "width": cell.width,
-                    "underline": cell.style.underline.name,
-                    "underline_color": repr(cell.style.underline_color),
-                },
-                indent=2,
-            ),
-            vt_trace=(),
-            frame=_capture_frame(term, step=5, inspect_cell=(1, 11)),
-        )
-    )
-
-    # Step 6: Enter DEC ?2026 synchronized output
-    feed_4 = b"\x1b[?2026h\r\n\x1b[7m STATUS \x1b[0m 2/2 checks passed"
-    term.feed(feed_4)
-    staged = term.committed.lines
-    steps.append(
-        DemoStep(
-            index=6,
-            lines=(24, 28),
-            call="term.committed.lines",
-            return_type="tuple[str, ...]",
-            short_tip="Stage draw inside DEC ?2026",
-            caption=(
-                "While ?2026 is active, live draws stage without changing committed."
-            ),
-            result_json=json.dumps(
-                {
-                    "sync_mode": term.modes.is_set(Mode.SYNCHRONIZED_OUTPUT),
-                    "live_row_3": term.lines[3],
-                    "committed_row_3": staged[3],
-                },
-                indent=2,
-            ),
-            vt_trace=_trace_bytes(feed_4),
-            frame=_capture_frame(term, step=6),
-        )
-    )
-
-    # Step 7: Exit DEC ?2026 to commit atomically
-    feed_5 = b"\x1b[?2026l"
-    term.feed(feed_5)
-    committed = term.committed.lines
-    steps.append(
-        DemoStep(
-            index=7,
-            lines=(30, 31),
-            call="term.committed.lines",
-            return_type="tuple[str, ...]",
-            short_tip="Exit ?2026 and commit frame",
-            caption=(
-                "Resetting ?2026 commits the staged frame atomically to committed."
-            ),
-            result_json=json.dumps(
-                {
-                    "sync_mode": term.modes.is_set(Mode.SYNCHRONIZED_OUTPUT),
-                    "committed_row_3": committed[3],
-                },
-                indent=2,
-            ),
-            vt_trace=_trace_bytes(feed_5),
-            frame=_capture_frame(term, step=7),
-        )
-    )
-
-    # Step 8: Immutable Snapshot
-    snap = term.snapshot()
-    steps.append(
-        DemoStep(
-            index=8,
-            lines=(33, 33),
-            call="term.snapshot()",
-            return_type="Snapshot",
-            short_tip="Capture immutable screen Snapshot",
-            caption=(
-                "Captures an immutable Snapshot of rows, styles, modes, and cursor."
-            ),
-            result_json=json.dumps(
-                {
-                    "rows": snap.rows,
-                    "cols": snap.cols,
-                    "cursor": [snap.cursor.row, snap.cursor.col],
-                    "lines": list(snap.lines[:4]),
-                },
-                indent=2,
-            ),
-            vt_trace=(),
-            frame=_capture_frame(term, step=8),
-        )
-    )
-
-    return DemoRecording(
-        source=_DEMO_SOURCE,
-        rows=_DEMO_ROWS,
-        cols=_DEMO_COLS,
-        steps=tuple(steps),
-    )
-
 
 def _highlight_python_lines(source: str) -> list[str]:
     """Return one Pygments-highlighted HTML fragment per line of *source*."""
@@ -535,14 +113,20 @@ def _highlight_python_lines(source: str) -> list[str]:
 def _render_frame_html(frame: TerminalFrame, *, opening: int) -> str:
     """Render one pre-computed terminal grid frame as HTML."""
     off_attr = "" if frame.step == opening else " data-off"
+    inspect_set = set(frame.inspect_cells)
     rows_html: list[str] = []
     for r, row in enumerate(frame.grid):
         cells_html: list[str] = []
-        for c, cell in enumerate(row):
+        col = 0
+        for cell in row:
             cls = ["vt-cell", *cell.classes]
-            if frame.cursor_visible and frame.cursor_row == r and frame.cursor_col == c:
+            if (
+                frame.cursor_visible
+                and frame.cursor_row == r
+                and frame.cursor_col == col
+            ):
                 cls.append("is-cursor")
-            if frame.inspect_cell == (r, c):
+            if (r, col) in inspect_set:
                 cls.append("is-inspected")
             style_attr = (
                 f' style="{html.escape(cell.style_css, quote=True)}"'
@@ -553,14 +137,17 @@ def _render_frame_html(frame: TerminalFrame, *, opening: int) -> str:
                 f'<span class="{" ".join(cls)}"{style_attr}>'
                 f"{html.escape(cell.text)}</span>"
             )
+            col += cell.span
         rows_html.append(f'<div class="vt-term__row">{"".join(cells_html)}</div>')
 
     aria_text = " | ".join(line for line in frame.lines if line) or "Empty terminal"
     sync_flag = "true" if frame.sync_active else "false"
     return (
         f'<div class="vt-term__frame" data-vt-frame="{frame.step}"'
+        f' data-size="{frame.rows}x{frame.cols}"'
         f' data-cursor="({frame.cursor_row}, {frame.cursor_col})"'
         f' data-sync="{sync_flag}"'
+        f' style="--vt-cols:{frame.cols}"'
         f' role="img" aria-label="{html.escape(aria_text, quote=True)}"'
         f"{off_attr}>"
         f'<div class="vt-term__grid">{"".join(rows_html)}</div>'
@@ -608,14 +195,158 @@ def _render_inspector_html(step: DemoStep, *, opening: int) -> str:
     )
 
 
-def render_player_html(recording: DemoRecording) -> str:
-    """Build the complete progressive-enhancement HTML for *recording*."""
-    opening = 1
-    total = len(recording.steps) - 1
-    step_by_start: dict[int, DemoStep] = {
-        step.lines[0]: step for step in recording.steps if step.index > 0
+def _serialize_frame_json(frame: TerminalFrame) -> dict[str, object]:
+    """Serialize *frame* compactly for client-side switching."""
+    inspect_set = set(frame.inspect_cells)
+    grid_rows: list[list[str | list[object]]] = []
+    for r, row in enumerate(frame.grid):
+        out_row: list[str | list[object]] = []
+        col = 0
+        for cell in row:
+            cls = list(cell.classes)
+            if (
+                frame.cursor_visible
+                and frame.cursor_row == r
+                and frame.cursor_col == col
+            ):
+                cls.append("is-cursor")
+            if (r, col) in inspect_set:
+                cls.append("is-inspected")
+            if not cell.style_css and not cls and cell.span == 1:
+                out_row.append(cell.text)
+            else:
+                out_row.append([cell.text, cell.style_css, " ".join(cls), cell.span])
+            col += cell.span
+        grid_rows.append(out_row)
+
+    aria_text = " | ".join(line for line in frame.lines if line) or "Empty terminal"
+    return {
+        "step": frame.step,
+        "rows": frame.rows,
+        "cols": frame.cols,
+        "cursor": [frame.cursor_row, frame.cursor_col],
+        "sync": frame.sync_active,
+        "aria": aria_text,
+        "grid": grid_rows,
     }
-    highlighted_lines = _highlight_python_lines(recording.source)
+
+
+def _serialize_example_json(example: DemoExample) -> dict[str, object]:
+    """Serialize *example* for client-side example switching."""
+    code_lines = _highlight_python_lines(example.source)
+    steps_payload: list[dict[str, object]] = []
+    for step in example.steps:
+        result_html = highlight(
+            step.result_json, PythonLexer(), HtmlFormatter(nowrap=True)
+        )
+        steps_payload.append(
+            {
+                "index": step.index,
+                "lines": list(step.lines),
+                "call": step.call,
+                "returnType": step.return_type,
+                "tip": step.short_tip,
+                "caption": step.caption,
+                "resultHtml": result_html,
+                "trace": [list(item) for item in step.vt_trace],
+                "frame": _serialize_frame_json(step.frame),
+            }
+        )
+    return {
+        "id": example.id,
+        "title": example.title,
+        "category": example.category,
+        "summary": example.summary,
+        "icon": example.icon,
+        "source": example.source,
+        "rows": example.rows,
+        "cols": example.cols,
+        "codeLines": code_lines,
+        "steps": steps_payload,
+    }
+
+
+def _render_picker_html(examples: tuple[DemoExample, ...], default: DemoExample) -> str:
+    """Render the searchable dropdown example picker in the player top bar."""
+    options_html: list[str] = []
+    for ex in examples:
+        selected = ex.id == default.id
+        sel_attr = "true" if selected else "false"
+        search_text = html.escape(
+            f"{ex.title} {ex.category} {ex.summary} {ex.keywords}".lower(),
+            quote=True,
+        )
+        check_hidden = "" if selected else " hidden"
+        options_html.append(
+            '<button type="button" class="vt-picker__option" role="option"'
+            f' data-vt-example-opt="{html.escape(ex.id, quote=True)}"'
+            f' data-search="{search_text}"'
+            f' aria-selected="{sel_attr}">'
+            f'<span class="vt-picker__opt-icon" aria-hidden="true">{ex.icon}</span>'
+            '<span class="vt-picker__opt-text">'
+            '<span class="vt-picker__opt-top">'
+            f'<span class="vt-picker__opt-name">{html.escape(ex.title)}</span>'
+            f'<span class="vt-picker__opt-cat">{html.escape(ex.category)}</span>'
+            "</span>"
+            f'<small class="vt-picker__opt-sum">{html.escape(ex.summary)}</small>'
+            "</span>"
+            f'<span class="vt-picker__check" aria-hidden="true"{check_hidden}>'
+            "✓</span>"
+            "</button>"
+        )
+
+    total_count = len(examples)
+    return (
+        '<div class="vt-picker-wrap">'
+        '<details class="vt-picker" data-vt-picker>'
+        '<summary class="vt-picker__trigger"'
+        f' aria-label="Example: {html.escape(default.title, quote=True)}">'
+        f'<span class="vt-picker__trigger-icon" data-vt-picker-icon>'
+        f"{default.icon}</span>"
+        f'<span class="vt-picker__trigger-title" data-vt-picker-title>'
+        f"{html.escape(default.title)}</span>"
+        f"{_ICON_CARET}"
+        "</summary>"
+        '<div class="vt-picker__panel" data-vt-picker-panel>'
+        '<div class="vt-picker__head">'
+        '<span class="vt-picker__heading">Choose an example</span>'
+        f'<span class="vt-picker__count" data-vt-picker-count>'
+        f"{total_count}</span>"
+        '<button type="button" class="vt-picker__close" data-vt-picker-close'
+        f' aria-label="Close example picker">{_ICON_CLOSE}</button>'
+        "</div>"
+        '<div class="vt-picker__search">'
+        f"{_ICON_SEARCH}"
+        '<input type="search" class="vt-picker__input" data-vt-picker-input'
+        ' placeholder="Find an example..." aria-label="Find an example"'
+        ' autocomplete="off" spellcheck="false">'
+        "</div>"
+        '<div class="vt-picker__list" role="listbox" aria-label="Examples">'
+        f"{''.join(options_html)}"
+        "</div>"
+        '<p class="vt-picker__empty" data-vt-picker-empty hidden>'
+        "No matching examples.</p>"
+        "</div>"
+        "</details>"
+        '<button type="button" class="vt-reroll"'
+        ' data-vt-random aria-label="Pick a random example"'
+        ' title="Pick a random example">'
+        '<span class="vt-reroll__die" aria-hidden="true">🎲</span>'
+        "</button>"
+        '<div class="vt-picker__scrim" data-vt-picker-scrim hidden></div>'
+        "</div>"
+    )
+
+
+def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
+    """Build complete progressive-enhancement HTML for the multi-example player."""
+    default = examples[0]
+    opening = 1
+    total = len(default.steps) - 1
+    step_by_start: dict[int, DemoStep] = {
+        step.lines[0]: step for step in default.steps if step.index > 0
+    }
+    highlighted_lines = _highlight_python_lines(default.source)
 
     code_rows: list[str] = []
     for line_no, line_html in enumerate(highlighted_lines, start=1):
@@ -638,20 +369,20 @@ def render_player_html(recording: DemoRecording) -> str:
         )
 
     frames_html = "".join(
-        _render_frame_html(step.frame, opening=opening) for step in recording.steps
+        _render_frame_html(step.frame, opening=opening) for step in default.steps
     )
     captions_html = "".join(
         f'<p class="vt-player__caption" data-vt-caption="{step.index}"'
         f"{'' if step.index == opening else ' data-off'}>"
         f"{html.escape(step.caption)}</p>"
-        for step in recording.steps
+        for step in default.steps
     )
     results_html = "".join(
-        _render_inspector_html(step, opening=opening) for step in recording.steps
+        _render_inspector_html(step, opening=opening) for step in default.steps
     )
 
     dots_html: list[str] = []
-    for step in recording.steps:
+    for step in default.steps:
         cls = ["vt-controls__dot"]
         if step.index == 0:
             cls.append("is-done")
@@ -667,32 +398,23 @@ def render_player_html(recording: DemoRecording) -> str:
             f'{cur_attr} style="left:{pct:.4f}%"></button>'
         )
 
-    opening_frame = recording.steps[opening].frame
-    plan_payload = {
-        "source": recording.source,
-        "steps": [
-            {
-                "index": step.index,
-                "lines": list(step.lines),
-                "call": step.call,
-                "tip": step.short_tip,
-            }
-            for step in recording.steps
-        ],
+    opening_frame = default.steps[opening].frame
+    catalog_payload = {
+        "defaultId": default.id,
+        "examples": [_serialize_example_json(ex) for ex in examples],
     }
-    safe_json = json.dumps(plan_payload).replace("</", "<\\/")
+    safe_json = json.dumps(catalog_payload, separators=(",", ":")).replace("</", "<\\/")
     stage_label = (
         "Walkthrough stage. Use Left and Right arrow keys to step, "
         "Home and End to jump."
     )
+    picker_html = _render_picker_html(examples, default)
 
     return (
         '<section class="vt-player" data-vt-player data-vt-rest'
-        ' aria-label="Interactive libvt terminal walkthrough">'
+        ' aria-label="Interactive libvt examples player">'
         '<div class="vt-player__bar">'
-        '<div class="vt-player__title-group">'
-        '<span class="vt-player__title">Terminal walkthrough</span>'
-        "</div>"
+        f"{picker_html}"
         '<div class="vt-player__actions">'
         '<button type="button" class="vt-btn vt-btn--text" data-vt-copy'
         ' aria-label="Copy example code">'
@@ -709,24 +431,24 @@ def render_player_html(recording: DemoRecording) -> str:
         '<div class="vt-player__code" data-vt-code>'
         '<div class="vt-code highlight">'
         '<div class="vt-code__pre" data-vt-code-scroll>'
-        f"<code>{''.join(code_rows)}</code>"
+        f"<code data-vt-code-body>{''.join(code_rows)}</code>"
         "</div></div></div>"
         '<div class="vt-player__side" data-vt-side>'
         '<div class="vt-term" data-vt-term>'
         '<div class="vt-term__chrome">'
         '<div class="vt-term__dots" aria-hidden="true">'
         "<span></span><span></span><span></span></div>"
-        f'<span class="vt-term__label">Terminal {recording.rows}x'
-        f"{recording.cols}</span>"
+        f'<span class="vt-term__label" data-vt-term-label>Terminal {default.rows}x'
+        f"{default.cols}</span>"
         '<div class="vt-term__status">'
         '<span class="vt-term__pill" data-vt-cursor-pill>'
         f"cur ({opening_frame.cursor_row}, {opening_frame.cursor_col})</span>"
         '<span class="vt-term__pill vt-term__pill--sync"'
         " data-vt-sync-pill hidden>SYNC ?2026</span>"
         "</div></div>"
-        f'<div class="vt-term__body">{frames_html}</div>'
+        f'<div class="vt-term__body" data-vt-frames>{frames_html}</div>'
         "</div>"
-        f'<div class="vt-player__captions">{captions_html}</div>'
+        f'<div class="vt-player__captions" data-vt-captions>{captions_html}</div>'
         f'<ol class="vt-inspector" data-vt-results>{results_html}</ol>'
         "</div></div>"
         '<div class="vt-controls" data-vt-controls>'
@@ -742,7 +464,7 @@ def render_player_html(recording: DemoRecording) -> str:
         '<div class="vt-controls__rail" data-vt-rail>'
         '<div class="vt-controls__track"><div class="vt-controls__line">'
         '<div class="vt-controls__fill" data-vt-fill style="width:0%"></div>'
-        f"{''.join(dots_html)}"
+        f'<div class="vt-controls__dots" data-vt-dots>{"".join(dots_html)}</div>'
         "</div></div>"
         '<div class="vt-controls__tip" data-vt-tip role="tooltip" hidden></div>'
         "</div>"
@@ -753,20 +475,25 @@ def render_player_html(recording: DemoRecording) -> str:
         ' data-vt-action="fullscreen" aria-label="Toggle full screen">'
         f"{_ICON_FULLSCREEN}</button>"
         "</div></div>"
-        f'<script type="application/json" data-vt-plan>{safe_json}</script>'
+        f'<script type="application/json" data-vt-catalog>{safe_json}</script>'
         "</section>"
     )
 
 
+def render_player_html(recording: DemoExample) -> str:
+    """Render a single *recording* or full catalog around it."""
+    return render_catalog_html((recording,))
+
+
 class VtPlayerDirective(SphinxDirective):
-    """Docutils/MyST directive emitting the tested ``libvt`` front-page player."""
+    """Docutils/MyST directive emitting the searchable ``libvt`` example player."""
 
     has_content = False
 
     def run(self) -> list[nodes.Node]:
-        """Execute the demo walkthrough and emit a raw HTML node."""
-        recording = build_demo_recording()
-        markup = render_player_html(recording)
+        """Execute the catalog examples and emit a raw HTML node."""
+        examples = build_demo_catalog()
+        markup = render_catalog_html(examples)
         return [nodes.raw("", markup, format="html")]
 
 
@@ -774,7 +501,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     """Register the ``vt-player`` directive with Sphinx."""
     app.add_directive("vt-player", VtPlayerDirective)
     return {
-        "version": "0.1.0",
+        "version": "0.2.0",
         "parallel_read_safe": True,
         "parallel_write_safe": True,
     }

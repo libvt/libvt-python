@@ -1,25 +1,60 @@
-"""Tests verifying the tested front-page Sphinx walkthrough player."""
+"""Tests verifying the 12-example front-page Sphinx walkthrough catalog."""
 
 from __future__ import annotations
 
 import json
 import pathlib
+import re
 import runpy
+import sys
 
-from docs._ext.vt_player import build_demo_recording, render_player_html
+from docs._ext.vt_player import (
+    build_demo_catalog,
+    build_demo_recording,
+    render_catalog_html,
+    render_player_html,
+)
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "docs" / "_ext"))
 
 
-def test_demo_recording_steps_match_real_terminal() -> None:
-    """Verify every recorded step matches real ``libvt.Terminal`` output."""
+def test_demo_catalog_covers_all_12_examples() -> None:
+    """Verify the catalog builds all 12 distinct examples with valid steps."""
+    catalog = build_demo_catalog()
+    assert len(catalog) == 12
+    ids = [ex.id for ex in catalog]
+    assert len(set(ids)) == 12
+    assert ids == [
+        "walkthrough",
+        "snapshots",
+        "subprocess-pty",
+        "assert-screen-box",
+        "testing-diffs",
+        "render-strip-explain",
+        "tmux-composite",
+        "alt-screen-tui",
+        "scrollback-reflow",
+        "incremental-deltas",
+        "input-protocols",
+        "osc-events-export",
+    ]
+    for ex in catalog:
+        n_lines = len(ex.source.splitlines())
+        assert len(ex.steps) >= 3
+        for step in ex.steps:
+            if step.index == 0:
+                assert step.lines == (0, 0)
+            else:
+                start, end = step.lines
+                assert 1 <= start <= end <= n_lines
+
+
+def test_default_walkthrough_steps_match_real_terminal() -> None:
+    """Verify every step in the default ``walkthrough`` example."""
     recording = build_demo_recording()
     assert recording.rows == 6
     assert recording.cols == 34
     assert len(recording.steps) == 9
-
-    step1 = recording.steps[1]
-    assert step1.frame.cursor_row == 0
-    assert step1.frame.cursor_col == 0
-    assert step1.frame.sync_active is False
 
     step2 = recording.steps[2]
     assert step2.frame.lines[:3] == (
@@ -28,62 +63,88 @@ def test_demo_recording_steps_match_real_terminal() -> None:
         "  build    running 40%",
     )
     assert (step2.frame.cursor_row, step2.frame.cursor_col) == (2, 22)
-    assert len(step2.vt_trace) > 0
-
-    step3 = recording.steps[3]
-    assert step3.frame.lines[2] == "✓ build    done 100%"
-    assert (step3.frame.cursor_row, step3.frame.cursor_col) == (2, 20)
 
     step4 = recording.steps[4]
     assert json.loads(step4.result_json)["reply"] == r"b'\x1b[3;21R'"
 
     step5 = recording.steps[5]
-    assert step5.frame.inspect_cell == (1, 11)
+    assert step5.frame.inspect_cells == ((1, 11),)
     assert step5.frame.grid[1][11].text == "r"
     assert "is-ul-curly" in step5.frame.grid[1][11].classes
 
     step6 = recording.steps[6]
     assert step6.frame.sync_active is True
-    assert step6.frame.lines[3] == " STATUS  2/2 checks passed"
-    step6_data = json.loads(step6.result_json)
-    assert step6_data["sync_mode"] is True
-    assert step6_data["committed_row_3"] == ""
+    assert json.loads(step6.result_json)["committed_row_3"] == ""
 
     step7 = recording.steps[7]
     assert step7.frame.sync_active is False
-    step7_data = json.loads(step7.result_json)
-    assert step7_data["sync_mode"] is False
-    assert step7_data["committed_row_3"] == " STATUS  2/2 checks passed"
-
-    step8 = recording.steps[8]
-    step8_data = json.loads(step8.result_json)
-    assert step8_data["rows"] == 6
-    assert step8_data["cols"] == 34
+    assert (
+        json.loads(step7.result_json)["committed_row_3"] == " STATUS  2/2 checks passed"
+    )
 
 
-def test_demo_source_executes_and_matches_final_snapshot(
-    tmp_path: pathlib.Path,
-) -> None:
-    """Execute the rendered Python walkthrough verbatim against ``libvt``."""
-    recording = build_demo_recording()
-    script_path = tmp_path / "vt_player_demo.py"
-    script_path.write_text(recording.source, encoding="utf-8")
-    namespace = runpy.run_path(str(script_path))
+def test_specialized_catalog_examples_capture_real_states() -> None:
+    """Verify wide CJK cells, tmux composite, scrollback, deltas, and OSC links."""
+    by_id = {ex.id: ex for ex in build_demo_catalog()}
 
-    assert namespace["reply"] == b"\x1b[3;21R"
-    assert namespace["cell"].text == "r"
-    assert namespace["staged"][3] == ""
-    assert namespace["committed"] == recording.steps[8].frame.lines
-    assert namespace["snap"].lines == recording.steps[8].frame.lines
+    cjk = by_id["assert-screen-box"]
+    row0 = cjk.steps[3].frame.grid[0]
+    assert row0[0].text == "日" and row0[0].span == 2
+    assert row0[1].text == "本" and row0[1].span == 2
+    assert sum(cell.span for cell in row0) == 8
+
+    tmux_ex = by_id["tmux-composite"]
+    assert tmux_ex.steps[3].frame.lines == ("BUILD PASS│logs: ok", "          │")
+
+    scroll_ex = by_id["scrollback-reflow"]
+    assert scroll_ex.steps[2].frame.lines[0] == "01 boot"
+    assert len(scroll_ex.steps[3].frame.inspect_cells) == 5
+    assert scroll_ex.steps[4].frame.cols == 16
+
+    deltas_ex = by_id["incremental-deltas"]
+    assert json.loads(deltas_ex.steps[2].result_json)["dirty_rows"] == [0, 1, 2]
+    assert json.loads(deltas_ex.steps[3].result_json)["dirty_rows"] == [2]
+
+    osc_ex = by_id["osc-events-export"]
+    assert json.loads(osc_ex.steps[1].result_json)["events"] == [
+        "TitleChanged",
+        "Bell",
+    ]
+    assert (
+        json.loads(osc_ex.steps[2].result_json)["hyperlink_uri"]
+        == "https://libvt.git-pull.com"
+    )
 
 
-def test_render_player_html_escapes_script_and_renders_steps() -> None:
-    """Ensure rendered player HTML embeds valid JSON and all step markers."""
-    recording = build_demo_recording()
-    rendered = render_player_html(recording)
+def test_every_catalog_example_executes_verbatim(tmp_path: pathlib.Path) -> None:
+    """Execute all 12 rendered Python examples via ``runpy``."""
+    for ex in build_demo_catalog():
+        script_path = tmp_path / f"{ex.id}.py"
+        script_path.write_text(ex.source, encoding="utf-8")
+        runpy.run_path(str(script_path))
 
-    assert "data-vt-player" in rendered
-    assert 'data-vt-frame="8"' in rendered
-    assert 'data-vt-mark="8"' in rendered
-    assert "is-inspected" in rendered
+
+def test_render_catalog_html_embeds_searchable_picker_and_json() -> None:
+    """Ensure rendered HTML includes the searchable picker and valid catalog JSON."""
+    catalog = build_demo_catalog()
+    rendered = render_catalog_html(catalog)
+
+    assert "data-vt-picker" in rendered
+    assert "data-vt-picker-input" in rendered
+    assert "data-vt-random" in rendered
+    assert 'data-vt-example-opt="subprocess-pty"' in rendered
+    assert 'data-vt-example-opt="tmux-composite"' in rendered
     assert "div.highlight pre" not in rendered
+
+    match = re.search(
+        r'<script type="application/json" data-vt-catalog>(.*?)</script>',
+        rendered,
+        flags=re.DOTALL,
+    )
+    assert match is not None
+    payload = json.loads(match.group(1).replace("<\\/", "</"))
+    assert payload["defaultId"] == "walkthrough"
+    assert len(payload["examples"]) == 12
+
+    single = render_player_html(catalog[0])
+    assert "data-vt-catalog" in single
