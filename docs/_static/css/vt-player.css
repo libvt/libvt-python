@@ -140,7 +140,7 @@ html.no-js .vt-player .vt-inspector__item {
 .vt-picker-wrap {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.55rem;
   flex: 1 1 15rem;
   min-width: 0;
 }
