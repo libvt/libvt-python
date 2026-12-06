@@ -46,7 +46,9 @@ conf = merge_sphinx_config(
             " before 1.0."
         ),
     },
-    html_favicon="_static/img/libvt.svg",
+    html_favicon="_static/brand/favicon.ico",
+    ogp_image="_static/brand/opengraph-light.png",
+    ogp_image_alt="libvt for Python",
     html_css_files=["css/libvt.css"],
     sphinx_font_preload=[
         *DEFAULT_SPHINX_FONT_PRELOAD,
@@ -62,4 +64,8 @@ conf = merge_sphinx_config(
     ],
 )
 conf.setdefault("autodoc_default_options", {})["private-members"] = False
+conf["html_context"] = {
+    **conf.get("html_context", {}),
+    "brand_twitter_image": f"{about['__docs__']}/_static/brand/twitter-light.png",
+}
 globals().update(conf)

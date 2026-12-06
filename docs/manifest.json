@@ -2,17 +2,29 @@
   "name": "libvt",
   "short_name": "libvt",
   "description": "Pure-Python virtual terminal emulator and streaming VT parser",
-  "theme_color": "#0f766e",
-  "background_color": "#ffffff",
+  "theme_color": "#3572A5",
+  "background_color": "#fff",
   "display": "browser",
-  "Scope": "https://libvt.git-pull.com/",
   "start_url": "https://libvt.git-pull.com/",
   "icons": [
     {
-      "src": "_static/img/libvt.svg",
-      "sizes": "any",
-      "type": "image/svg+xml"
+      "src": "_static/brand/logo-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "_static/brand/logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "_static/brand/maskable-512-light.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ],
-  "splash_pages": null
+  "scope": "/"
 }
