@@ -217,6 +217,9 @@ class PtySession(_SessionCore):
     :meth:`paste`, :meth:`send_line`, and synchronous terminal query
     auto-replies share a single bounded FIFO queue drained via
     ``loop.add_writer``, paired with :meth:`drain` for high-water backpressure.
+    Before writing, queued turns drain ready inbound output first and pace
+    writes for the host POSIX PTY discipline so large bursts keep cooked echoes
+    intact alongside child output.
 
     Attributes
     ----------
