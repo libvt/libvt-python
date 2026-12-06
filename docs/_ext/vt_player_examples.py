@@ -138,6 +138,7 @@ class RenderedCell:
     style_css: str
     classes: tuple[str, ...]
     span: int = 1
+    hyperlink: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,12 +293,18 @@ def _capture_frame(
             span = 2 if cell.width == 2 else 1
             if span == 2:
                 classes = (*classes, "is-wide")
+            hyperlink_uri: str | None = None
+            if cell.hyperlink is not None and cell.hyperlink.uri.startswith(
+                ("http://", "https://")
+            ):
+                hyperlink_uri = cell.hyperlink.uri
             row_cells.append(
                 RenderedCell(
                     text=cell.text or " ",
                     style_css=style_css,
                     classes=classes,
                     span=span,
+                    hyperlink=hyperlink_uri,
                 )
             )
         grid.append(tuple(row_cells))

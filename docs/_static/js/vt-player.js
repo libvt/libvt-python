@@ -149,7 +149,9 @@
         "|" +
         (cell.getAttribute("style") || "") +
         "|" +
-        cls
+        cls +
+        "|" +
+        (cell.getAttribute("href") || "")
       );
     }
 
@@ -627,16 +629,23 @@
             var rowEl = document.createElement("div");
             rowEl.className = "vt-term__row";
             row.forEach(function (cell) {
-              var spanEl = document.createElement("span");
+              var hasLink = typeof cell !== "string" && Boolean(cell[4]);
+              var cellEl = document.createElement(hasLink ? "a" : "span");
               if (typeof cell === "string") {
-                spanEl.className = "vt-cell";
-                spanEl.textContent = cell;
+                cellEl.className = "vt-cell";
+                cellEl.textContent = cell;
               } else {
-                spanEl.textContent = cell[0];
-                if (cell[1]) spanEl.setAttribute("style", cell[1]);
-                spanEl.className = cell[2] ? "vt-cell " + cell[2] : "vt-cell";
+                cellEl.textContent = cell[0];
+                if (cell[1]) cellEl.setAttribute("style", cell[1]);
+                cellEl.className = cell[2] ? "vt-cell " + cell[2] : "vt-cell";
+                if (hasLink) {
+                  cellEl.setAttribute("href", cell[4]);
+                  cellEl.setAttribute("target", "_blank");
+                  cellEl.setAttribute("rel", "noopener noreferrer");
+                  cellEl.setAttribute("title", cell[4]);
+                }
               }
-              rowEl.appendChild(spanEl);
+              rowEl.appendChild(cellEl);
             });
             gridEl.appendChild(rowEl);
           });

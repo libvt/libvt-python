@@ -119,6 +119,10 @@ def test_specialized_catalog_examples_capture_real_states() -> None:
         json.loads(osc_ex.steps[2].result_json)["hyperlink_uri"]
         == "https://libvt.git-pull.com"
     )
+    osc_row = osc_ex.steps[2].frame.grid[0]
+    for c in range(10):
+        assert osc_row[c].hyperlink == "https://libvt.git-pull.com"
+    assert osc_row[10].hyperlink is None
 
 
 def test_every_catalog_example_executes_verbatim(tmp_path: pathlib.Path) -> None:
@@ -169,6 +173,13 @@ def test_render_catalog_html_embeds_searchable_picker_and_json() -> None:
 
     single = render_player_html(catalog[0])
     assert "data-vt-catalog" in single
+
+    osc_single = render_player_html(catalog[-1])
+    assert (
+        '<a class="vt-cell is-inspected is-link" href="https://libvt.git-pull.com"'
+        in osc_single
+    )
+    assert '"https://libvt.git-pull.com"' in match.group(1)
 
 
 def test_no_flicker_head_injection_targets_player_pages_only() -> None:

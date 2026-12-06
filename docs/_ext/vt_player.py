@@ -129,15 +129,26 @@ def _render_frame_html(frame: TerminalFrame, *, opening: int) -> str:
                 cls.append("is-cursor")
             if (r, col) in inspect_set:
                 cls.append("is-inspected")
+            if cell.hyperlink:
+                cls.append("is-link")
             style_attr = (
                 f' style="{html.escape(cell.style_css, quote=True)}"'
                 if cell.style_css
                 else ""
             )
-            cells_html.append(
-                f'<span class="{" ".join(cls)}"{style_attr}>'
-                f"{html.escape(cell.text)}</span>"
-            )
+            class_attr = " ".join(cls)
+            text_html = html.escape(cell.text)
+            if cell.hyperlink:
+                href_attr = html.escape(cell.hyperlink, quote=True)
+                cells_html.append(
+                    f'<a class="{class_attr}" href="{href_attr}" target="_blank"'
+                    f' rel="noopener noreferrer" title="{href_attr}"{style_attr}>'
+                    f"{text_html}</a>"
+                )
+            else:
+                cells_html.append(
+                    f'<span class="{class_attr}"{style_attr}>{text_html}</span>'
+                )
             col += cell.span
         rows_html.append(f'<div class="vt-term__row">{"".join(cells_html)}</div>')
 
@@ -213,7 +224,18 @@ def _serialize_frame_json(frame: TerminalFrame) -> dict[str, object]:
                 cls.append("is-cursor")
             if (r, col) in inspect_set:
                 cls.append("is-inspected")
-            if not cell.style_css and not cls and cell.span == 1:
+            if cell.hyperlink:
+                cls.append("is-link")
+                out_row.append(
+                    [
+                        cell.text,
+                        cell.style_css,
+                        " ".join(cls),
+                        cell.span,
+                        cell.hyperlink,
+                    ]
+                )
+            elif not cell.style_css and not cls and cell.span == 1:
                 out_row.append(cell.text)
             else:
                 out_row.append([cell.text, cell.style_css, " ".join(cls), cell.span])
