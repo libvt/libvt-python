@@ -139,8 +139,21 @@ def test_render_catalog_html_embeds_searchable_picker_and_json() -> None:
     assert "data-vt-random" in rendered
     assert 'data-vt-example-opt="subprocess-pty"' in rendered
     assert 'data-vt-example-opt="tmux-composite"' in rendered
-    assert "vt-btn__label-slot" in rendered
-    assert "vt-btn__sizer" in rendered
+    assert 'data-vt-line-step="2"' in rendered
+    assert "vt-btn--play" in rendered
+    assert "<span data-vt-play-label>Play</span>" in rendered
+    assert (
+        '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>' not in rendered
+    )
+    assert "<span data-vt-copy-label>Copy</span>" in rendered
+    assert (
+        '<span class="vt-btn__sizer" aria-hidden="true">Show preview</span>' in rendered
+    )
+    assert 'data-vt-frame="8" data-size="6x34"' in rendered
+    assert 'data-vt-frame="1" data-size="6x34"' in rendered
+    assert re.search(r'data-vt-frame="1"[^>]*data-off', rendered)
+    assert not re.search(r'data-vt-frame="8"[^>]*data-off', rendered)
+    assert 'data-vt-count aria-live="polite">8/8</span>' in rendered
     assert '<span class="vt-player__end" hidden></span></section>' in rendered
     assert "div.highlight pre" not in rendered
 

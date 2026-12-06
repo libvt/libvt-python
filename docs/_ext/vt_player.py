@@ -342,16 +342,24 @@ def _render_picker_html(examples: tuple[DemoExample, ...], default: DemoExample)
 def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
     """Build complete progressive-enhancement HTML for the multi-example player."""
     default = examples[0]
-    opening = 1
     total = len(default.steps) - 1
+    opening = total
     step_by_start: dict[int, DemoStep] = {
         step.lines[0]: step for step in default.steps if step.index > 0
+    }
+    step_by_line: dict[int, int] = {
+        line_no: step.index
+        for step in default.steps
+        if step.index > 0
+        for line_no in range(step.lines[0], step.lines[1] + 1)
     }
     highlighted_lines = _highlight_python_lines(default.source)
 
     code_rows: list[str] = []
     for line_no, line_html in enumerate(highlighted_lines, start=1):
         step = step_by_start.get(line_no)
+        line_step = step_by_line.get(line_no)
+        step_attr = f' data-vt-line-step="{line_step}"' if line_step is not None else ""
         if step is not None:
             tip_attr = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
             gutter = (
@@ -363,7 +371,7 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
             gutter = '<span class="vt-code__blank" aria-hidden="true"></span>'
         inner = line_html or "&nbsp;"
         code_rows.append(
-            f'<div class="vt-code__line" data-vt-line="{line_no}">'
+            f'<div class="vt-code__line" data-vt-line="{line_no}"{step_attr}>'
             f'<span class="vt-code__gutter">{gutter}</span>'
             f'<span class="vt-code__src">{inner}</span>'
             "</div>"
@@ -385,12 +393,12 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
     dots_html: list[str] = []
     for step in default.steps:
         cls = ["vt-controls__dot"]
-        if step.index == 0:
+        if step.index < opening:
             cls.append("is-done")
         elif step.index == opening:
             cls.append("is-rest")
         cur_attr = ' aria-current="step"' if step.index == opening else ""
-        pct = (step.index / total) * 100
+        pct = (step.index / total) * 100 if total > 0 else 0.0
         dot_label = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
         dots_html.append(
             f'<button type="button" class="{" ".join(cls)}"'
@@ -400,6 +408,8 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
         )
 
     opening_frame = default.steps[opening].frame
+    sync_hidden = "" if opening_frame.sync_active else " hidden"
+    fill_pct = "100%" if total > 0 else "0%"
     catalog_payload = {
         "defaultId": default.id,
         "examples": [_serialize_example_json(ex) for ex in examples],
@@ -419,11 +429,7 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
         '<div class="vt-player__actions">'
         '<button type="button" class="vt-btn vt-btn--text" data-vt-copy'
         ' aria-label="Copy example code">'
-        f"{_ICON_COPY}"
-        '<span class="vt-btn__label-slot">'
-        '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>'
-        "<span data-vt-copy-label>Copy</span>"
-        "</span>"
+        f"{_ICON_COPY}<span data-vt-copy-label>Copy</span>"
         "</button>"
         '<button type="button" class="vt-btn vt-btn--text" data-vt-toggle-preview'
         ' aria-pressed="false">'
@@ -448,13 +454,13 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
         '<div class="vt-term__chrome">'
         '<div class="vt-term__dots" aria-hidden="true">'
         "<span></span><span></span><span></span></div>"
-        f'<span class="vt-term__label" data-vt-term-label>Terminal {default.rows}x'
-        f"{default.cols}</span>"
+        '<span class="vt-term__label" data-vt-term-label>'
+        f"Terminal {opening_frame.rows}x{opening_frame.cols}</span>"
         '<div class="vt-term__status">'
         '<span class="vt-term__pill" data-vt-cursor-pill>'
         f"cur ({opening_frame.cursor_row}, {opening_frame.cursor_col})</span>"
         '<span class="vt-term__pill vt-term__pill--sync"'
-        " data-vt-sync-pill hidden>SYNC ?2026</span>"
+        f" data-vt-sync-pill{sync_hidden}>SYNC ?2026</span>"
         "</div></div>"
         f'<div class="vt-term__body" data-vt-frames>{frames_html}</div>'
         "</div>"
@@ -463,9 +469,14 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
         "</div></div>"
         '<div class="vt-controls" data-vt-controls>'
         '<div class="vt-controls__transport">'
-        '<button type="button" class="vt-btn vt-btn--icon" data-vt-action="play"'
+        '<button type="button" class="vt-btn vt-btn--play" data-vt-action="play"'
         ' data-state="play" aria-label="Play walkthrough">'
-        f"{_ICON_PLAY}{_ICON_PAUSE}{_ICON_REPLAY}</button>"
+        f"{_ICON_PLAY}{_ICON_PAUSE}{_ICON_REPLAY}"
+        '<span class="vt-btn__label-slot">'
+        '<span class="vt-btn__sizer" aria-hidden="true">Replay</span>'
+        "<span data-vt-play-label>Play</span>"
+        "</span>"
+        "</button>"
         '<button type="button" class="vt-btn vt-btn--icon" data-vt-action="back"'
         f' aria-label="Previous step">{_ICON_BACK}</button>'
         '<button type="button" class="vt-btn vt-btn--icon" data-vt-action="forward"'
@@ -473,7 +484,7 @@ def render_catalog_html(examples: tuple[DemoExample, ...]) -> str:
         "</div>"
         '<div class="vt-controls__rail" data-vt-rail>'
         '<div class="vt-controls__track"><div class="vt-controls__line">'
-        '<div class="vt-controls__fill" data-vt-fill style="width:0%"></div>'
+        f'<div class="vt-controls__fill" data-vt-fill style="width:{fill_pct}"></div>'
         f'<div class="vt-controls__dots" data-vt-dots>{"".join(dots_html)}</div>'
         "</div></div>"
         '<div class="vt-controls__tip" data-vt-tip role="tooltip" hidden></div>'

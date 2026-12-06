@@ -60,6 +60,7 @@
     controllers.set(root, ac);
 
     var stage = root.querySelector("[data-vt-stage]");
+    var codeWrap = root.querySelector(".vt-code");
     var codeScroll = root.querySelector("[data-vt-code-scroll]");
     var codeBody = root.querySelector("[data-vt-code-body]");
     var framesWrap = root.querySelector("[data-vt-frames]");
@@ -74,6 +75,7 @@
     var cursorPill = root.querySelector("[data-vt-cursor-pill]");
     var syncPill = root.querySelector("[data-vt-sync-pill]");
     var playBtn = root.querySelector('[data-vt-action="play"]');
+    var playLabel = root.querySelector("[data-vt-play-label]");
     var backBtn = root.querySelector('[data-vt-action="back"]');
     var forwardBtn = root.querySelector('[data-vt-action="forward"]');
     var fsBtn = root.querySelector('[data-vt-action="fullscreen"]');
@@ -111,14 +113,77 @@
     var timer = null;
     var copyTimer = null;
     var rollTimer = null;
+    var flashTimer = null;
+    var lastRenderedExampleId = null;
+    var lastRenderedStep = null;
+    var lastRenderedRest = true;
     var canHover = supportsHover();
 
     var state = {
-      step: 1,
+      step: total,
       hover: null,
       playing: false,
       rest: true,
     };
+
+    function clearChangedCells() {
+      if (flashTimer !== null) {
+        clearTimeout(flashTimer);
+        flashTimer = null;
+      }
+      if (!framesWrap) return;
+      framesWrap
+        .querySelectorAll(".vt-cell.is-changed")
+        .forEach(function (cell) {
+          cell.classList.remove("is-changed");
+        });
+    }
+
+    function cellSignature(cell) {
+      var cls = cell.className
+        .replace(/\bis-(?:cursor|changed)\b/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return (
+        (cell.textContent || "") +
+        "|" +
+        (cell.getAttribute("style") || "") +
+        "|" +
+        cls
+      );
+    }
+
+    function flashChangedCells(prevIdx, nextIdx) {
+      clearChangedCells();
+      if (!framesWrap) return;
+      var prevFrame = frames.find(function (el) {
+        return Number(el.dataset.vtFrame) === prevIdx;
+      });
+      var nextFrame = frames.find(function (el) {
+        return Number(el.dataset.vtFrame) === nextIdx;
+      });
+      if (!prevFrame || !nextFrame) return;
+
+      var prevRows = prevFrame.querySelectorAll(".vt-term__row");
+      var nextRows = nextFrame.querySelectorAll(".vt-term__row");
+      var anyChanged = false;
+      for (var r = 0; r < nextRows.length; r += 1) {
+        var prevCells = prevRows[r]
+          ? prevRows[r].querySelectorAll(".vt-cell")
+          : null;
+        var nextCells = nextRows[r].querySelectorAll(".vt-cell");
+        for (var c = 0; c < nextCells.length; c += 1) {
+          var pCell = prevCells ? prevCells[c] : null;
+          if (!pCell || cellSignature(pCell) !== cellSignature(nextCells[c])) {
+            nextCells[c].classList.add("is-changed");
+            anyChanged = true;
+          }
+        }
+      }
+      if (anyChanged) {
+        flashTimer = setTimeout(clearChangedCells, 480);
+      }
+    }
 
     function stop() {
       state.playing = false;
@@ -133,6 +198,7 @@
       if (stepCtrl) stepCtrl.abort();
       if (copyTimer !== null) clearTimeout(copyTimer);
       if (rollTimer !== null) clearTimeout(rollTimer);
+      if (flashTimer !== null) clearTimeout(flashTimer);
     });
 
     function shownStep() {
@@ -196,6 +262,14 @@
       var stepInfo = steps[shown];
       var range = !rest && stepInfo ? stepInfo.lines : [0, 0];
 
+      var prevExampleId = lastRenderedExampleId;
+      var prevStep = lastRenderedStep;
+      var prevRest = lastRenderedRest;
+
+      if (codeWrap) {
+        codeWrap.classList.toggle("is-stepping", !rest);
+      }
+
       frames.forEach(function (el) {
         var isCurrent = Number(el.dataset.vtFrame) === shown;
         el.toggleAttribute("data-off", !isCurrent);
@@ -211,6 +285,20 @@
           }
         }
       });
+
+      if (
+        prevExampleId === currentExample.id &&
+        !prevRest &&
+        prevStep !== null &&
+        prevStep !== shown
+      ) {
+        flashChangedCells(prevStep, shown);
+      } else {
+        clearChangedCells();
+      }
+      lastRenderedExampleId = currentExample.id;
+      lastRenderedStep = shown;
+      lastRenderedRest = rest;
 
       captions.forEach(function (el) {
         el.toggleAttribute("data-off", Number(el.dataset.vtCaption) !== shown);
@@ -252,7 +340,7 @@
       });
 
       if (fill) {
-        var pct = rest || total === 0 ? 0 : (shown / total) * 100;
+        var pct = total === 0 ? 0 : rest ? 100 : (shown / total) * 100;
         fill.style.width = pct.toFixed(4) + "%";
       }
 
@@ -267,6 +355,14 @@
             ? "replay"
             : "play";
         playBtn.dataset.state = playState;
+        if (playLabel) {
+          playLabel.textContent =
+            playState === "pause"
+              ? "Pause"
+              : playState === "replay"
+                ? "Replay"
+                : "Play";
+        }
         playBtn.setAttribute(
           "aria-label",
           playState === "pause"
@@ -325,11 +421,10 @@
         return;
       }
       state.hover = null;
-      if (state.rest) {
-        state.rest = false;
-      } else if (state.step >= total) {
-        state.step = 1;
+      if (state.rest || state.step >= total) {
+        state.step = Math.min(1, total);
       }
+      state.rest = false;
       state.playing = true;
       render(true);
       tick();
@@ -339,6 +434,46 @@
       if (stepCtrl) stepCtrl.abort();
       stepCtrl = new AbortController();
       var exSignal = stepCtrl.signal;
+
+      function setLineGroupHover(stepIdx, hovered) {
+        lines.forEach(function (lineEl) {
+          if (Number(lineEl.dataset.vtLineStep) === stepIdx) {
+            lineEl.classList.toggle("is-line-hover", hovered);
+          }
+        });
+      }
+
+      lines.forEach(function (lineEl) {
+        var rawStep = lineEl.dataset.vtLineStep;
+        if (!rawStep) return;
+        var idx = Number(rawStep);
+        lineEl.addEventListener(
+          "click",
+          function (event) {
+            if (event.target.closest(".vt-code__step")) return;
+            var sel = window.getSelection ? window.getSelection() : null;
+            if (sel && !sel.isCollapsed) return;
+            go(idx, false);
+          },
+          { signal: exSignal },
+        );
+        if (canHover) {
+          lineEl.addEventListener(
+            "mouseenter",
+            function () {
+              setLineGroupHover(idx, true);
+            },
+            { signal: exSignal },
+          );
+          lineEl.addEventListener(
+            "mouseleave",
+            function () {
+              setLineGroupHover(idx, false);
+            },
+            { signal: exSignal },
+          );
+        }
+      });
 
       stepBtns.forEach(function (btn) {
         var idx = Number(btn.dataset.vtStepBtn);
@@ -412,10 +547,18 @@
     }
 
     function renderExampleDom(example) {
+      var exSteps = example.steps || [];
+      var exTotal = Math.max(0, exSteps.length - 1);
+      var exDenom = Math.max(1, exTotal);
       var stepByStart = new Map();
-      example.steps.forEach(function (st) {
+      var stepByLine = new Map();
+      exSteps.forEach(function (st) {
         if (st.index > 0 && st.lines && st.lines[0] > 0) {
           stepByStart.set(st.lines[0], st);
+          var endLine = st.lines[1] || st.lines[0];
+          for (var ln = st.lines[0]; ln <= endLine; ln += 1) {
+            stepByLine.set(ln, st.index);
+          }
         }
       });
 
@@ -426,6 +569,10 @@
           var lineEl = document.createElement("div");
           lineEl.className = "vt-code__line";
           lineEl.dataset.vtLine = String(lineNo);
+          var lineStep = stepByLine.get(lineNo);
+          if (lineStep !== undefined) {
+            lineEl.dataset.vtLineStep = String(lineStep);
+          }
 
           var gutter = document.createElement("span");
           gutter.className = "vt-code__gutter";
@@ -468,7 +615,7 @@
           frameEl.style.setProperty("--vt-cols", String(fr.cols));
           frameEl.setAttribute("role", "img");
           frameEl.setAttribute("aria-label", fr.aria || "Terminal");
-          if (fr.step !== 1) frameEl.setAttribute("data-off", "");
+          if (fr.step !== exTotal) frameEl.setAttribute("data-off", "");
 
           var gridEl = document.createElement("div");
           gridEl.className = "vt-term__grid";
@@ -501,7 +648,7 @@
           p.className = "vt-player__caption";
           p.dataset.vtCaption = String(st.index);
           p.textContent = st.caption;
-          if (st.index !== 1) p.setAttribute("data-off", "");
+          if (st.index !== exTotal) p.setAttribute("data-off", "");
           captionsWrap.appendChild(p);
         });
       }
@@ -512,7 +659,7 @@
           var li = document.createElement("li");
           li.className = "vt-inspector__item";
           li.dataset.vtResult = String(st.index);
-          if (st.index === 1) li.setAttribute("aria-current", "step");
+          if (st.index === exTotal) li.setAttribute("aria-current", "step");
           else li.setAttribute("data-off", "");
 
           var head = document.createElement("div");
@@ -584,17 +731,16 @@
 
       if (dotsWrap) {
         dotsWrap.innerHTML = "";
-        var exTotal = Math.max(1, example.steps.length - 1);
         example.steps.forEach(function (st) {
           var dot = document.createElement("button");
           dot.type = "button";
           dot.className = "vt-controls__dot";
-          if (st.index === 0) dot.classList.add("is-done");
-          else if (st.index === 1) dot.classList.add("is-rest");
+          if (st.index < exTotal) dot.classList.add("is-done");
+          else if (st.index === exTotal) dot.classList.add("is-rest");
           dot.dataset.vtMark = String(st.index);
           dot.setAttribute("aria-label", "Step " + st.index + ": " + st.tip);
-          if (st.index === 1) dot.setAttribute("aria-current", "step");
-          dot.style.left = ((st.index / exTotal) * 100).toFixed(4) + "%";
+          if (st.index === exTotal) dot.setAttribute("aria-current", "step");
+          dot.style.left = ((st.index / exDenom) * 100).toFixed(4) + "%";
           dotsWrap.appendChild(dot);
         });
       }
@@ -618,7 +764,13 @@
         pickerTrigger.setAttribute("aria-label", "Example: " + example.title);
       }
       if (termLabel) {
-        termLabel.textContent = "Terminal " + example.rows + "x" + example.cols;
+        var openFr =
+          example.steps && example.steps.length
+            ? example.steps[example.steps.length - 1].frame
+            : null;
+        termLabel.textContent = openFr
+          ? "Terminal " + openFr.rows + "x" + openFr.cols
+          : "Terminal " + example.rows + "x" + example.cols;
       }
       pickerOptions.forEach(function (opt) {
         var selected = opt.dataset.vtExampleOpt === example.id;
@@ -639,7 +791,10 @@
         renderExampleDom(currentExample);
       }
       updatePickerSelection(currentExample);
-      state.step = Math.min(1, total);
+      lastRenderedExampleId = null;
+      lastRenderedStep = null;
+      lastRenderedRest = true;
+      state.step = total;
       state.hover = null;
       state.rest = true;
       hideTip();
@@ -834,11 +989,9 @@
         "click",
         function () {
           clearRolling();
-          if (!prefersReducedMotion()) {
-            void diceBtn.offsetWidth;
-            diceBtn.classList.add("vt-reroll--rolling");
-            rollTimer = setTimeout(clearRolling, 420);
-          }
+          void diceBtn.offsetWidth;
+          diceBtn.classList.add("vt-reroll--rolling");
+          rollTimer = setTimeout(clearRolling, 340);
           if (examples.length < 2) return;
           var pool = examples.filter(function (ex) {
             return ex.id !== currentExample.id;
@@ -890,7 +1043,7 @@
       backBtn.addEventListener(
         "click",
         function () {
-          go(state.rest ? 0 : state.step - 1, true);
+          go(state.rest ? Math.max(0, total - 1) : state.step - 1, true);
         },
         { signal: signal },
       );
@@ -899,7 +1052,21 @@
       forwardBtn.addEventListener(
         "click",
         function () {
-          go(state.rest ? 2 : state.step + 1, true);
+          go(state.rest ? Math.min(1, total) : state.step + 1, true);
+        },
+        { signal: signal },
+      );
+    }
+    if (codeBody) {
+      codeBody.addEventListener(
+        "mouseup",
+        function () {
+          if (!state.playing) return;
+          var sel = window.getSelection ? window.getSelection() : null;
+          if (sel && !sel.isCollapsed) {
+            stop();
+            render(false);
+          }
         },
         { signal: signal },
       );
@@ -969,10 +1136,10 @@
 
         if (event.key === "ArrowLeft") {
           event.preventDefault();
-          go(state.rest ? 0 : state.step - 1, true);
+          go(state.rest ? Math.max(0, total - 1) : state.step - 1, true);
         } else if (event.key === "ArrowRight") {
           event.preventDefault();
-          go(state.rest ? 2 : state.step + 1, true);
+          go(state.rest ? Math.min(1, total) : state.step + 1, true);
         } else if (event.key === "Home") {
           event.preventDefault();
           go(0, true);
