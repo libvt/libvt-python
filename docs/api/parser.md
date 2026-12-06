@@ -1,5 +1,11 @@
 # `libvt.parser`
 
+:::{vt-player}
+:module: libvt.parser
+:scope: module
+:compact:
+:::
+
 ```{eval-rst}
 .. automodule:: libvt.parser
    :members:

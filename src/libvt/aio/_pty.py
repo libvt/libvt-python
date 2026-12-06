@@ -41,6 +41,7 @@ from ._core import (
     _validate_pty_dims,
     _write_aborted,
 )
+from ._pty_driver import _PosixPtyDriver, _pty_driver_for_platform
 
 _COALESCE_SLAB = 16_384
 _PIDFD_SIGNAL_PROCESS_GROUP = 1 << 2
@@ -216,6 +217,9 @@ class PtySession(_SessionCore):
     :meth:`paste`, :meth:`send_line`, and synchronous terminal query
     auto-replies share a single bounded FIFO queue drained via
     ``loop.add_writer``, paired with :meth:`drain` for high-water backpressure.
+    Before writing, queued turns drain ready inbound output first and pace
+    writes for the host POSIX PTY discipline so large bursts keep cooked echoes
+    intact alongside child output.
 
     Attributes
     ----------
@@ -245,6 +249,7 @@ class PtySession(_SessionCore):
         sync_timeout: float = 1.0,
         write_high_water: int | None = None,
         max_write_buffer: int = 16_777_216,
+        _driver: _PosixPtyDriver | None = None,
     ) -> None:
         """Initialize a :class:`PtySession` around an open non-blocking *master_fd*.
 
@@ -282,6 +287,11 @@ class PtySession(_SessionCore):
         self._read_error: OSError | None = None
         self._write_queue: collections.deque[bytearray] = collections.deque()
         self._write_head_offset: int = 0
+        self._turn_written: int = 0
+        self._turn_reset_scheduled: bool = False
+        self._pending_eof: bool = False
+        self._pending_read_error: OSError | None = None
+        self._driver = _pty_driver_for_platform() if _driver is None else _driver
         self._loop: asyncio.AbstractEventLoop | None = None
         self._init_session(
             terminal=terminal,
@@ -353,6 +363,19 @@ class PtySession(_SessionCore):
         loop.add_writer(self._master_fd, self._on_writable)
         self._writer_registered = True
 
+    def _reset_turn_written(self) -> None:
+        self._turn_written = 0
+        self._turn_reset_scheduled = False
+
+    def _schedule_turn_reset(self) -> None:
+        if self._turn_reset_scheduled or self._loop is None:
+            return
+        try:
+            self._loop.call_soon(self._reset_turn_written)
+        except RuntimeError:
+            return
+        self._turn_reset_scheduled = True
+
     def _mark_eof(self) -> None:
         self._remove_reader()
         super()._mark_eof()
@@ -374,6 +397,13 @@ class PtySession(_SessionCore):
         *,
         is_reply: bool = False,
     ) -> None:
+        if (
+            not is_reply
+            and not self._write_queue
+            and self._reader_registered
+            and self._driver.drain_readable_before_write
+        ):
+            self._drain_readable_step()
         with _byte_view(data) as mv:
             n_total = len(mv)
             if n_total == 0:
@@ -399,12 +429,14 @@ class PtySession(_SessionCore):
 
             if not self._write_queue:
                 pos = 0
-                while pos < n_total:
+                budget = self._driver.write_chunk_bytes - self._turn_written
+                if budget > 0:
                     try:
-                        with mv[pos:] as tail:
-                            n = os.write(self._master_fd, tail)
+                        n, _ = self._driver.write_nonblocking(
+                            self._master_fd, mv, max_bytes=budget
+                        )
                     except (BlockingIOError, InterruptedError):
-                        break
+                        n = 0
                     except OSError as exc:
                         self._write_closed = True
                         self._write_error = exc
@@ -412,10 +444,12 @@ class PtySession(_SessionCore):
                             self._async_write_error = exc
                             return
                         raise
-                    if n <= 0:
-                        break
-                    pos += n
+                    if n > 0:
+                        pos = n
+                        self._turn_written += n
                 if pos >= n_total:
+                    if self._turn_written > 0:
+                        self._schedule_turn_reset()
                     return
                 with mv[pos:] as rem:
                     self._write_queue.append(bytearray(rem))
@@ -428,44 +462,68 @@ class PtySession(_SessionCore):
             if self._write_buffered_bytes > self.write_high_water:
                 self._drain_event.clear()
             self._ensure_writer()
+        if self._turn_written > 0:
+            self._schedule_turn_reset()
 
     def _on_writable(self) -> None:
+        if self._driver.drain_readable_before_write:
+            self._drain_readable_step()
         if self._closed or self._fd_closed or not self._write_queue:
             self._remove_writer()
             self._drain_event.set()
             return
-        while self._write_queue:
-            head = self._write_queue[0]
-            try:
-                with memoryview(head) as mv, mv[self._write_head_offset :] as tail:
-                    n = os.write(self._master_fd, tail)
-            except (BlockingIOError, InterruptedError):
+        if self._write_closed:
+            self._remove_writer()
+            return
+        max_chunk = self._driver.write_chunk_bytes
+        written = 0
+        try:
+            while self._write_queue and written < max_chunk:
+                head = self._write_queue[0]
+                budget = max_chunk - written
+                try:
+                    with (
+                        memoryview(head) as mv,
+                        mv[self._write_head_offset :] as tail,
+                    ):
+                        n, attempted = self._driver.write_nonblocking(
+                            self._master_fd, tail, max_bytes=budget
+                        )
+                except (BlockingIOError, InterruptedError):
+                    if self._write_buffered_bytes <= self.write_high_water:
+                        self._drain_event.set()
+                    return
+                except OSError as exc:
+                    self._write_closed = True
+                    self._write_error = exc
+                    self._async_write_error = exc
+                    self._write_queue.clear()
+                    self._write_head_offset = 0
+                    self._write_buffered_bytes = 0
+                    self._remove_writer()
+                    self._drain_event.set()
+                    return
+                if n <= 0:
+                    if self._write_buffered_bytes <= self.write_high_water:
+                        self._drain_event.set()
+                    return
+                written += n
+                self._write_head_offset += n
+                self._write_buffered_bytes -= n
+                if self._write_head_offset >= len(head):
+                    self._write_queue.popleft()
+                    self._write_head_offset = 0
                 if self._write_buffered_bytes <= self.write_high_water:
                     self._drain_event.set()
-                return
-            except OSError as exc:
-                self._write_closed = True
-                self._write_error = exc
-                self._async_write_error = exc
-                self._write_queue.clear()
-                self._write_head_offset = 0
-                self._write_buffered_bytes = 0
-                self._remove_writer()
-                self._drain_event.set()
-                return
-            if n <= 0:
-                if self._write_buffered_bytes <= self.write_high_water:
-                    self._drain_event.set()
-                return
-            self._write_head_offset += n
-            self._write_buffered_bytes -= n
-            if self._write_head_offset >= len(head):
-                self._write_queue.popleft()
-                self._write_head_offset = 0
-            if self._write_buffered_bytes <= self.write_high_water:
-                self._drain_event.set()
-        self._remove_writer()
-        self._drain_event.set()
+                if n < attempted:
+                    return
+        finally:
+            if written > 0:
+                self._turn_written = min(max_chunk, self._turn_written + written)
+                self._schedule_turn_reset()
+        if not self._write_queue:
+            self._remove_writer()
+            self._drain_event.set()
 
     async def drain(self) -> None:
         """Pause while outbound buffered bytes exceed :attr:`write_high_water`.
@@ -502,22 +560,17 @@ class PtySession(_SessionCore):
             return
         for _ in range(256):
             await self._frame_waits.drained.wait()
-            try:
-                chunk = os.read(self._master_fd, 16_384)
-            except (BlockingIOError, InterruptedError):
-                break
-            except OSError as exc:
-                if exc.errno in _PEER_EOF_ERRNOS:
-                    chunk = b""
-                else:
-                    break
-            if not chunk:
+            chunk, hit_eof, read_err = self._driver.read_nonblocking(self._master_fd)
+            if chunk:
+                offset = 0
+                while offset < len(chunk):
+                    await self._frame_waits.drained.wait()
+                    offset = self._frame_waits.feed(self.terminal, chunk, offset)
+            if hit_eof:
                 self._eof = True
                 break
-            offset = 0
-            while offset < len(chunk):
-                await self._frame_waits.drained.wait()
-                offset = self._frame_waits.feed(self.terminal, chunk, offset)
+            if read_err is not None or not chunk:
+                break
         self.terminal.drain_replies()
 
     def _feed_read_batch(self, chunk: bytes, offset: int = 0) -> int:
@@ -535,6 +588,12 @@ class PtySession(_SessionCore):
                 await self._frame_waits.drained.wait()
                 offset = self._feed_read_batch(chunk, offset)
             await self._frame_waits.drained.wait()
+            if self._pending_read_error is not None or self._pending_eof:
+                err, self._pending_read_error = self._pending_read_error, None
+                self._pending_eof = False
+                if err is not None:
+                    self._read_error = err
+                self._mark_eof()
         finally:
             self._read_followup = None
             if not (self._draining_master or self._closed or self._eof):
@@ -546,29 +605,30 @@ class PtySession(_SessionCore):
         self._remove_reader()
         self._read_followup = asyncio.create_task(self._continue_read(chunk, offset))
 
-    def _on_readable(self) -> None:
-        if self._closed or self._fd_closed or self._draining_master:
+    def _drain_readable_step(self, *, from_reader: bool = False) -> None:
+        if self._closed or self._fd_closed or self._draining_master or self._eof:
             return
-        if not self._frame_waits.drained.is_set():
-            self._delay_read(b"", 0)
+        if not self._frame_waits.drained.is_set() or self._read_followup is not None:
+            if from_reader and self._read_followup is None:
+                self._delay_read(b"", 0)
             return
-        try:
-            chunk = os.read(self._master_fd, 16_384)
-        except (BlockingIOError, InterruptedError):
-            return
-        except OSError as exc:
-            if exc.errno in _PEER_EOF_ERRNOS:
-                chunk = b""
-            else:
-                self._read_error = exc
-                self._mark_eof()
+        chunk, hit_eof, read_err = self._driver.read_nonblocking(self._master_fd)
+        if chunk:
+            self._turn_written = 0
+            offset = self._feed_read_batch(chunk)
+            if offset < len(chunk):
+                self._pending_eof = hit_eof
+                self._pending_read_error = read_err
+                self._delay_read(chunk, offset)
                 return
-        if not chunk:
+        if read_err is not None:
+            self._read_error = read_err
             self._mark_eof()
-            return
-        offset = self._feed_read_batch(chunk)
-        if offset < len(chunk):
-            self._delay_read(chunk, offset)
+        elif hit_eof:
+            self._mark_eof()
+
+    def _on_readable(self) -> None:
+        self._drain_readable_step(from_reader=True)
 
     def resize(
         self,
@@ -671,6 +731,10 @@ class PtySession(_SessionCore):
                 self._write_queue.clear()
                 self._write_head_offset = 0
                 self._write_buffered_bytes = 0
+                self._turn_written = 0
+                self._turn_reset_scheduled = False
+                self._pending_eof = False
+                self._pending_read_error = None
                 self._drain_event.set()
                 if not self._fd_closed:
                     self._fd_closed = True
@@ -753,6 +817,11 @@ def _prepare_pty_fds(
         termios.TIOCSWINSZ,
         _pack_winsize(rows, cols, profile),
     )
+    if hasattr(termios, "IUTF8"):
+        with contextlib.suppress(termios.error):
+            attrs = termios.tcgetattr(slave_fd)
+            attrs[0] |= termios.IUTF8
+            termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
     if tty_mode == "cbreak":
         tty.setcbreak(slave_fd)
     elif tty_mode == "raw":

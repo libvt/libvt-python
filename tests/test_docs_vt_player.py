@@ -1,8 +1,10 @@
-"""Tests verifying the 12-example front-page Sphinx walkthrough catalog."""
+"""Tests for the async ``vt-player`` schema, runner, static store, and API examples."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import pathlib
 import re
 import runpy
@@ -10,55 +12,172 @@ import sys
 import typing as t
 
 import docutils.utils
+import pytest
 from docutils import nodes
 
 from docs._ext.vt_player import (
     DemoExample,
     DemoStep,
     _inject_player_no_flicker,
-    build_demo_catalog,
-    build_demo_recording,
-    render_catalog_html,
+    render_player_from_bootstrap,
     render_player_html,
 )
+from docs._ext.vt_player_runner import (
+    CompiledVariant,
+    ExampleSpec,
+    compile_all,
+    compile_variant,
+    discover_example_specs,
+    variant_requirements_met,
+    write_static_store,
+)
+from docs._ext.vt_player_schema import (
+    SCHEMA_VERSION,
+    DemoVariant,
+    export_json_schema,
+    has_pydantic,
+    validate_example_payload_dict,
+    validate_manifest_dict,
+    validate_with_pydantic,
+)
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "docs" / "_ext"))
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-def test_demo_catalog_covers_all_12_examples() -> None:
-    """Verify the catalog builds all 12 distinct examples with valid steps."""
-    catalog = build_demo_catalog()
-    assert len(catalog) == 12
-    ids = [ex.id for ex in catalog]
-    assert len(set(ids)) == 12
-    assert ids == [
-        "walkthrough",
-        "snapshots",
-        "subprocess-pty",
-        "assert-screen-box",
-        "testing-diffs",
-        "render-strip-explain",
-        "tmux-composite",
-        "alt-screen-tui",
-        "scrollback-reflow",
-        "incremental-deltas",
-        "input-protocols",
-        "osc-events-export",
-    ]
-    for ex in catalog:
-        n_lines = len(ex.source.splitlines())
-        assert len(ex.steps) >= 3
-        for step in ex.steps:
-            if step.index == 0:
-                assert step.lines == (0, 0)
-            else:
-                start, end = step.lines
-                assert 1 <= start <= end <= n_lines
+def _variant_marks(requires: tuple[str, ...]) -> list[pytest.MarkDecorator]:
+    """Translate ``requires`` strings into ``pytest.mark.skipif`` markers."""
+    marks: list[pytest.MarkDecorator] = []
+    if "posix" in requires:
+        marks.append(
+            pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="POSIX PTY example requires a POSIX platform",
+            )
+        )
+    if "syrupy" in requires:
+        marks.append(
+            pytest.mark.skipif(
+                importlib.util.find_spec("syrupy") is None,
+                reason="syrupy extra not installed",
+            )
+        )
+    if "pytest" in requires:
+        marks.append(
+            pytest.mark.skipif(
+                importlib.util.find_spec("pytest") is None,
+                reason="pytest extra not installed",
+            )
+        )
+    return marks
+
+
+def _build_variant_params() -> list[t.Any]:
+    """Build parameterized ``pytest.param`` entries for every example variant."""
+    params: list[t.Any] = []
+    for spec in discover_example_specs():
+        marks = _variant_marks(spec.requires)
+        params.extend(
+            pytest.param(
+                spec,
+                variant,
+                id=f"{spec.id}--{variant.id}",
+                marks=marks,
+            )
+            for variant in spec.variants
+        )
+    return params
+
+
+_VARIANT_PARAMS = _build_variant_params()
+
+
+def _compile_default(example_id: str) -> CompiledVariant:
+    """Compile the default variant of *example_id*."""
+    spec = next(s for s in discover_example_specs() if s.id == example_id)
+    return compile_variant(spec, spec.variants[0])
+
+
+@pytest.mark.parametrize(("spec", "variant"), _VARIANT_PARAMS)
+def test_authored_example_variant_executes_and_validates(
+    spec: ExampleSpec,
+    variant: DemoVariant,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Compile each ``(example, variant)``, verify Schema v1, and run via ``runpy``."""
+    compiled = compile_variant(spec, variant, use_cache=False)
+    ex = compiled.example
+    payload = compiled.payload
+
+    # Verbatim execution of displayed code
+    script_path = tmp_path / f"{spec.id}_{variant.id}.py"
+    script_path.write_text(ex.source, encoding="utf-8")
+    runpy.run_path(str(script_path))
+
+    # Schema validation and line bounds
+    validate_example_payload_dict(payload)
+    links = t.cast("list[str]", payload["links"])
+    step_payloads = t.cast("list[dict[str, object]]", payload["steps"])
+    n_lines = len(ex.source.splitlines())
+    assert len(ex.steps) >= 2
+    for step in ex.steps:
+        if step.index == 0:
+            assert step.lines == (0, 0)
+        else:
+            start, end = step.lines
+            assert 1 <= start <= end <= n_lines
+
+        # Verify run-encoded terminal frames preserve exact column width
+        total_span = sum(cell.span for row in step.frame.grid for cell in row)
+        assert total_span == step.frame.rows * step.frame.cols
+
+        # Decode view.grid using the exact rules of vt-player.js
+        view = t.cast("dict[str, object]", step_payloads[step.index]["view"])
+        if view.get("kind") == "terminal":
+            v_cols = t.cast("int", view["cols"])
+            v_grid = t.cast("list[list[object]]", view["grid"])
+            for r_idx, row_runs in enumerate(v_grid):
+                decoded: list[tuple[str, str | None, int]] = []
+                col_pos = 0
+                for run in row_runs:
+                    if isinstance(run, str):
+                        for ch in run:
+                            decoded.append((ch, None, 1))
+                            col_pos += 1
+                    else:
+                        assert isinstance(run, list)
+                        r_text = t.cast("str", run[0])
+                        r_lid = t.cast("int", run[2]) if len(run) >= 3 else -1
+                        r_href = links[r_lid] if r_lid >= 0 else None
+                        if len(run) in (2, 3):
+                            for ch in r_text:
+                                decoded.append((ch, r_href, 1))
+                                col_pos += 1
+                        else:
+                            assert len(run) == 4
+                            r_span = t.cast("int", run[3])
+                            decoded.append((r_text, r_href, r_span))
+                            col_pos += r_span
+                assert col_pos <= v_cols
+                while col_pos < v_cols:
+                    decoded.append((" ", None, 1))
+                    col_pos += 1
+                expected = [
+                    (c.text or " ", c.hyperlink, c.span) for c in step.frame.grid[r_idx]
+                ]
+                assert decoded == expected
+                decoded_line = "".join(t_ for t_, _, _ in decoded).rstrip(" ")
+                assert decoded_line == step.frame.lines[r_idx].rstrip(" ")
+
+    # Determinism check
+    if spec.deterministic:
+        second = compile_variant(spec, variant, use_cache=False)
+        assert second.digest8 == compiled.digest8
+        assert second.payload == payload
 
 
 def test_default_walkthrough_steps_match_real_terminal() -> None:
     """Verify every step in the default ``walkthrough`` example."""
-    recording = build_demo_recording()
+    recording = _compile_default("walkthrough").example
     assert recording.rows == 6
     assert recording.cols == 34
     assert len(recording.steps) == 9
@@ -90,29 +209,33 @@ def test_default_walkthrough_steps_match_real_terminal() -> None:
     )
 
 
-def test_specialized_catalog_examples_capture_real_states() -> None:
-    """Verify wide CJK cells, tmux composite, scrollback, deltas, and OSC links."""
-    by_id = {ex.id: ex for ex in build_demo_catalog()}
-
-    cjk = by_id["assert-screen-box"]
+def test_specialized_views_and_terminal_states() -> None:
+    """Verify CJK cells, tmux, variants, graphics overlays, and polymorphic views."""
+    cjk = _compile_default("assert-screen-box").example
     row0 = cjk.steps[3].frame.grid[0]
     assert row0[0].text == "日" and row0[0].span == 2
     assert row0[1].text == "本" and row0[1].span == 2
     assert sum(cell.span for cell in row0) == 8
 
-    tmux_ex = by_id["tmux-composite"]
+    tmux_ex = _compile_default("tmux-composite").example
     assert tmux_ex.steps[3].frame.lines == ("BUILD PASS│logs: ok", "          │")
 
-    scroll_ex = by_id["scrollback-reflow"]
-    assert scroll_ex.steps[2].frame.lines[0] == "01 boot"
-    assert len(scroll_ex.steps[3].frame.inspect_cells) == 5
-    assert scroll_ex.steps[4].frame.cols == 16
+    # Scrollback reflow vs no-reflow variant
+    scroll_spec = next(
+        s for s in discover_example_specs() if s.id == "scrollback-reflow"
+    )
+    reflow_ex = compile_variant(scroll_spec, scroll_spec.variants[0]).example
+    noreflow_ex = compile_variant(scroll_spec, scroll_spec.variants[1]).example
+    assert reflow_ex.steps[2].frame.lines[0] == "01 boot"
+    assert len(reflow_ex.steps[3].frame.inspect_cells) == 5
+    assert reflow_ex.steps[4].frame.cols == 16
+    assert noreflow_ex.steps[-1].frame.lines != reflow_ex.steps[-1].frame.lines
 
-    deltas_ex = by_id["incremental-deltas"]
+    deltas_ex = _compile_default("incremental-deltas").example
     assert json.loads(deltas_ex.steps[2].result_json)["dirty_rows"] == [0, 1, 2]
     assert json.loads(deltas_ex.steps[3].result_json)["dirty_rows"] == [2]
 
-    osc_ex = by_id["osc-events-export"]
+    osc_ex = _compile_default("osc-events-export").example
     assert json.loads(osc_ex.steps[1].result_json)["events"] == [
         "TitleChanged",
         "Bell",
@@ -126,26 +249,116 @@ def test_specialized_catalog_examples_capture_real_states() -> None:
         assert osc_row[c].hyperlink == "https://libvt.git-pull.com"
     assert osc_row[10].hyperlink is None
 
+    # Polymorphic view kinds and graphics placement boxes
+    gfx_ex = _compile_default("graphics-placements").example
+    assert len(gfx_ex.steps[-1].frame.graphics) >= 2
 
-def test_every_catalog_example_executes_verbatim(tmp_path: pathlib.Path) -> None:
-    """Execute all 12 rendered Python examples via ``runpy``."""
-    for ex in build_demo_catalog():
-        script_path = tmp_path / f"{ex.id}.py"
-        script_path.write_text(ex.source, encoding="utf-8")
-        runpy.run_path(str(script_path))
+    diff_ex = _compile_default("testing-diffs").example
+    assert any((st.view_dict or {}).get("kind") == "diff" for st in diff_ex.steps)
+
+    bytes_ex = _compile_default("parser-chunking").example
+    assert any((st.view_dict or {}).get("kind") == "bytes" for st in bytes_ex.steps)
+
+    events_ex = _compile_default("status-osc-7501").example
+    assert any((st.view_dict or {}).get("kind") == "events" for st in events_ex.steps)
 
 
-def test_render_catalog_html_embeds_searchable_picker_and_json() -> None:
-    """Ensure rendered HTML includes the searchable picker and valid catalog JSON."""
-    catalog = build_demo_catalog()
-    rendered = render_catalog_html(catalog)
+def test_pydantic_schema_validation_and_export(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Pydantic Draft 2020-12 export and pure-stdlib fallback."""
+    manifest, items = compile_all()
+    payloads = [item.payload for item in items]
 
+    validate_manifest_dict(manifest)
+    for payload in payloads:
+        validate_example_payload_dict(payload)
+
+    if importlib.util.find_spec("pydantic") is not None:
+        assert has_pydantic() is True
+        validate_with_pydantic(manifest, payloads)
+        schema = export_json_schema()
+        assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+        defs = t.cast("dict[str, object]", schema["$defs"])
+        assert "Manifest" in defs
+        assert "ExamplePayload" in defs
+    else:
+        assert has_pydantic() is False
+
+    # Verify headless/test-pypy fallback when pydantic is unavailable
+    monkeypatch.setitem(sys.modules, "pydantic", None)
+    monkeypatch.setitem(sys.modules, "pydantic.json_schema", None)
+    assert has_pydantic() is False
+    validate_with_pydantic(manifest, payloads)
+    fallback_schema = export_json_schema()
+    assert fallback_schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    fb_defs = t.cast("dict[str, object]", fallback_schema["$defs"])
+    assert "Manifest" in fb_defs
+    assert "ExamplePayload" in fb_defs
+
+
+def test_all_api_modules_have_examples() -> None:
+    """Ensure every non-index API module under ``docs/api/`` is covered by examples."""
+    api_root = _REPO_ROOT / "docs" / "api"
+    api_modules: set[str] = set()
+    for md_path in sorted(api_root.rglob("*.md")):
+        if md_path.name == "index.md":
+            continue
+        rel = md_path.relative_to(api_root).with_suffix("").as_posix()
+        mod = "libvt" if rel == "libvt" else f"libvt.{rel.replace('/', '.')}"
+        api_modules.add(mod)
+
+    assert api_modules
+
+    covered: set[str] = set()
+    for spec in discover_example_specs():
+        covered.update(spec.modules)
+        covered.add(spec.primary_module)
+
+    missing = sorted(api_modules - covered)
+    assert missing == []
+
+
+def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
+    """Verify static store files, SSR views, variant buttons, and compact injection."""
+    manifest, items = write_static_store(tmp_path)
+    assert manifest["schemaVersion"] == SCHEMA_VERSION
+    assert (tmp_path / "schema.v1.json").is_file()
+    assert (tmp_path / "manifest.json").is_file()
+
+    disk_manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    validate_manifest_dict(disk_manifest)
+    manifest_examples = t.cast("list[dict[str, object]]", disk_manifest["examples"])
+    assert len(manifest_examples) == len({item.spec.id for item in items})
+
+    for item in items:
+        item_file = tmp_path / pathlib.PurePosixPath(item.rel_url)
+        assert item_file.is_file()
+        disk_payload = json.loads(item_file.read_text(encoding="utf-8"))
+        assert disk_payload == item.payload
+        validate_example_payload_dict(disk_payload)
+
+    # SSR bootstrap HTML contains manifest + default payload only
+    specs = discover_example_specs()
+    default_compiled = compile_variant(specs[0], specs[0].variants[0])
+    rendered = render_player_from_bootstrap(
+        manifest=manifest,
+        initial_example=default_compiled.example,
+        initial_payload=default_compiled.payload,
+        store_base="_vt_examples",
+    )
     assert "data-vt-picker" in rendered
     assert "data-vt-picker-input" in rendered
     assert "data-vt-random" in rendered
-    assert 'data-vt-example-opt="subprocess-pty"' in rendered
+    manifest_ids = {str(ex["id"]) for ex in manifest_examples}
+    for example_id in manifest_ids:
+        assert f'data-vt-example-opt="{example_id}"' in rendered
+    assert 'data-vt-example-opt="walkthrough"' in rendered
     assert 'data-vt-example-opt="tmux-composite"' in rendered
-    assert 'data-vt-line-step="2"' in rendered
+    if os.name == "posix":
+        assert 'data-vt-example-opt="subprocess-pty"' in rendered
+    else:
+        assert 'data-vt-example-opt="subprocess-pty"' not in rendered
     assert "vt-code__rail" in rendered
     assert "data-vt-code-rail" in rendered
     assert "data-vt-code-rail-in" in rendered
@@ -156,46 +369,74 @@ def test_render_catalog_html_embeds_searchable_picker_and_json() -> None:
     assert "vt-code__blank" not in rendered
     assert "vt-btn--play" in rendered
     assert "<span data-vt-play-label>Play</span>" in rendered
-    assert (
-        '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>' not in rendered
-    )
+    assert '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>' in rendered
     assert "<span data-vt-copy-label>Copy</span>" in rendered
     assert (
         '<span class="vt-btn__sizer" aria-hidden="true">Show preview</span>' in rendered
     )
-    assert 'data-vt-frame="8" data-size="6x34"' in rendered
-    assert 'data-vt-frame="1" data-size="6x34"' in rendered
+    assert 'data-vt-frame="8"' in rendered
+    assert 'data-vt-frame="1"' in rendered
     assert re.search(r'data-vt-frame="1"[^>]*data-off', rendered)
     assert not re.search(r'data-vt-frame="8"[^>]*data-off', rendered)
     assert 'data-vt-count aria-live="polite">8/8</span>' in rendered
+    assert "data-vt-bootstrap" in rendered
+    assert "vt-picker__opt-mod" in rendered
+    assert 'data-view-kind="terminal"' in rendered
+    assert 'data-size="6x34"' in rendered
     assert '<span class="vt-player__end" hidden></span></section>' in rendered
-    assert "div.highlight pre" not in rendered
 
-    match = re.search(
-        r'<script type="application/json" data-vt-catalog>(.*?)</script>',
+    boot_match = re.search(
+        r'<script type="application/json" data-vt-bootstrap>(.*?)</script>',
         rendered,
         flags=re.DOTALL,
     )
-    assert match is not None
-    payload = json.loads(match.group(1).replace("<\\/", "</"))
-    assert payload["defaultId"] == "walkthrough"
-    assert len(payload["examples"]) == 12
+    assert boot_match is not None
+    boot_obj = json.loads(boot_match.group(1).replace("<\\/", "</"))
+    assert boot_obj["manifest"]["defaultId"] == "walkthrough"
+    assert boot_obj["initial"]["id"] == "walkthrough"
+    assert len(boot_obj["manifest"]["examples"]) == len(manifest_examples)
 
-    single = render_player_html(catalog[0])
-    assert "data-vt-catalog" in single
+    # Multi-variant + polymorphic SSR rendering
+    by_spec = {s.id: s for s in specs}
+    reflow_cv = compile_variant(
+        by_spec["scrollback-reflow"], by_spec["scrollback-reflow"].variants[0]
+    )
+    reflow_html = render_player_html(reflow_cv.example)
+    assert "vt-variants__btn" in reflow_html
+    assert 'data-vt-variant-btn="reflow"' in reflow_html
+    assert 'data-vt-variant-btn="no-reflow"' in reflow_html
 
-    osc_single = render_player_html(catalog[-1])
+    osc_cv = compile_variant(
+        by_spec["osc-events-export"], by_spec["osc-events-export"].variants[0]
+    )
+    osc_html = render_player_html(osc_cv.example)
     assert (
         '<a class="vt-cell is-inspected is-link" href="https://libvt.git-pull.com"'
-        in osc_single
+        in osc_html
     )
-    assert '"https://libvt.git-pull.com"' in match.group(1)
 
+    gfx_cv = compile_variant(
+        by_spec["graphics-placements"], by_spec["graphics-placements"].variants[0]
+    )
+    assert "vt-gfx-box" in render_player_html(gfx_cv.example)
 
-def test_no_flicker_head_injection_targets_player_pages_only() -> None:
-    """Ensure head anti-CLS rules inject only when ``data-vt-player`` is present."""
+    diff_cv = compile_variant(
+        by_spec["testing-diffs"], by_spec["testing-diffs"].variants[0]
+    )
+    assert "vt-diff__lines" in render_player_html(diff_cv.example)
+
+    bytes_cv = compile_variant(
+        by_spec["parser-chunking"], by_spec["parser-chunking"].variants[0]
+    )
+    assert "vt-bytes__chunks" in render_player_html(bytes_cv.example)
+
+    events_cv = compile_variant(
+        by_spec["status-osc-7501"], by_spec["status-osc-7501"].variants[0]
+    )
+    assert "vt-events__list" in render_player_html(events_cv.example)
+
+    # Head no-flicker injection: wide page vs compact /api/ page
     app = t.cast("t.Any", object())
-
     non_player_doc = docutils.utils.new_document("quickstart")
     non_player_doc += nodes.paragraph(text="Regular doc page")
     other_scripts = ["_static/scripts/furo.js", "_static/js/vt-player.js"]
@@ -211,14 +452,15 @@ def test_no_flicker_head_injection_targets_player_pages_only() -> None:
         "_static/js/vt-player.js",
     ]
 
-    none_ctx: dict[str, t.Any] = {}
-    _inject_player_no_flicker(app, "genindex", "genindex.html", none_ctx, None)
-    assert "metatags" not in none_ctx
-
-    player_doc = docutils.utils.new_document("index")
-    player_doc += nodes.raw("", '<section class="vt-player" data-vt-player></section>')
+    wide_doc = docutils.utils.new_document("index")
+    wide_doc += nodes.raw(
+        "",
+        '<section class="vt-player" data-vt-player'
+        ' data-vt-store-base="_vt_examples"'
+        ' data-vt-default-id="walkthrough"></section>',
+    )
     player_scripts = ["_static/scripts/furo.js", "_static/js/vt-player.js"]
-    home_ctx: dict[str, t.Any] = {
+    wide_ctx: dict[str, t.Any] = {
         "metatags": "",
         "body": (
             '<section class="vt-player" data-vt-player>'
@@ -228,41 +470,59 @@ def test_no_flicker_head_injection_targets_player_pages_only() -> None:
         "script_files": player_scripts,
         "pathto": lambda asset, _ref=1: f"_static/../../{asset}",
     }
-    _inject_player_no_flicker(app, "index", "page.html", home_ctx, player_doc)
-
-    tags = home_ctx["metatags"]
-    assert 'data-cfasync="false"' in tags
-    assert "data-vt-player-page" in tags
-    assert "data-vt-preview-hidden" in tags
-    assert "data-vt-example-pending" in tags
+    _inject_player_no_flicker(app, "index", "page.html", wide_ctx, wide_doc)
+    wide_tags = wide_ctx["metatags"]
+    assert 'data-cfasync="false"' in wide_tags
+    assert "data-vt-player-page" in wide_tags
+    assert "data-vt-player-wide" in wide_tags
+    assert "data-vt-preview-hidden" in wide_tags
+    assert "data-vt-example-pending" in wide_tags
     assert (
         '<link rel="preload" as="script" href="_static/../../_static/js/vt-player.js"'
-        ' fetchpriority="high">' in tags
+        ' fetchpriority="high">' in wide_tags
     )
     assert (
         "html[data-vt-example-pending] .vt-player:not([data-vt-live])"
-        "{visibility:hidden}" in tags
+        "{visibility:hidden}" in wide_tags
     )
     assert (
+        "html[data-vt-example-pending] .vt-player[data-vt-loading]"
+        "{visibility:hidden}" in wide_tags
+    )
+    assert '"scrollback-reflow::no-reflow"' in wide_tags
+    assert (
         "html[data-vt-example-pending] .vt-player:not([data-vt-live]) "
-        ":is(.vt-player__bar,.vt-player__stage,.vt-controls)" not in tags
+        ":is(.vt-player__bar,.vt-player__stage,.vt-controls)" not in wide_tags
     )
     assert (
         '<span class="vt-player__end" hidden></span></section>'
         '<script src="_static/../../_static/js/vt-player.js"'
         ' data-cfasync="false"></script>'
-    ) in home_ctx["body"]
-    assert home_ctx["script_files"] == ["_static/scripts/furo.js"]
+    ) in wide_ctx["body"]
+    assert wide_ctx["script_files"] == ["_static/scripts/furo.js"]
     assert player_scripts == ["_static/scripts/furo.js", "_static/js/vt-player.js"]
-    assert '"osc-events-export"' in tags
-    assert '"walkthrough"' not in tags
+    assert 'var base="_vt_examples"' in wide_tags
+    assert '"osc-events-export"' in wide_tags
+    assert '"walkthrough"' not in wide_tags
+
+    compact_doc = docutils.utils.new_document("api/parser")
+    compact_doc += nodes.raw(
+        "",
+        '<section class="vt-player" data-vt-player data-vt-compact'
+        ' data-vt-default-id="parser-chunking"></section>',
+    )
+    compact_ctx: dict[str, t.Any] = {"metatags": ""}
+    _inject_player_no_flicker(app, "api/parser", "page.html", compact_ctx, compact_doc)
+    compact_tags = compact_ctx["metatags"]
+    assert "data-vt-player-page" in compact_tags
+    assert 'setAttribute("data-vt-player-wide"' not in compact_tags
 
 
 def test_shared_line_steps_group_into_bead_pill() -> None:
     """Verify steps sharing a starting line group into ``.vt-code__step-group``."""
     from docs._ext.vt_player import _render_code_rail_html
 
-    base_frame = build_demo_recording().steps[0].frame
+    base_frame = _compile_default("walkthrough").example.steps[0].frame
     shared_steps = (
         DemoStep(
             index=0,
@@ -366,3 +626,415 @@ def test_shared_line_steps_group_into_bead_pill() -> None:
     )
     assert 'querySelectorAll(".vt-code__line[data-vt-line]")' in js_text
     assert 'querySelectorAll("[data-vt-line]")' not in js_text
+
+
+def test_signature_autodoc_and_intersphinx_linking() -> None:
+    """Verify signature link resolution, SSR prefixing, and Schema v1."""
+    from types import SimpleNamespace
+
+    from docs._ext.vt_player import _link_call_signature, _link_return_type
+
+    class _FakeInvItem:
+        def __init__(self, project_name: str, uri: str) -> None:
+            self.project_name = project_name
+            self.uri = uri
+
+    py_objects = {
+        "libvt.terminal.Terminal": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal",
+            objtype="class",
+        ),
+        "libvt.terminal.Terminal.snapshot": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal.snapshot",
+            objtype="method",
+        ),
+        "libvt.terminal.Terminal.committed": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal.committed",
+            objtype="property",
+        ),
+        "libvt.terminal.Terminal.lines": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal.lines",
+            objtype="property",
+        ),
+        "libvt.terminal.Terminal.encode": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal.encode",
+            objtype="method",
+        ),
+        "libvt.terminal.strip": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.strip",
+            objtype="function",
+        ),
+        "libvt.codec.explain": SimpleNamespace(
+            docname="api/codec",
+            node_id="libvt.codec.explain",
+            objtype="function",
+        ),
+        "libvt.codec.ExplainedSpan": SimpleNamespace(
+            docname="api/codec",
+            node_id="libvt.codec.ExplainedSpan",
+            objtype="class",
+        ),
+        "libvt.snapshot.Snapshot": SimpleNamespace(
+            docname="api/snapshot",
+            node_id="libvt.snapshot.Snapshot",
+            objtype="class",
+        ),
+        "libvt.snapshot.Snapshot.lines": SimpleNamespace(
+            docname="api/snapshot",
+            node_id="libvt.snapshot.Snapshot.lines",
+            objtype="property",
+        ),
+        "libvt.snapshot.Snapshot.placements": SimpleNamespace(
+            docname="api/snapshot",
+            node_id="libvt.snapshot.Snapshot.placements",
+            objtype="attribute",
+        ),
+        "libvt.views.RegionView": SimpleNamespace(
+            docname="api/views",
+            node_id="libvt.views.RegionView",
+            objtype="class",
+        ),
+        "libvt.views.RowView": SimpleNamespace(
+            docname="api/views",
+            node_id="libvt.views.RowView",
+            objtype="class",
+        ),
+        "libvt.views.RowView.runs": SimpleNamespace(
+            docname="api/views",
+            node_id="libvt.views.RowView.runs",
+            objtype="property",
+        ),
+        "libvt.input.KeyEvent": SimpleNamespace(
+            docname="api/input",
+            node_id="libvt.input.KeyEvent",
+            objtype="class",
+        ),
+        "libvt.input.KeyEvent.parse": SimpleNamespace(
+            docname="api/input",
+            node_id="libvt.input.KeyEvent.parse",
+            objtype="method",
+        ),
+        "libvt.status.ProgramStatus": SimpleNamespace(
+            docname="api/status",
+            node_id="libvt.status.ProgramStatus",
+            objtype="class",
+        ),
+        "libvt.parser.Parser": SimpleNamespace(
+            docname="api/parser",
+            node_id="libvt.parser.Parser",
+            objtype="class",
+        ),
+        "libvt.parser.Parser.feed": SimpleNamespace(
+            docname="api/parser",
+            node_id="libvt.parser.Parser.feed",
+            objtype="method",
+        ),
+        "libvt.contrib.tmux.control.TmuxControlParser": SimpleNamespace(
+            docname="api/contrib/tmux/control",
+            node_id="libvt.contrib.tmux.control.TmuxControlParser",
+            objtype="class",
+        ),
+        "libvt.contrib.tmux.control.TmuxControlParser.feed": SimpleNamespace(
+            docname="api/contrib/tmux/control",
+            node_id="libvt.contrib.tmux.control.TmuxControlParser.feed",
+            objtype="method",
+        ),
+        "libvt.contrib.tmux.control.TmuxControlEvent": SimpleNamespace(
+            docname="api/contrib/tmux/control",
+            node_id="libvt.contrib.tmux.control.TmuxControlEvent",
+            objtype="type",
+        ),
+    }
+    intersphinx_inv = {
+        "py:class": {
+            "list": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/stdtypes.html#list"
+            ),
+            "tuple": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/stdtypes.html#tuple"
+            ),
+            "int": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/functions.html#int"
+            ),
+            "str": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/stdtypes.html#str"
+            ),
+            "collections.abc.Mapping": _FakeInvItem(
+                "Python",
+                "https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping",
+            ),
+        },
+        "py:data": {
+            "None": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/constants.html#None"
+            ),
+        },
+        "py:module": {
+            "chunk": _FakeInvItem(
+                "Python", "https://docs.python.org/3/library/chunk.html#module-chunk"
+            ),
+        },
+    }
+
+    def _uri(docname: str) -> str:
+        return f"{docname}/"
+
+    tmux_hints = {
+        "symbols": {},
+        "var_types": {"parser": ["libvt.contrib.tmux.control.TmuxControlParser"]},
+        "expr_types": {},
+    }
+    tmux_call = _link_call_signature(
+        "parser.feed(wire)",
+        tmux_hints,
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+        preferred_modules=("libvt.contrib.tmux.control",),
+    )
+    assert tmux_call == [
+        (
+            "parser",
+            "api/contrib/tmux/control/#libvt.contrib.tmux.control.TmuxControlParser",
+            "libvt.contrib.tmux.control.TmuxControlParser",
+        ),
+        ".",
+        (
+            "feed",
+            "api/contrib/tmux/control/#libvt.contrib.tmux.control.TmuxControlParser.feed",
+            "libvt.contrib.tmux.control.TmuxControlParser.feed",
+        ),
+        "(wire)",
+    ]
+
+    # Local variable `chunk` must NOT false-match stdlib `py:module chunk`
+    chunk_hints = {
+        "symbols": {},
+        "var_types": {"parser": ["libvt.parser.Parser"]},
+        "expr_types": {},
+    }
+    assert _link_call_signature(
+        "parser.feed(chunk)",
+        chunk_hints,
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+        preferred_modules=("libvt.parser",),
+    ) == [
+        ("parser", "api/parser/#libvt.parser.Parser", "libvt.parser.Parser"),
+        ".",
+        ("feed", "api/parser/#libvt.parser.Parser.feed", "libvt.parser.Parser.feed"),
+        "(chunk)",
+    ]
+
+    tmux_ret = _link_return_type(
+        "list[TmuxControlEvent]",
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+        preferred_modules=("libvt.contrib.tmux.control",),
+    )
+    assert tmux_ret == [
+        (
+            "list",
+            "https://docs.python.org/3/builtins/stdtypes.html#list",
+            "list (Python)",
+        ),
+        "[",
+        (
+            "TmuxControlEvent",
+            "api/contrib/tmux/control/#libvt.contrib.tmux.control.TmuxControlEvent",
+            "libvt.contrib.tmux.control.TmuxControlEvent",
+        ),
+        "]",
+    ]
+
+    mapping_ret = _link_return_type(
+        "Mapping[str, ProgramStatus]",
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+        preferred_modules=("libvt.status",),
+    )
+    assert mapping_ret[0][0] == "Mapping"
+    assert mapping_ret[0][1].endswith("#collections.abc.Mapping")
+    assert mapping_ret[-2] == (
+        "ProgramStatus",
+        "api/status/#libvt.status.ProgramStatus",
+        "libvt.status.ProgramStatus",
+    )
+    assert _link_return_type(
+        "None",
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+    ) == [
+        (
+            "None",
+            "https://docs.python.org/3/builtins/constants.html#None",
+            "None (Python)",
+        )
+    ]
+
+    chain_hints = {
+        "symbols": {
+            "KeyEvent": ["libvt.input.KeyEvent"],
+            "strip": ["libvt.terminal.strip"],
+            "explain": ["libvt.codec.explain"],
+        },
+        "var_types": {
+            "term": ["libvt.terminal.Terminal"],
+            "panel": ["libvt.views.RegionView"],
+        },
+        "expr_types": {
+            "term.committed": ["libvt.snapshot.Snapshot"],
+            "term.snapshot()": ["libvt.snapshot.Snapshot"],
+            "panel[0]": ["libvt.views.RowView"],
+        },
+    }
+    assert any(
+        isinstance(r, tuple)
+        and r[0] == "lines"
+        and r[2] == "libvt.snapshot.Snapshot.lines"
+        for r in _link_call_signature(
+            "term.committed.lines",
+            chain_hints,
+            py_objects=py_objects,
+            intersphinx_inv=intersphinx_inv,
+            target_uri_fn=_uri,
+        )
+    )
+    assert any(
+        isinstance(r, tuple)
+        and r[0] == "placements"
+        and r[2] == "libvt.snapshot.Snapshot.placements"
+        for r in _link_call_signature(
+            "term.snapshot().placements",
+            chain_hints,
+            py_objects=py_objects,
+            intersphinx_inv=intersphinx_inv,
+            target_uri_fn=_uri,
+        )
+    )
+    assert any(
+        isinstance(r, tuple) and r[0] == "runs" and r[2] == "libvt.views.RowView.runs"
+        for r in _link_call_signature(
+            "panel[0].runs",
+            chain_hints,
+            py_objects=py_objects,
+            intersphinx_inv=intersphinx_inv,
+            target_uri_fn=_uri,
+        )
+    )
+    encode_runs = _link_call_signature(
+        "term.encode(KeyEvent.parse(key_spec))",
+        chain_hints,
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+    )
+    assert [r[0] for r in encode_runs if isinstance(r, tuple)] == [
+        "term",
+        "encode",
+        "KeyEvent",
+        "parse",
+    ]
+    assert _link_call_signature(
+        "term.lines (primary restored)",
+        chain_hints,
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+    ) == [
+        ("term", "api/terminal/#libvt.terminal.Terminal", "libvt.terminal.Terminal"),
+        ".",
+        (
+            "lines",
+            "api/terminal/#libvt.terminal.Terminal.lines",
+            "libvt.terminal.Terminal.lines",
+        ),
+        " (primary restored)",
+    ]
+    assert (
+        _link_call_signature(
+            "Primary shell buffer",
+            chain_hints,
+            py_objects=py_objects,
+            intersphinx_inv=intersphinx_inv,
+            target_uri_fn=_uri,
+        )
+        == []
+    )
+
+    # Verify nested SSR doc_prefix rendering and Pydantic/stdlib validation
+    cv = _compile_default("tmux-control")
+    step0 = cv.example.steps[0]
+    step2_linked = DemoStep(
+        index=1,
+        lines=(1, 1),
+        call="parser.feed(wire)",
+        return_type="list[TmuxControlEvent]",
+        short_tip="Parse",
+        caption="Decode",
+        result_json="{}",
+        vt_trace=(),
+        frame=step0.frame,
+        call_refs=tuple(tmux_call),
+        return_type_refs=tuple(tmux_ret),
+    )
+    payload_copy = json.loads(json.dumps(cv.payload))
+    payload_copy["steps"][1]["callRefs"] = [
+        list(r) if isinstance(r, tuple) else r for r in tmux_call
+    ]
+    payload_copy["steps"][1]["returnTypeRefs"] = [
+        list(r) if isinstance(r, tuple) else r for r in tmux_ret
+    ]
+    validate_example_payload_dict(payload_copy)
+    manifest_min, _ = compile_all()
+    validate_with_pydantic(manifest_min, [payload_copy])
+
+    from docs._ext.vt_player import _render_inspector_html
+
+    nested_html = _render_inspector_html(
+        step2_linked,
+        opening=1,
+        doc_prefix="../../",
+    )
+    assert (
+        'href="../../api/contrib/tmux/control/#libvt.contrib.tmux.control.TmuxControlParser.feed"'
+        in nested_html
+    )
+    assert 'href="https://docs.python.org/3/builtins/stdtypes.html#list"' in nested_html
+
+
+def test_posix_requirement_gating_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify ``requires = ['posix']`` examples are omitted on non-POSIX hosts."""
+    by_id = {spec.id: spec for spec in discover_example_specs()}
+
+    monkeypatch.setattr(os, "name", "nt")
+    nt_included = {
+        spec_id
+        for spec_id, spec in by_id.items()
+        if variant_requirements_met(spec, skip_optional_extras=True)[0]
+    }
+    assert "walkthrough" in nt_included
+    assert "tmux-composite" in nt_included
+    assert "subprocess-pty" not in nt_included
+    assert "aio-pty-session" not in nt_included
+
+    monkeypatch.setattr(os, "name", "posix")
+    posix_included = {
+        spec_id
+        for spec_id, spec in by_id.items()
+        if variant_requirements_met(spec, skip_optional_extras=True)[0]
+    }
+    assert "subprocess-pty" in posix_included
+    assert "aio-pty-session" in posix_included

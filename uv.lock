@@ -551,6 +551,7 @@ dev = [
 ]
 docs = [
     { name = "gp-sphinx" },
+    { name = "pydantic" },
     { name = "sphinx-autobuild" },
     { name = "sphinx-autodoc-api-style" },
     { name = "sphinx-autodoc-pytest-fixtures" },
@@ -607,6 +608,7 @@ dev = [
 ]
 docs = [
     { name = "gp-sphinx", specifier = "==0.1.0a39" },
+    { name = "pydantic", specifier = ">=2.12" },
     { name = "sphinx-autobuild" },
     { name = "sphinx-autodoc-api-style", specifier = "==0.1.0a39" },
     { name = "sphinx-autodoc-pytest-fixtures", specifier = "==0.1.0a39" },

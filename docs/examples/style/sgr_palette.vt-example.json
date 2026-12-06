@@ -1,0 +1,54 @@
+{
+  "id": "style-sgr-palette",
+  "title": "SGR styles, 256-color & RGB",
+  "category": "Style",
+  "modules": ["libvt.style"],
+  "primary_module": "libvt.style",
+  "api_refs": [
+    "libvt.style.Style",
+    "libvt.style.AnsiColor",
+    "libvt.style.IndexedColor",
+    "libvt.style.RgbColor",
+    "libvt.style.UnderlineStyle"
+  ],
+  "summary": "Pure-data JSON spec rendered live for RGB, 256-color, and underline SGR.",
+  "keywords": ["style", "sgr", "rgb", "indexed", "256", "underline", "bold", "italic", "json"],
+  "icon": "palette",
+  "order": 14,
+  "rows": 3,
+  "cols": 30,
+  "variants": [
+    {
+      "id": "rgb",
+      "label": "24-bit RGB",
+      "default": true,
+      "params": {
+        "banner": "\\x1b[1;38;2;96;165;250mRGB TRUECOLOR\\x1b[0m",
+        "accent": "\\x1b[4:3;58:2::245:158:11mcurly\\x1b[0m"
+      }
+    },
+    {
+      "id": "ansi256",
+      "label": "256-color cube",
+      "params": {
+        "banner": "\\x1b[1;38;5;39mCUBE 256 (39)\\x1b[0m",
+        "accent": "\\x1b[4:2;58;5;214mdouble\\x1b[0m"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "action": "init",
+      "tip": "Allocate 3x30 screen",
+      "caption": "Constructs a 3x30 terminal for inspecting SGR cell attributes."
+    },
+    {
+      "action": "feed",
+      "tip": "Render banner & ANSI-16 badges",
+      "caption": "Draws colorized header, italic tag, and custom underline style.",
+      "feed": "{banner}\\r\\n\\x1b[3;32minfo\\x1b[0m  {accent}  \\x1b[9;31mstrike\\x1b[0m",
+      "inspect": [[0, 0, 3]],
+      "style_cell": [0, 0]
+    }
+  ]
+}

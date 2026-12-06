@@ -150,7 +150,10 @@ queuing partial bytes.
 
 Await a stream's `drain()` before closing to flush its queue. A PTY drain
 waits until buffered bytes drop to `write_high_water` or below. Use
-`write_high_water=0` to wait for its entire queue. If a concurrent
+`write_high_water=0` to wait for its entire queue. On POSIX PTYs (including Linux
+and macOS), `PtySession` drains ready child output before outbound writes and
+paces large bursts for the host line discipline so cooked echoes are not
+dropped or flushed behind child output. If a concurrent
 `aclose()` aborts pending writes, `drain()` raises
 `OSError` with `errno.ECANCELED`. Writes started during close raise
 `OSError`.
