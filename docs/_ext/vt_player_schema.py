@@ -29,6 +29,8 @@ from libvt.views import RegionView
 SCHEMA_VERSION: t.Final[int] = 1
 _JSON_SCHEMA_DRAFT: t.Final[str] = "https://json-schema.org/draft/2020-12/schema"
 
+type SigRefRun = str | tuple[str, str, str]
+
 _ANSI_16_CSS: tuple[str, ...] = (
     "#1e2430",
     "#f87171",
@@ -194,6 +196,8 @@ class DemoStep:
     frame: TerminalFrame
     view_dict: dict[str, object] | None = None
     result_value: object = None
+    call_refs: tuple[SigRefRun, ...] = ()
+    return_type_refs: tuple[SigRefRun, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,6 +611,21 @@ def _check_view_dict(
         raise ValueError(msg)
 
 
+def _check_sig_ref_runs(runs: object, *, prefix: str) -> None:
+    """Validate optional ``callRefs`` / ``returnTypeRefs`` run arrays."""
+    _require(isinstance(runs, list), f"{prefix} must be list")
+    assert isinstance(runs, list)
+    for item in runs:
+        if isinstance(item, str):
+            continue
+        _require(
+            isinstance(item, (list, tuple))
+            and len(item) == 3
+            and all(isinstance(part, str) for part in item),
+            f"{prefix} items must be str or [text, href, title]",
+        )
+
+
 def validate_example_payload_dict(payload: dict[str, object]) -> None:
     """Validate an ``ExamplePayload`` dictionary using stdlib checks only."""
     _require(payload.get("schemaVersion") == SCHEMA_VERSION, "schemaVersion must be 1")
@@ -674,6 +693,12 @@ def validate_example_payload_dict(payload: dict[str, object]) -> None:
             num_links=len(links),
             prefix=f"{ex_id}[{expected_idx}]",
         )
+        for ref_key in ("callRefs", "returnTypeRefs"):
+            if ref_key in step and step[ref_key] is not None:
+                _check_sig_ref_runs(
+                    step[ref_key],
+                    prefix=f"{ex_id}[{expected_idx}].{ref_key}",
+                )
 
 
 def validate_manifest_dict(manifest: dict[str, object]) -> None:
@@ -856,6 +881,8 @@ def _build_pydantic_models() -> tuple[t.Any, t.Any, t.Any] | None:
         lines: tuple[int, int]
         call: str
         returnType: str  # noqa: N815
+        callRefs: list[SigRefRun] = []  # noqa: N815
+        returnTypeRefs: list[SigRefRun] = []  # noqa: N815
         tip: str
         caption: str
         result: object = None

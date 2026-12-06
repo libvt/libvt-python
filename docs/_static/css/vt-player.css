@@ -78,6 +78,10 @@ html[data-vt-example-pending] .vt-player:not([data-vt-live]) {
   visibility: hidden;
 }
 
+html[data-vt-example-pending] .vt-player[data-vt-loading] {
+  visibility: hidden;
+}
+
 /* Fallback when JS is disabled: show full code, final frame, all inspector steps. */
 html.no-js .vt-player__bar .vt-btn[data-vt-toggle-preview],
 html.no-js .vt-player .vt-reroll,
@@ -1010,7 +1014,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
   align-items: center;
   justify-content: space-between;
   gap: 0.35rem 0.6rem;
-  min-height: 2.125rem;
+  min-height: 2.25rem;
   padding: 0.42rem 0.65rem;
   border-bottom: 1px solid #1f293a;
   background: #161d2b;
@@ -1103,12 +1107,12 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
   position: absolute;
   display: flex;
   align-items: flex-start;
-  justify-content: flex-end;
-  padding: 0.1rem 0.25rem;
+  justify-content: flex-start;
+  padding: 0.08rem 0.15rem;
   border: 1px dashed #38bdf8;
   border-radius: 0.25rem;
   background: rgba(56, 189, 248, 0.14);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .vt-gfx-box--sixel {
@@ -1117,6 +1121,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
 }
 
 .vt-gfx-box__tag {
+  flex-shrink: 0;
   padding: 0.05rem 0.25rem;
   border-radius: 0.2rem;
   background: rgba(15, 20, 29, 0.82);
@@ -1507,6 +1512,26 @@ a.vt-cell.is-link:focus-visible,
   font-weight: 600;
 }
 
+.vt-sig-link {
+  color: inherit;
+  text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+.vt-sig-link:hover,
+.vt-sig-link:focus-visible {
+  color: var(--vt-accent);
+  text-decoration-style: solid;
+  text-decoration-color: currentColor;
+}
+
+.vt-sig-link:focus-visible {
+  outline: 2px solid var(--vt-accent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
 .vt-inspector__json {
   margin: 0;
   padding: 0.4rem 0.55rem;
@@ -1811,6 +1836,21 @@ a.vt-cell.is-link:focus-visible,
   .vt-term__dots {
     display: none;
   }
+
+  .vt-term__chrome {
+    padding: 0.35rem 0.5rem;
+    gap: 0.25rem 0.35rem;
+    font-size: 0.65625rem;
+  }
+
+  .vt-term__status {
+    gap: 0.25rem;
+  }
+
+  .vt-term__pill {
+    padding: 0.16rem 0.32rem;
+    font-size: 0.625rem;
+  }
 }
 
 /* Small landscape viewports (phones rotated horizontally): keep side-by-side compact */
@@ -1900,6 +1940,11 @@ a.vt-cell.is-link:focus-visible,
     order: 3;
     flex: 1 0 100%;
     min-width: 0;
+  }
+
+  .vt-controls__tip {
+    top: calc(100% + 0.35rem);
+    bottom: auto;
   }
 
   .vt-controls__meta {

@@ -34,5 +34,6 @@ events = term.drain_events()
 
 # @step: tip="Inspect OSC 8 link & HTML export", caption="Cell [0, 0] preserves OSC 8 URI and formats self-contained HTML.", call="snapshot.format(OutputFormat.HTML)", returns="str"
 link = term[0, 0].hyperlink
-html_out = term.snapshot().format(OutputFormat.HTML)
+snapshot = term.snapshot()
+html_out = snapshot.format(OutputFormat.HTML)
 # @capture: target=term, inspect=[(0, 0, 10)], result={"hyperlink_uri": link.uri if link else None, "html_preview": html_out}

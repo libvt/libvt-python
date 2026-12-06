@@ -16,7 +16,7 @@
 import libvt
 from libvt.codec import explain
 
-# @step: tip="Inspect raw VT byte stream", caption="Shows printable text plus CR, CSI 2K (EL), and SGR color tokens.", call="explain(raw)", returns="list[TokenInfo]"
+# @step: tip="Inspect raw VT byte stream", caption="Shows printable text plus CR, CSI 2K (EL), and SGR color tokens.", call="explain(raw)", returns="list[ExplainedSpan]"
 raw = b"Loading 10%\r\x1b[2K\x1b[32mDone\x1b[0m"
 preview_term = libvt.Terminal(rows=1, cols=20)
 preview_term.feed(b"Loading 10%")

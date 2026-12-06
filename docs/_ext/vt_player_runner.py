@@ -20,6 +20,7 @@ import pathlib
 import re
 import sys
 import tomllib
+import types
 import typing as t
 from dataclasses import dataclass
 
@@ -93,6 +94,7 @@ class CompiledStoreItem:
     payload: dict[str, object]
     digest8: str
     rel_url: str
+    step_hints: tuple[dict[str, dict[str, list[str]]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +105,7 @@ class CompiledVariant:
     payload: dict[str, object]
     digest8: str
     rel_url: str
+    step_hints: tuple[dict[str, dict[str, list[str]]], ...] = ()
 
 
 def _parse_kw_directive(expr_text: str, *, origin: str) -> dict[str, ast.expr]:
@@ -699,6 +702,193 @@ def _build_events_view(
     }
 
 
+def _mro_qualnames(cls: type[t.Any]) -> list[str]:
+    """Return qualified names along *cls*'s MRO excluding ``builtins.object``."""
+    out: list[str] = []
+    for base in cls.__mro__:
+        if base is object:
+            continue
+        mod = getattr(base, "__module__", "")
+        qn = getattr(base, "__qualname__", "") or getattr(base, "__name__", "")
+        if mod and qn and "<locals>" not in qn:
+            out.append(f"{mod}.{qn}")
+    return out
+
+
+def _collect_call_subexprs(node: ast.AST, out: list[ast.expr]) -> None:
+    """Collect attribute and subscript receiver expressions inside *node*."""
+    out.extend(
+        child.value
+        for child in ast.walk(node)
+        if isinstance(child, (ast.Attribute, ast.Subscript))
+        and not isinstance(child.value, ast.Name)
+    )
+
+
+def _resolve_call_expr_return_mro(
+    call_node: ast.Call,
+    ns: dict[str, object],
+) -> list[str]:
+    """Infer MRO qualnames returned by a zero/simple method call expression."""
+    if not isinstance(call_node.func, ast.Attribute):
+        return []
+    receiver_expr = call_node.func.value
+    if any(isinstance(n, ast.Call) for n in ast.walk(receiver_expr)):
+        return []
+    eval_errors = (
+        NameError,
+        AttributeError,
+        TypeError,
+        KeyError,
+        IndexError,
+        ValueError,
+        SyntaxError,
+    )
+    try:
+        receiver_val = eval(
+            compile(ast.Expression(body=receiver_expr), "<vt-hint>", "eval"),
+            ns,
+            ns,
+        )
+    except eval_errors:
+        return []
+    attr_name = call_node.func.attr
+    cls = receiver_val if isinstance(receiver_val, type) else type(receiver_val)
+    member = None
+    for base in cls.__mro__:
+        if attr_name in base.__dict__:
+            member = base.__dict__[attr_name]
+            break
+    if member is None:
+        return []
+    fn = getattr(member, "__func__", member)
+    mod_name = getattr(fn, "__module__", "")
+    mod_ns = vars(sys.modules[mod_name]) if mod_name in sys.modules else {}
+    try:
+        hints = t.get_type_hints(fn, globalns=mod_ns)
+        ret = hints.get("return")
+    except (NameError, TypeError, AttributeError, ValueError):
+        ann = getattr(fn, "__annotations__", {})
+        ret_raw = ann.get("return") if isinstance(ann, dict) else None
+        if isinstance(ret_raw, str):
+            ret = mod_ns.get(ret_raw) or ns.get(ret_raw)
+        elif isinstance(ret_raw, type):
+            ret = ret_raw
+        else:
+            ret = None
+    if isinstance(ret, type):
+        return _mro_qualnames(ret)
+    if isinstance(ret, str) and "." not in ret:
+        return [ret]
+    return []
+
+
+def _extract_step_symbol_hints(
+    ns: dict[str, object],
+    call_sig: str,
+) -> dict[str, dict[str, list[str]]]:
+    """Capture symbol, variable-type, and subexpression type hints from *ns*."""
+    symbols: dict[str, list[str]] = {}
+    var_types: dict[str, list[str]] = {}
+    expr_types: dict[str, list[str]] = {}
+
+    for name, val in ns.items():
+        if name.startswith("__") and name.endswith("__"):
+            continue
+        if isinstance(val, types.ModuleType):
+            symbols[name] = [val.__name__]
+        elif isinstance(val, type):
+            mro = _mro_qualnames(val)
+            if mro:
+                symbols[name] = mro
+        elif callable(val):
+            mod = getattr(val, "__module__", None)
+            qn = getattr(val, "__qualname__", None) or getattr(val, "__name__", None)
+            if (
+                isinstance(mod, str)
+                and isinstance(qn, str)
+                and mod
+                and "<locals>" not in qn
+            ):
+                bound_self = getattr(val, "__self__", None)
+                if mod == "builtins" and bound_self is not None:
+                    self_cls = type(bound_self)
+                    if self_cls.__module__ != "builtins":
+                        symbols[name] = [f"{self_cls.__module__}.{qn}"]
+                    else:
+                        symbols[name] = [qn]
+                else:
+                    symbols[name] = [f"{mod}.{qn}"]
+        else:
+            val_cls = type(val)
+            if val_cls.__module__ != "builtins":
+                mro = _mro_qualnames(val_cls)
+                if mro:
+                    var_types[name] = mro
+
+    expr_src = call_sig.strip()
+    parsed: ast.Expression | None = None
+    try:
+        parsed = ast.parse(expr_src, mode="eval")
+    except SyntaxError:
+        if " (" in expr_src:
+            try:
+                parsed = ast.parse(expr_src.split(" (", 1)[0], mode="eval")
+            except SyntaxError:
+                parsed = None
+    if parsed is not None:
+        subexprs: list[ast.expr] = []
+        _collect_call_subexprs(parsed.body, subexprs)
+        eval_errors = (
+            NameError,
+            AttributeError,
+            TypeError,
+            KeyError,
+            IndexError,
+            ValueError,
+            SyntaxError,
+        )
+        for sub in subexprs:
+            key = ast.unparse(sub)
+            if key in expr_types:
+                continue
+            if any(isinstance(n, ast.Call) for n in ast.walk(sub)):
+                if isinstance(sub, ast.Call):
+                    mro = _resolve_call_expr_return_mro(sub, ns)
+                    if mro:
+                        expr_types[key] = mro
+            else:
+                try:
+                    sub_val = eval(
+                        compile(ast.Expression(body=sub), "<vt-hint>", "eval"),
+                        ns,
+                        ns,
+                    )
+                except eval_errors:
+                    sub_val = None
+                if sub_val is None:
+                    continue
+                if isinstance(sub_val, type):
+                    mro = _mro_qualnames(sub_val)
+                elif isinstance(sub_val, types.ModuleType):
+                    mro = [sub_val.__name__]
+                else:
+                    sub_cls = type(sub_val)
+                    mro = (
+                        _mro_qualnames(sub_cls)
+                        if sub_cls.__module__ != "builtins"
+                        else []
+                    )
+                if mro:
+                    expr_types[key] = mro
+
+    return {
+        "symbols": symbols,
+        "var_types": var_types,
+        "expr_types": expr_types,
+    }
+
+
 def _execute_and_compile(
     spec: ExampleSpec,
     variant: DemoVariant,
@@ -788,6 +978,9 @@ def _execute_and_compile(
             result_value=s0_result_obj,
         )
     ]
+    step_hints_list: list[dict[str, dict[str, list[str]]]] = [
+        {"symbols": {}, "var_types": {}, "expr_types": {}}
+    ]
 
     for step_idx, block in enumerate(blocks, start=1):
         step_src = "\n".join(source.splitlines()[block.start_line - 1 : block.end_line])
@@ -816,6 +1009,7 @@ def _execute_and_compile(
                 block.step_kw.get("returns"), default="None", origin=origin
             )
         )
+        step_hints_list.append(_extract_step_symbol_hints(ns, call_sig))
 
         cap = block.capture_kw
         trace_raw = _eval_expr_in_ns(cap.get("trace"), ns, default=None)
@@ -975,6 +1169,7 @@ def _execute_and_compile(
         payload=payload,
         digest8=digest8,
         rel_url=rel_url,
+        step_hints=tuple(step_hints_list),
     )
 
 
@@ -1020,12 +1215,15 @@ def compile_store_item(
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         payload = t.cast("dict[str, object]", cached["payload"])
         validate_example_payload_dict(payload)
+        raw_hints = cached.get("stepHints")
+        step_hints = tuple(raw_hints) if isinstance(raw_hints, list) else ()
         return CompiledStoreItem(
             spec=spec,
             variant=variant,
             payload=payload,
             digest8=str(cached["digest8"]),
             rel_url=str(cached["rel_url"]),
+            step_hints=step_hints,
         )
 
     compiled = _execute_and_compile(spec, variant)
@@ -1037,6 +1235,7 @@ def compile_store_item(
                     "digest8": compiled.digest8,
                     "rel_url": compiled.rel_url,
                     "payload": compiled.payload,
+                    "stepHints": list(compiled.step_hints),
                 },
                 separators=(",", ":"),
             ),
@@ -1048,6 +1247,7 @@ def compile_store_item(
         payload=compiled.payload,
         digest8=compiled.digest8,
         rel_url=compiled.rel_url,
+        step_hints=compiled.step_hints,
     )
 
 
@@ -1069,6 +1269,7 @@ def compile_variant(
                         "digest8": compiled.digest8,
                         "rel_url": compiled.rel_url,
                         "payload": compiled.payload,
+                        "stepHints": list(compiled.step_hints),
                     },
                     separators=(",", ":"),
                 ),
@@ -1174,9 +1375,13 @@ def write_static_store(
     *,
     examples_root: pathlib.Path = EXAMPLES_ROOT,
     use_cache: bool = True,
+    precompiled: tuple[dict[str, object], tuple[CompiledStoreItem, ...]] | None = None,
 ) -> tuple[dict[str, object], tuple[CompiledStoreItem, ...]]:
     """Emit ``schema.v1.json``, ``manifest.json``, and ``items/*.json`` in *out_dir*."""
-    manifest, compiled = compile_all(examples_root, use_cache=use_cache)
+    if precompiled is not None:
+        manifest, compiled = precompiled
+    else:
+        manifest, compiled = compile_all(examples_root, use_cache=use_cache)
     items_dir = out_dir / "items"
     items_dir.mkdir(parents=True, exist_ok=True)
     expected_names: set[str] = set()

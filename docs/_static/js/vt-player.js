@@ -408,6 +408,11 @@
 
     var storeBase =
       root.dataset.vtStoreBase || bootstrap.storeBase || "_vt_examples";
+    var docBase = String(storeBase || "_vt_examples").replace(
+      /(?:^|\/)_vt_examples\/?$/,
+      "",
+    );
+    if (docBase && !docBase.endsWith("/")) docBase += "/";
     var iconsMap = manifest.icons || {};
     var byId = new Map();
     entries.forEach(function (entry) {
@@ -1018,6 +1023,35 @@
       });
     }
 
+    function appendSigRuns(parentEl, runs, fallbackText) {
+      if (!Array.isArray(runs) || !runs.length) {
+        parentEl.textContent = fallbackText || "";
+        return;
+      }
+      runs.forEach(function (item) {
+        if (typeof item === "string") {
+          parentEl.appendChild(document.createTextNode(item));
+          return;
+        }
+        if (Array.isArray(item) && item.length >= 2) {
+          var text = String(item[0] || "");
+          var href = String(item[1] || "");
+          var title = item.length >= 3 ? String(item[2] || "") : "";
+          var isExt = /^https?:\/\//i.test(href);
+          var link = document.createElement("a");
+          link.className = isExt ? "vt-sig-link is-external" : "vt-sig-link";
+          link.setAttribute("href", isExt ? href : docBase + href);
+          if (title) link.setAttribute("title", title);
+          if (isExt) {
+            link.setAttribute("target", "_blank");
+            link.setAttribute("rel", "noopener noreferrer");
+          }
+          link.textContent = text;
+          parentEl.appendChild(link);
+        }
+      });
+    }
+
     function createBeadButton(step, lineNo, shared) {
       var btn = document.createElement("button");
       btn.type = "button";
@@ -1156,14 +1190,14 @@
           sig.className = "vt-inspector__sig";
 
           var callCode = document.createElement("code");
-          callCode.textContent = st.call;
+          appendSigRuns(callCode, st.callRefs, st.call);
           var arrow = document.createElement("span");
           arrow.className = "vt-inspector__arrow";
           arrow.setAttribute("aria-hidden", "true");
           arrow.textContent = "->";
           var typeCode = document.createElement("code");
           typeCode.className = "vt-inspector__type";
-          typeCode.textContent = st.returnType;
+          appendSigRuns(typeCode, st.returnTypeRefs, st.returnType);
 
           sig.appendChild(callCode);
           sig.appendChild(arrow);

@@ -15,6 +15,10 @@ which emits:
 
 from __future__ import annotations
 
+import ast
+import copy
+import dataclasses
+import hashlib
 import html
 import json
 import os
@@ -22,12 +26,14 @@ import pathlib
 import types
 import typing as t
 import zlib
+from collections.abc import Callable, Mapping
 
 from docutils import nodes
 from docutils.parsers.rst import directives
 from sphinx.util.docutils import SphinxDirective
 
 from docs._ext.vt_player_runner import (
+    CompiledStoreItem,
     compile_all,
     compile_variant,
     discover_example_specs,
@@ -40,7 +46,10 @@ from docs._ext.vt_player_schema import (
     DemoExample,
     DemoStep,
     RenderedCell,
+    SigRefRun,
     TerminalFrame,
+    validate_example_payload_dict,
+    validate_manifest_dict,
 )
 
 if t.TYPE_CHECKING:
@@ -296,11 +305,47 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
     )
 
 
-def _render_inspector_html(step: DemoStep, *, opening: int) -> str:
+def _render_sig_runs_html(
+    runs: t.Sequence[SigRefRun],
+    fallback: str,
+    *,
+    doc_prefix: str = "",
+) -> str:
+    """Render clickable Sphinx autodoc/intersphinx links inside a signature."""
+    if not runs:
+        return html.escape(fallback)
+    parts: list[str] = []
+    for item in runs:
+        if isinstance(item, str):
+            parts.append(html.escape(item))
+            continue
+        text, href, title = item
+        is_ext = href.startswith(("http://", "https://"))
+        resolved_href = href if is_ext else f"{doc_prefix}{href}"
+        cls = "vt-sig-link is-external" if is_ext else "vt-sig-link"
+        title_attr = f' title="{html.escape(title, quote=True)}"' if title else ""
+        ext_attrs = ' target="_blank" rel="noopener noreferrer"' if is_ext else ""
+        parts.append(
+            f'<a class="{cls}" href="{html.escape(resolved_href, quote=True)}"'
+            f"{title_attr}{ext_attrs}>{html.escape(text)}</a>"
+        )
+    return "".join(parts)
+
+
+def _render_inspector_html(
+    step: DemoStep,
+    *,
+    opening: int,
+    doc_prefix: str = "",
+) -> str:
     """Render the inspector card for *step*."""
     off_attr = "" if step.index == opening else " data-off"
     aria_cur = ' aria-current="step"' if step.index == opening else ""
     code_html = highlight_python_inline(step.result_json)
+    call_html = _render_sig_runs_html(step.call_refs, step.call, doc_prefix=doc_prefix)
+    return_html = _render_sig_runs_html(
+        step.return_type_refs, step.return_type, doc_prefix=doc_prefix
+    )
 
     trace_html = ""
     if step.vt_trace:
@@ -325,9 +370,9 @@ def _render_inspector_html(step: DemoStep, *, opening: int) -> str:
         f"{off_attr}{aria_cur}>"
         '<div class="vt-inspector__head">'
         '<div class="vt-inspector__sig">'
-        f"<code>{html.escape(step.call)}</code>"
+        f"<code>{call_html}</code>"
         '<span class="vt-inspector__arrow" aria-hidden="true">-&gt;</span>'
-        f'<code class="vt-inspector__type">{html.escape(step.return_type)}</code>'
+        f'<code class="vt-inspector__type">{return_html}</code>'
         "</div>"
         "</div>"
         f'<div class="vt-inspector__json highlight"><code>{code_html}</code></div>'
@@ -537,8 +582,12 @@ def render_player_from_bootstrap(
         f"{html.escape(step.caption)}</p>"
         for step in default.steps
     )
+    doc_prefix = ""
+    if store_base != "_vt_examples" and store_base.endswith("/_vt_examples"):
+        doc_prefix = store_base[: -len("_vt_examples")]
     results_html = "".join(
-        _render_inspector_html(step, opening=opening) for step in default.steps
+        _render_inspector_html(step, opening=opening, doc_prefix=doc_prefix)
+        for step in default.steps
     )
 
     dots_html: list[str] = []
@@ -613,7 +662,11 @@ def render_player_from_bootstrap(
         '<div class="vt-player__actions">'
         '<button type="button" class="vt-btn vt-btn--text" data-vt-copy'
         ' aria-label="Copy example code">'
-        f"{_ICON_COPY}<span data-vt-copy-label>Copy</span>"
+        f"{_ICON_COPY}"
+        '<span class="vt-btn__label-slot">'
+        '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>'
+        "<span data-vt-copy-label>Copy</span>"
+        "</span>"
         "</button>"
         '<button type="button" class="vt-btn vt-btn--text" data-vt-toggle-preview'
         ' aria-pressed="false">'
@@ -757,18 +810,402 @@ def render_player_html(recording: DemoExample) -> str:
     )
 
 
+def _compute_doc_prefix_for_doc(builder: t.Any, docname: str) -> str:
+    """Compute relative URI prefix from *docname* back to documentation root."""
+    if builder is None or not hasattr(builder, "get_target_uri"):
+        return ""
+    target_uri = str(builder.get_target_uri(docname))
+    depth = target_uri.count("/")
+    return "../" * depth
+
+
 def _compute_store_base(env: t.Any) -> str:
     """Compute relative URI from the active Sphinx page to ``_vt_examples``."""
     app = getattr(env, "app", None)
     docname = getattr(env, "docname", "")
     builder = getattr(app, "builder", None) if app is not None else None
-    if builder is None or not hasattr(builder, "get_target_uri"):
-        return "_vt_examples"
-    target_uri = str(builder.get_target_uri(docname))
-    depth = target_uri.count("/")
-    if depth == 0:
-        return "_vt_examples"
-    return ("../" * depth) + "_vt_examples"
+    prefix = _compute_doc_prefix_for_doc(builder, docname)
+    return f"{prefix}_vt_examples"
+
+
+_INTERSPHINX_ROLES: tuple[str, ...] = (
+    "py:class",
+    "py:exception",
+    "py:function",
+    "py:method",
+    "py:property",
+    "py:attribute",
+    "py:data",
+    "py:module",
+    "py:obj",
+    "py:fixture",
+)
+_TYPE_OBJTYPES: frozenset[str] = frozenset(
+    {"class", "type", "exception", "data", "module"}
+)
+_CALLABLE_OBJTYPES: frozenset[str] = frozenset(
+    {"class", "function", "exception", "method", "fixture"}
+)
+
+
+def _format_local_ref(
+    qualname: str,
+    entry: t.Any,
+    target_uri_fn: Callable[[str], str],
+) -> tuple[str, str]:
+    docname = getattr(entry, "docname", "")
+    node_id = getattr(entry, "node_id", "") or qualname
+    uri = str(target_uri_fn(docname))
+    href = f"{uri}#{node_id}" if node_id else uri
+    return (href, qualname)
+
+
+def _rank_local_key(
+    key: str,
+    entry: t.Any,
+    *,
+    preferred_modules: tuple[str, ...],
+    allowed_objtypes: frozenset[str] | None,
+) -> tuple[int, int, int, str]:
+    objtype = getattr(entry, "objtype", "")
+    type_rank = 0 if (allowed_objtypes is None or objtype in allowed_objtypes) else 1
+    mod_rank = (
+        0 if any(key == m or key.startswith(f"{m}.") for m in preferred_modules) else 1
+    )
+    return (type_rank, mod_rank, key.count("."), key)
+
+
+def _resolve_intersphinx(
+    name: str,
+    intersphinx_inv: Mapping[str, Mapping[str, t.Any]],
+) -> tuple[str, str] | None:
+    for role in _INTERSPHINX_ROLES:
+        bucket = intersphinx_inv.get(role)
+        if not bucket:
+            continue
+        item = bucket.get(name)
+        if item is not None:
+            uri = getattr(item, "uri", None)
+            if isinstance(uri, str) and uri:
+                proj = getattr(item, "project_name", "")
+                title = f"{name} ({proj})" if proj else name
+                return (uri, title)
+    return None
+
+
+def _resolve_py_target(
+    candidates: t.Sequence[str],
+    *,
+    py_objects: Mapping[str, t.Any],
+    intersphinx_inv: Mapping[str, Mapping[str, t.Any]],
+    target_uri_fn: Callable[[str], str],
+    preferred_modules: tuple[str, ...] = (),
+    allowed_objtypes: frozenset[str] | None = None,
+    allow_module_reexport: bool = False,
+) -> tuple[str, str] | None:
+    """Resolve candidate Python targets against local autodoc and intersphinx."""
+    for cand in candidates:
+        if not cand:
+            continue
+        if "." in cand:
+            entry = py_objects.get(cand)
+            if entry is not None:
+                return _format_local_ref(cand, entry, target_uri_fn)
+            inter = _resolve_intersphinx(cand, intersphinx_inv)
+            if inter is not None:
+                return inter
+            if allow_module_reexport:
+                mod_prefix, _, attr = cand.rpartition(".")
+                prefix_dot = f"{mod_prefix}."
+                suffix_dot = f".{attr}"
+                matches = [
+                    (key, obj)
+                    for key, obj in py_objects.items()
+                    if key.startswith(prefix_dot) and key.endswith(suffix_dot)
+                ]
+                if matches:
+                    matches.sort(
+                        key=lambda kv: _rank_local_key(
+                            kv[0],
+                            kv[1],
+                            preferred_modules=preferred_modules,
+                            allowed_objtypes=allowed_objtypes,
+                        )
+                    )
+                    best_k, best_obj = matches[0]
+                    return _format_local_ref(best_k, best_obj, target_uri_fn)
+            continue
+
+        # Unqualified name lookup
+        for mod in preferred_modules:
+            qualified = f"{mod}.{cand}"
+            entry = py_objects.get(qualified)
+            if entry is not None:
+                return _format_local_ref(qualified, entry, target_uri_fn)
+
+        suffix = f".{cand}"
+        suffix_matches = [
+            (key, obj)
+            for key, obj in py_objects.items()
+            if key.endswith(suffix)
+            and (
+                allowed_objtypes is None
+                or getattr(obj, "objtype", "") in allowed_objtypes
+            )
+        ]
+        if suffix_matches:
+            suffix_matches.sort(
+                key=lambda kv: _rank_local_key(
+                    kv[0],
+                    kv[1],
+                    preferred_modules=preferred_modules,
+                    allowed_objtypes=allowed_objtypes,
+                )
+            )
+            best_k, best_obj = suffix_matches[0]
+            return _format_local_ref(best_k, best_obj, target_uri_fn)
+
+        exact = py_objects.get(cand)
+        if exact is not None:
+            return _format_local_ref(cand, exact, target_uri_fn)
+
+        for probe in (cand, f"collections.abc.{cand}", f"typing.{cand}"):
+            inter = _resolve_intersphinx(probe, intersphinx_inv)
+            if inter is not None:
+                return inter
+    return None
+
+
+def _slice_runs_from_byte_spans(
+    text: str,
+    spans: list[tuple[int, int, str, str]],
+) -> list[SigRefRun]:
+    """Slice *text* at sorted UTF-8 byte *spans* into ``SigRefRun`` entries."""
+    if not spans:
+        return []
+    spans.sort(key=lambda sp: (sp[0], sp[1]))
+    raw = text.encode("utf-8")
+    out: list[SigRefRun] = []
+    pos = 0
+    for start, end, href, title in spans:
+        if start < pos or end <= start or end > len(raw):
+            continue
+        if start > pos:
+            out.append(raw[pos:start].decode("utf-8"))
+        out.append((raw[start:end].decode("utf-8"), href, title))
+        pos = end
+    if pos < len(raw):
+        out.append(raw[pos:].decode("utf-8"))
+    return out
+
+
+def _link_return_type(
+    ret_type: str,
+    *,
+    py_objects: Mapping[str, t.Any],
+    intersphinx_inv: Mapping[str, Mapping[str, t.Any]],
+    target_uri_fn: Callable[[str], str],
+    preferred_modules: tuple[str, ...] = (),
+) -> list[SigRefRun]:
+    """Resolve class/type references inside a ``returnType`` annotation string."""
+    stripped = ret_type.strip()
+    if not stripped:
+        return []
+    try:
+        tree = ast.parse(stripped, mode="eval")
+    except SyntaxError:
+        return []
+
+    raw = stripped.encode("utf-8")
+    spans: list[tuple[int, int, str, str]] = []
+
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Name):
+            start = node.col_offset
+            end = node.end_col_offset
+            if end is not None and raw[start:end].decode("utf-8", "ignore") == node.id:
+                res = _resolve_py_target(
+                    [node.id],
+                    py_objects=py_objects,
+                    intersphinx_inv=intersphinx_inv,
+                    target_uri_fn=target_uri_fn,
+                    preferred_modules=preferred_modules,
+                    allowed_objtypes=_TYPE_OBJTYPES,
+                )
+                if res is not None:
+                    spans.append((start, end, res[0], res[1]))
+            return
+        if isinstance(node, ast.Constant) and node.value is None:
+            start = node.col_offset
+            end = node.end_col_offset
+            if end is not None and raw[start:end] == b"None":
+                res = _resolve_py_target(
+                    ["None"],
+                    py_objects=py_objects,
+                    intersphinx_inv=intersphinx_inv,
+                    target_uri_fn=target_uri_fn,
+                    preferred_modules=preferred_modules,
+                    allowed_objtypes=_TYPE_OBJTYPES,
+                )
+                if res is not None:
+                    spans.append((start, end, res[0], res[1]))
+            return
+        if isinstance(node, ast.Attribute):
+            # Resolve dotted type path if available, otherwise resolve children
+            parts: list[str] = []
+            cur: ast.AST = node
+            while isinstance(cur, ast.Attribute):
+                parts.append(cur.attr)
+                cur = cur.value
+            if isinstance(cur, ast.Name):
+                parts.append(cur.id)
+                dotted = ".".join(reversed(parts))
+                start = node.col_offset
+                end = node.end_col_offset
+                if end is not None:
+                    res = _resolve_py_target(
+                        [dotted],
+                        py_objects=py_objects,
+                        intersphinx_inv=intersphinx_inv,
+                        target_uri_fn=target_uri_fn,
+                        preferred_modules=preferred_modules,
+                        allowed_objtypes=_TYPE_OBJTYPES,
+                        allow_module_reexport=True,
+                    )
+                    if res is not None:
+                        spans.append((start, end, res[0], res[1]))
+                        return
+        for child in ast.iter_child_nodes(node):
+            _visit(child)
+
+    _visit(tree.body)
+    if not spans:
+        return []
+    # Preserve leading/trailing whitespace if input had any
+    leading = ret_type[: len(ret_type) - len(ret_type.lstrip())]
+    trailing = ret_type[len(ret_type.rstrip()) :]
+    runs = _slice_runs_from_byte_spans(stripped, spans)
+    if leading:
+        runs = (
+            [leading, *runs]
+            if isinstance(runs[0], tuple)
+            else [leading + runs[0], *runs[1:]]
+        )
+    if trailing:
+        runs = (
+            [*runs, trailing]
+            if isinstance(runs[-1], tuple)
+            else [*runs[:-1], runs[-1] + trailing]
+        )
+    return runs
+
+
+def _receiver_candidates_for_expr(
+    node: ast.AST,
+    hints: Mapping[str, Mapping[str, list[str]]],
+) -> tuple[list[str], bool]:
+    """Return candidate class/module qualnames for *node* and module-flag."""
+    symbols = hints.get("symbols", {})
+    var_types = hints.get("var_types", {})
+    expr_types = hints.get("expr_types", {})
+    if isinstance(node, ast.Name):
+        if node.id in symbols:
+            return (list(symbols[node.id]), True)
+        if node.id in var_types:
+            return (list(var_types[node.id]), False)
+        return ([node.id], False)
+    key = ast.unparse(node)
+    if key in expr_types:
+        return (list(expr_types[key]), False)
+    return ([], False)
+
+
+def _link_call_signature(
+    call_sig: str,
+    hints: Mapping[str, Mapping[str, list[str]]],
+    *,
+    py_objects: Mapping[str, t.Any],
+    intersphinx_inv: Mapping[str, Mapping[str, t.Any]],
+    target_uri_fn: Callable[[str], str],
+    preferred_modules: tuple[str, ...] = (),
+) -> list[SigRefRun]:
+    """Resolve class, method, property, and function links inside ``call``."""
+    stripped = call_sig.strip()
+    if not stripped:
+        return []
+    parse_src = stripped
+    suffix = ""
+    try:
+        tree = ast.parse(parse_src, mode="eval")
+    except SyntaxError:
+        if " (" in stripped:
+            head, tail = stripped.split(" (", 1)
+            try:
+                tree = ast.parse(head, mode="eval")
+                parse_src = head
+                suffix = " (" + tail
+            except SyntaxError:
+                return []
+        else:
+            return []
+
+    raw = parse_src.encode("utf-8")
+    spans: list[tuple[int, int, str, str]] = []
+    symbols = hints.get("symbols", {})
+    var_types = hints.get("var_types", {})
+
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Attribute):
+            _visit(node.value)
+            attr_bytes = node.attr.encode("utf-8")
+            end = node.end_col_offset
+            start = (end - len(attr_bytes)) if end is not None else -1
+            if start >= 0 and end is not None and raw[start:end] == attr_bytes:
+                recv_cands, is_mod_like = _receiver_candidates_for_expr(
+                    node.value, hints
+                )
+                cands = [f"{rc}.{node.attr}" for rc in recv_cands]
+                res = _resolve_py_target(
+                    cands,
+                    py_objects=py_objects,
+                    intersphinx_inv=intersphinx_inv,
+                    target_uri_fn=target_uri_fn,
+                    preferred_modules=preferred_modules,
+                    allow_module_reexport=is_mod_like,
+                )
+                if res is not None:
+                    spans.append((start, end, res[0], res[1]))
+            return
+        if isinstance(node, ast.Name):
+            start = node.col_offset
+            end = node.end_col_offset
+            if end is not None and raw[start:end].decode("utf-8", "ignore") == node.id:
+                known = node.id in symbols or node.id in var_types
+                cands = symbols.get(node.id) or var_types.get(node.id) or [node.id]
+                res = _resolve_py_target(
+                    cands,
+                    py_objects=py_objects,
+                    intersphinx_inv=intersphinx_inv if known else {},
+                    target_uri_fn=target_uri_fn,
+                    preferred_modules=preferred_modules,
+                    allowed_objtypes=None if known else _CALLABLE_OBJTYPES,
+                )
+                if res is not None:
+                    spans.append((start, end, res[0], res[1]))
+            return
+        for child in ast.iter_child_nodes(node):
+            _visit(child)
+
+    _visit(tree.body)
+    if not spans:
+        return []
+    runs = _slice_runs_from_byte_spans(parse_src, spans)
+    if suffix:
+        if isinstance(runs[-1], str):
+            runs[-1] = runs[-1] + suffix
+        else:
+            runs.append(suffix)
+    return runs
 
 
 def _filter_manifest_for_module(
@@ -802,6 +1239,142 @@ def _filter_manifest_for_module(
     }
 
 
+def _enrich_store_for_sphinx(
+    app: t.Any,
+) -> tuple[dict[str, object], tuple[CompiledStoreItem, ...]]:
+    """Attach Sphinx autodoc/intersphinx links to compiled store payloads."""
+    cached = getattr(app, "_vt_player_enriched_store", None)
+    if cached is not None:
+        return cached
+
+    base_manifest, base_items = compile_all()
+    env = getattr(app, "env", None)
+    builder = getattr(app, "builder", None)
+    if (
+        env is None
+        or builder is None
+        or getattr(builder, "format", "") != "html"
+        or not hasattr(builder, "get_target_uri")
+    ):
+        return (base_manifest, base_items)
+
+    py_domain = env.domains.get("py") if hasattr(env, "domains") else None
+    py_objects = getattr(py_domain, "objects", None)
+    if not isinstance(py_objects, Mapping):
+        py_objects = {}
+    intersphinx_inv = getattr(env, "intersphinx_inventory", None)
+    if not isinstance(intersphinx_inv, Mapping):
+        intersphinx_inv = {}
+
+    if not py_objects and not intersphinx_inv:
+        return (base_manifest, base_items)
+
+    def _target_uri(docname: str) -> str:
+        return str(builder.get_target_uri(docname))
+
+    manifest = copy.deepcopy(base_manifest)
+    enriched_items: list[CompiledStoreItem] = []
+    manifest_by_id = {
+        str(entry["id"]): entry
+        for entry in t.cast("list[dict[str, object]]", manifest["examples"])
+    }
+
+    for item in base_items:
+        payload = copy.deepcopy(item.payload)
+        pref_mods = tuple(t.cast("list[str]", payload.get("modules", [])))
+        steps = t.cast("list[dict[str, object]]", payload.get("steps", []))
+        empty_hints: dict[str, dict[str, list[str]]] = {
+            "symbols": {},
+            "var_types": {},
+            "expr_types": {},
+        }
+        for idx, step in enumerate(steps):
+            if idx == 0:
+                continue
+            hints = item.step_hints[idx] if idx < len(item.step_hints) else empty_hints
+            call_runs = _link_call_signature(
+                str(step.get("call", "")),
+                hints,
+                py_objects=py_objects,
+                intersphinx_inv=intersphinx_inv,
+                target_uri_fn=_target_uri,
+                preferred_modules=pref_mods,
+            )
+            ret_runs = _link_return_type(
+                str(step.get("returnType", "")),
+                py_objects=py_objects,
+                intersphinx_inv=intersphinx_inv,
+                target_uri_fn=_target_uri,
+                preferred_modules=pref_mods,
+            )
+            if call_runs:
+                step["callRefs"] = [
+                    list(r) if isinstance(r, tuple) else r for r in call_runs
+                ]
+            if ret_runs:
+                step["returnTypeRefs"] = [
+                    list(r) if isinstance(r, tuple) else r for r in ret_runs
+                ]
+
+        body_for_digest = {k: v for k, v in payload.items() if k != "digest"}
+        digest_hex = hashlib.sha256(
+            json.dumps(body_for_digest, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        digest8 = digest_hex[:8]
+        digest_str = f"sha256:{digest_hex[:16]}"
+        payload["digest"] = digest_str
+        item_stem = (
+            item.spec.id
+            if item.variant.id == "default"
+            else f"{item.spec.id}--{item.variant.id}"
+        )
+        rel_url = f"items/{item_stem}.{digest8}.json"
+        validate_example_payload_dict(payload)
+        enriched_items.append(
+            CompiledStoreItem(
+                spec=item.spec,
+                variant=item.variant,
+                payload=payload,
+                digest8=digest8,
+                rel_url=rel_url,
+                step_hints=item.step_hints,
+            )
+        )
+        m_entry = manifest_by_id.get(item.spec.id)
+        if m_entry is not None:
+            for m_var in t.cast("list[dict[str, object]]", m_entry["variants"]):
+                if str(m_var["id"]) == item.variant.id:
+                    m_var["url"] = rel_url
+                    m_var["digest"] = digest_str
+                    break
+
+    validate_manifest_dict(manifest)
+    res = (manifest, tuple(enriched_items))
+    app._vt_player_enriched_store = res
+    return res
+
+
+def _clear_enriched_store(app: t.Any, *_args: object) -> None:
+    """Drop cached enriched store on builder init or env update."""
+    if hasattr(app, "_vt_player_enriched_store"):
+        delattr(app, "_vt_player_enriched_store")
+
+
+def _runs_from_json(raw: object) -> tuple[SigRefRun, ...]:
+    """Convert JSON ``callRefs`` / ``returnTypeRefs`` entries back to tuples."""
+    if not isinstance(raw, list):
+        return ()
+    out: list[SigRefRun] = []
+    for item in raw:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, list) and len(item) == 3:
+            out.append((str(item[0]), str(item[1]), str(item[2])))
+    return tuple(out)
+
+
 class VtPlayerDirective(SphinxDirective):
     """Docutils/MyST directive emitting the async ``libvt`` example player."""
 
@@ -818,16 +1391,48 @@ class VtPlayerDirective(SphinxDirective):
     )
 
     def run(self) -> list[nodes.Node]:
-        """Compile default example for the directive and emit SSR HTML + bootstrap."""
-        manifest, _ = compile_all()
-        specs = discover_example_specs()
-        runnable_specs = [s for s in specs if variant_requirements_met(s)[0]]
+        """Emit a deferred mount node resolved after autodoc indexes populate."""
+        mount = nodes.container(classes=["vt-player-mount"])
+        mount["vt_target_id"] = self.arguments[0].strip() if self.arguments else ""
+        mount["vt_module"] = str(self.options.get("module", "")).strip()
+        mount["vt_variant"] = str(self.options.get("variant", "")).strip()
+        mount["vt_scope"] = str(self.options.get("scope", "all")).strip() or "all"
+        mount["vt_compact"] = "compact" in self.options or bool(mount["vt_module"])
+        return [mount]
 
-        target_id = self.arguments[0].strip() if self.arguments else None
-        module_opt = str(self.options.get("module", "")).strip() or None
-        variant_opt = str(self.options.get("variant", "")).strip() or None
-        scope_opt = str(self.options.get("scope", "all")).strip() or "all"
-        compact = "compact" in self.options or module_opt is not None
+
+def _resolve_player_nodes(
+    app: Sphinx,
+    doctree: nodes.document,
+    docname: str,
+) -> None:
+    """Replace deferred ``vt-player-mount`` nodes with linked player HTML."""
+    mounts = [
+        node
+        for node in doctree.findall(nodes.container)
+        if "vt-player-mount" in node.get("classes", [])
+    ]
+    if not mounts:
+        return
+
+    builder = getattr(app, "builder", None)
+    if getattr(builder, "format", "") != "html":
+        for mount in mounts:
+            mount.replace_self([])
+        return
+
+    manifest, items = _enrich_store_for_sphinx(app)
+    specs = discover_example_specs()
+    runnable_specs = [s for s in specs if variant_requirements_met(s)[0]]
+    item_map = {(it.spec.id, it.variant.id): it for it in items}
+    store_base = f"{_compute_doc_prefix_for_doc(builder, docname)}_vt_examples"
+
+    for mount in mounts:
+        target_id = str(mount.get("vt_target_id", "")).strip() or None
+        module_opt = str(mount.get("vt_module", "")).strip() or None
+        variant_opt = str(mount.get("vt_variant", "")).strip() or None
+        scope_opt = str(mount.get("vt_scope", "all")).strip() or "all"
+        compact = bool(mount.get("vt_compact", False))
 
         chosen_spec = None
         if target_id:
@@ -852,21 +1457,40 @@ class VtPlayerDirective(SphinxDirective):
             else chosen_spec.variants[0]
         )
         compiled = compile_variant(chosen_spec, chosen_var)
+        enriched_item = item_map.get((chosen_spec.id, chosen_var.id))
+        initial_payload = (
+            enriched_item.payload if enriched_item is not None else compiled.payload
+        )
+        raw_steps = t.cast("list[dict[str, object]]", initial_payload.get("steps", []))
+        enriched_steps = tuple(
+            dataclasses.replace(
+                st,
+                call_refs=_runs_from_json(raw_steps[st.index].get("callRefs"))
+                if st.index < len(raw_steps)
+                else (),
+                return_type_refs=_runs_from_json(
+                    raw_steps[st.index].get("returnTypeRefs")
+                )
+                if st.index < len(raw_steps)
+                else (),
+            )
+            for st in compiled.example.steps
+        )
+        initial_example = dataclasses.replace(compiled.example, steps=enriched_steps)
         scoped_manifest = _filter_manifest_for_module(
             manifest,
             module=module_opt,
             scope=scope_opt,
             default_id=chosen_spec.id,
         )
-        store_base = _compute_store_base(self.env)
         markup = render_player_from_bootstrap(
             manifest=scoped_manifest,
-            initial_example=compiled.example,
-            initial_payload=compiled.payload,
+            initial_example=initial_example,
+            initial_payload=initial_payload,
             store_base=store_base,
             compact=compact,
         )
-        return [nodes.raw("", markup, format="html")]
+        mount.replace_self([nodes.raw("", markup, format="html")])
 
 
 def _emit_static_store(app: Sphinx, exception: Exception | None) -> None:
@@ -876,7 +1500,7 @@ def _emit_static_store(app: Sphinx, exception: Exception | None) -> None:
     if getattr(app.builder, "format", "") != "html":
         return
     out_dir = pathlib.Path(app.outdir) / "_vt_examples"
-    write_static_store(out_dir)
+    write_static_store(out_dir, precompiled=_enrich_store_for_sphinx(app))
 
 
 _PLAYER_END_SENTINEL = '<span class="vt-player__end" hidden></span></section>'
@@ -936,17 +1560,23 @@ def _inject_player_no_flicker(
     combined = "\n".join(raw_texts)
     has_wide = any("data-vt-compact" not in txt for txt in raw_texts)
 
-    # Extract only {id: default_variant_url} for non-default deep-link preload
-    manifest, _ = compile_all()
-    url_map: dict[str, str] = {}
-    for ex in t.cast("list[dict[str, object]]", manifest["examples"]):
-        variants = t.cast("list[dict[str, object]]", ex["variants"])
-        url_map[str(ex["id"])] = str(variants[0]["url"])
-
+    # Extract {id: default_url} and {id::var | ::var: url} for deep-link preload
+    manifest, _ = _enrich_store_for_sphinx(app)
     default_id = "walkthrough"
     if 'data-vt-default-id="' in combined:
         default_id = combined.split('data-vt-default-id="', 1)[1].split('"', 1)[0]
-    url_map.pop(default_id, None)
+
+    url_map: dict[str, str] = {}
+    for ex in t.cast("list[dict[str, object]]", manifest["examples"]):
+        ex_id = str(ex["id"])
+        variants = t.cast("list[dict[str, object]]", ex["variants"])
+        if ex_id != default_id:
+            url_map[ex_id] = str(variants[0]["url"])
+        for var in variants:
+            var_id = str(var["id"])
+            if var_id != str(ex.get("defaultVariant", "")):
+                key = f"::{var_id}" if ex_id == default_id else f"{ex_id}::{var_id}"
+                url_map[key] = str(var["url"])
 
     store_base = "_vt_examples"
     if 'data-vt-store-base="' in combined:
@@ -965,6 +1595,8 @@ def _inject_player_no_flicker(
         ".vt-player__side{display:none}"
         "html[data-vt-example-pending] .vt-player:not([data-vt-live])"
         "{visibility:hidden}"
+        "html[data-vt-example-pending] .vt-player[data-vt-loading]"
+        "{visibility:hidden}"
         ".vt-player:not(:has(.vt-player__end)){visibility:hidden}"
         "</style>"
         '<script data-cfasync="false">(function(){'
@@ -978,12 +1610,18 @@ def _inject_player_no_flicker(
         "try{"
         f"var urls={map_json};"
         f"var base={base_json};"
-        'var q=new URLSearchParams(location.search).get("example");'
-        "if(q&&Object.prototype.hasOwnProperty.call(urls,q)){"
+        "var sp=new URLSearchParams(location.search);"
+        'var q=sp.get("example");'
+        'var v=sp.get("variant");'
+        "var key=null;"
+        'if(q&&v&&Object.prototype.hasOwnProperty.call(urls,q+"::"+v)){key=q+"::"+v;}'
+        "else if(q&&Object.prototype.hasOwnProperty.call(urls,q)){key=q;}"
+        'else if(!q&&v&&Object.prototype.hasOwnProperty.call(urls,"::"+v)){key="::"+v;}'
+        "if(key){"
         'd.setAttribute("data-vt-example-pending","");'
         'var l=document.createElement("link");'
         'l.rel="preload";l.as="fetch";l.crossOrigin="anonymous";'
-        'l.href=base+"/"+urls[q];document.head.appendChild(l);'
+        'l.href=base+"/"+urls[key];document.head.appendChild(l);'
         'window.addEventListener("load",function(){'
         'd.removeAttribute("data-vt-example-pending");'
         "},{once:true});}"
@@ -1010,6 +1648,9 @@ def _inject_player_no_flicker(
 def setup(app: Sphinx) -> ExtensionMetadata:
     """Register the ``vt-player`` directive and static store emitter with Sphinx."""
     app.add_directive("vt-player", VtPlayerDirective)
+    app.connect("builder-inited", _clear_enriched_store)
+    app.connect("env-updated", _clear_enriched_store)
+    app.connect("doctree-resolved", _resolve_player_nodes)
     app.connect("html-page-context", _inject_player_no_flicker)
     app.connect("build-finished", _emit_static_store)
     return {

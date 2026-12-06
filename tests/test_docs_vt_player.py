@@ -360,9 +360,7 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert "vt-code__blank" not in rendered
     assert "vt-btn--play" in rendered
     assert "<span data-vt-play-label>Play</span>" in rendered
-    assert (
-        '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>' not in rendered
-    )
+    assert '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>' in rendered
     assert "<span data-vt-copy-label>Copy</span>" in rendered
     assert (
         '<span class="vt-btn__sizer" aria-hidden="true">Show preview</span>' in rendered
@@ -478,6 +476,11 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
         "html[data-vt-example-pending] .vt-player:not([data-vt-live])"
         "{visibility:hidden}" in wide_tags
     )
+    assert (
+        "html[data-vt-example-pending] .vt-player[data-vt-loading]"
+        "{visibility:hidden}" in wide_tags
+    )
+    assert '"scrollback-reflow::no-reflow"' in wide_tags
     assert (
         "html[data-vt-example-pending] .vt-player:not([data-vt-live]) "
         ":is(.vt-player__bar,.vt-player__stage,.vt-controls)" not in wide_tags
@@ -614,3 +617,388 @@ def test_shared_line_steps_group_into_bead_pill() -> None:
     )
     assert 'querySelectorAll(".vt-code__line[data-vt-line]")' in js_text
     assert 'querySelectorAll("[data-vt-line]")' not in js_text
+
+
+def test_signature_autodoc_and_intersphinx_linking() -> None:
+    """Verify signature link resolution, SSR prefixing, and Schema v1."""
+    from types import SimpleNamespace
+
+    from docs._ext.vt_player import _link_call_signature, _link_return_type
+
+    class _FakeInvItem:
+        def __init__(self, project_name: str, uri: str) -> None:
+            self.project_name = project_name
+            self.uri = uri
+
+    py_objects = {
+        "libvt.terminal.Terminal": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal",
+            objtype="class",
+        ),
+        "libvt.terminal.Terminal.snapshot": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal.snapshot",
+            objtype="method",
+        ),
+        "libvt.terminal.Terminal.committed": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal.committed",
+            objtype="property",
+        ),
+        "libvt.terminal.Terminal.lines": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal.lines",
+            objtype="property",
+        ),
+        "libvt.terminal.Terminal.encode": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.Terminal.encode",
+            objtype="method",
+        ),
+        "libvt.terminal.strip": SimpleNamespace(
+            docname="api/terminal",
+            node_id="libvt.terminal.strip",
+            objtype="function",
+        ),
+        "libvt.codec.explain": SimpleNamespace(
+            docname="api/codec",
+            node_id="libvt.codec.explain",
+            objtype="function",
+        ),
+        "libvt.codec.ExplainedSpan": SimpleNamespace(
+            docname="api/codec",
+            node_id="libvt.codec.ExplainedSpan",
+            objtype="class",
+        ),
+        "libvt.snapshot.Snapshot": SimpleNamespace(
+            docname="api/snapshot",
+            node_id="libvt.snapshot.Snapshot",
+            objtype="class",
+        ),
+        "libvt.snapshot.Snapshot.lines": SimpleNamespace(
+            docname="api/snapshot",
+            node_id="libvt.snapshot.Snapshot.lines",
+            objtype="property",
+        ),
+        "libvt.snapshot.Snapshot.placements": SimpleNamespace(
+            docname="api/snapshot",
+            node_id="libvt.snapshot.Snapshot.placements",
+            objtype="attribute",
+        ),
+        "libvt.views.RegionView": SimpleNamespace(
+            docname="api/views",
+            node_id="libvt.views.RegionView",
+            objtype="class",
+        ),
+        "libvt.views.RowView": SimpleNamespace(
+            docname="api/views",
+            node_id="libvt.views.RowView",
+            objtype="class",
+        ),
+        "libvt.views.RowView.runs": SimpleNamespace(
+            docname="api/views",
+            node_id="libvt.views.RowView.runs",
+            objtype="property",
+        ),
+        "libvt.input.KeyEvent": SimpleNamespace(
+            docname="api/input",
+            node_id="libvt.input.KeyEvent",
+            objtype="class",
+        ),
+        "libvt.input.KeyEvent.parse": SimpleNamespace(
+            docname="api/input",
+            node_id="libvt.input.KeyEvent.parse",
+            objtype="method",
+        ),
+        "libvt.status.ProgramStatus": SimpleNamespace(
+            docname="api/status",
+            node_id="libvt.status.ProgramStatus",
+            objtype="class",
+        ),
+        "libvt.parser.Parser": SimpleNamespace(
+            docname="api/parser",
+            node_id="libvt.parser.Parser",
+            objtype="class",
+        ),
+        "libvt.parser.Parser.feed": SimpleNamespace(
+            docname="api/parser",
+            node_id="libvt.parser.Parser.feed",
+            objtype="method",
+        ),
+        "libvt.contrib.tmux.control.TmuxControlParser": SimpleNamespace(
+            docname="api/contrib/tmux/control",
+            node_id="libvt.contrib.tmux.control.TmuxControlParser",
+            objtype="class",
+        ),
+        "libvt.contrib.tmux.control.TmuxControlParser.feed": SimpleNamespace(
+            docname="api/contrib/tmux/control",
+            node_id="libvt.contrib.tmux.control.TmuxControlParser.feed",
+            objtype="method",
+        ),
+        "libvt.contrib.tmux.control.TmuxControlEvent": SimpleNamespace(
+            docname="api/contrib/tmux/control",
+            node_id="libvt.contrib.tmux.control.TmuxControlEvent",
+            objtype="type",
+        ),
+    }
+    intersphinx_inv = {
+        "py:class": {
+            "list": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/stdtypes.html#list"
+            ),
+            "tuple": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/stdtypes.html#tuple"
+            ),
+            "int": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/functions.html#int"
+            ),
+            "str": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/stdtypes.html#str"
+            ),
+            "collections.abc.Mapping": _FakeInvItem(
+                "Python",
+                "https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping",
+            ),
+        },
+        "py:data": {
+            "None": _FakeInvItem(
+                "Python", "https://docs.python.org/3/builtins/constants.html#None"
+            ),
+        },
+        "py:module": {
+            "chunk": _FakeInvItem(
+                "Python", "https://docs.python.org/3/library/chunk.html#module-chunk"
+            ),
+        },
+    }
+
+    def _uri(docname: str) -> str:
+        return f"{docname}/"
+
+    tmux_hints = {
+        "symbols": {},
+        "var_types": {"parser": ["libvt.contrib.tmux.control.TmuxControlParser"]},
+        "expr_types": {},
+    }
+    tmux_call = _link_call_signature(
+        "parser.feed(wire)",
+        tmux_hints,
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+        preferred_modules=("libvt.contrib.tmux.control",),
+    )
+    assert tmux_call == [
+        (
+            "parser",
+            "api/contrib/tmux/control/#libvt.contrib.tmux.control.TmuxControlParser",
+            "libvt.contrib.tmux.control.TmuxControlParser",
+        ),
+        ".",
+        (
+            "feed",
+            "api/contrib/tmux/control/#libvt.contrib.tmux.control.TmuxControlParser.feed",
+            "libvt.contrib.tmux.control.TmuxControlParser.feed",
+        ),
+        "(wire)",
+    ]
+
+    # Local variable `chunk` must NOT false-match stdlib `py:module chunk`
+    chunk_hints = {
+        "symbols": {},
+        "var_types": {"parser": ["libvt.parser.Parser"]},
+        "expr_types": {},
+    }
+    assert _link_call_signature(
+        "parser.feed(chunk)",
+        chunk_hints,
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+        preferred_modules=("libvt.parser",),
+    ) == [
+        ("parser", "api/parser/#libvt.parser.Parser", "libvt.parser.Parser"),
+        ".",
+        ("feed", "api/parser/#libvt.parser.Parser.feed", "libvt.parser.Parser.feed"),
+        "(chunk)",
+    ]
+
+    tmux_ret = _link_return_type(
+        "list[TmuxControlEvent]",
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+        preferred_modules=("libvt.contrib.tmux.control",),
+    )
+    assert tmux_ret == [
+        (
+            "list",
+            "https://docs.python.org/3/builtins/stdtypes.html#list",
+            "list (Python)",
+        ),
+        "[",
+        (
+            "TmuxControlEvent",
+            "api/contrib/tmux/control/#libvt.contrib.tmux.control.TmuxControlEvent",
+            "libvt.contrib.tmux.control.TmuxControlEvent",
+        ),
+        "]",
+    ]
+
+    mapping_ret = _link_return_type(
+        "Mapping[str, ProgramStatus]",
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+        preferred_modules=("libvt.status",),
+    )
+    assert mapping_ret[0][0] == "Mapping"
+    assert mapping_ret[0][1].endswith("#collections.abc.Mapping")
+    assert mapping_ret[-2] == (
+        "ProgramStatus",
+        "api/status/#libvt.status.ProgramStatus",
+        "libvt.status.ProgramStatus",
+    )
+    assert _link_return_type(
+        "None",
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+    ) == [
+        (
+            "None",
+            "https://docs.python.org/3/builtins/constants.html#None",
+            "None (Python)",
+        )
+    ]
+
+    chain_hints = {
+        "symbols": {
+            "KeyEvent": ["libvt.input.KeyEvent"],
+            "strip": ["libvt.terminal.strip"],
+            "explain": ["libvt.codec.explain"],
+        },
+        "var_types": {
+            "term": ["libvt.terminal.Terminal"],
+            "panel": ["libvt.views.RegionView"],
+        },
+        "expr_types": {
+            "term.committed": ["libvt.snapshot.Snapshot"],
+            "term.snapshot()": ["libvt.snapshot.Snapshot"],
+            "panel[0]": ["libvt.views.RowView"],
+        },
+    }
+    assert any(
+        isinstance(r, tuple)
+        and r[0] == "lines"
+        and r[2] == "libvt.snapshot.Snapshot.lines"
+        for r in _link_call_signature(
+            "term.committed.lines",
+            chain_hints,
+            py_objects=py_objects,
+            intersphinx_inv=intersphinx_inv,
+            target_uri_fn=_uri,
+        )
+    )
+    assert any(
+        isinstance(r, tuple)
+        and r[0] == "placements"
+        and r[2] == "libvt.snapshot.Snapshot.placements"
+        for r in _link_call_signature(
+            "term.snapshot().placements",
+            chain_hints,
+            py_objects=py_objects,
+            intersphinx_inv=intersphinx_inv,
+            target_uri_fn=_uri,
+        )
+    )
+    assert any(
+        isinstance(r, tuple) and r[0] == "runs" and r[2] == "libvt.views.RowView.runs"
+        for r in _link_call_signature(
+            "panel[0].runs",
+            chain_hints,
+            py_objects=py_objects,
+            intersphinx_inv=intersphinx_inv,
+            target_uri_fn=_uri,
+        )
+    )
+    encode_runs = _link_call_signature(
+        "term.encode(KeyEvent.parse(key_spec))",
+        chain_hints,
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+    )
+    assert [r[0] for r in encode_runs if isinstance(r, tuple)] == [
+        "term",
+        "encode",
+        "KeyEvent",
+        "parse",
+    ]
+    assert _link_call_signature(
+        "term.lines (primary restored)",
+        chain_hints,
+        py_objects=py_objects,
+        intersphinx_inv=intersphinx_inv,
+        target_uri_fn=_uri,
+    ) == [
+        ("term", "api/terminal/#libvt.terminal.Terminal", "libvt.terminal.Terminal"),
+        ".",
+        (
+            "lines",
+            "api/terminal/#libvt.terminal.Terminal.lines",
+            "libvt.terminal.Terminal.lines",
+        ),
+        " (primary restored)",
+    ]
+    assert (
+        _link_call_signature(
+            "Primary shell buffer",
+            chain_hints,
+            py_objects=py_objects,
+            intersphinx_inv=intersphinx_inv,
+            target_uri_fn=_uri,
+        )
+        == []
+    )
+
+    # Verify nested SSR doc_prefix rendering and Pydantic/stdlib validation
+    cv = _compile_default("tmux-control")
+    step0 = cv.example.steps[0]
+    step2_linked = DemoStep(
+        index=1,
+        lines=(1, 1),
+        call="parser.feed(wire)",
+        return_type="list[TmuxControlEvent]",
+        short_tip="Parse",
+        caption="Decode",
+        result_json="{}",
+        vt_trace=(),
+        frame=step0.frame,
+        call_refs=tuple(tmux_call),
+        return_type_refs=tuple(tmux_ret),
+    )
+    payload_copy = json.loads(json.dumps(cv.payload))
+    payload_copy["steps"][1]["callRefs"] = [
+        list(r) if isinstance(r, tuple) else r for r in tmux_call
+    ]
+    payload_copy["steps"][1]["returnTypeRefs"] = [
+        list(r) if isinstance(r, tuple) else r for r in tmux_ret
+    ]
+    validate_example_payload_dict(payload_copy)
+    manifest_min, _ = compile_all()
+    validate_with_pydantic(manifest_min, [payload_copy])
+
+    from docs._ext.vt_player import _render_inspector_html
+
+    nested_html = _render_inspector_html(
+        step2_linked,
+        opening=1,
+        doc_prefix="../../",
+    )
+    assert (
+        'href="../../api/contrib/tmux/control/#libvt.contrib.tmux.control.TmuxControlParser.feed"'
+        in nested_html
+    )
+    assert 'href="https://docs.python.org/3/builtins/stdtypes.html#list"' in nested_html
