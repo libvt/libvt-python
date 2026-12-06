@@ -14,7 +14,9 @@ cwd = pathlib.Path(__file__).parent
 project_root = cwd.parent
 project_src = project_root / "src"
 
+sys.path.insert(0, str(project_root))
 sys.path.insert(0, str(project_src))
+sys.path.insert(0, str(cwd / "_ext"))
 
 about: dict[str, str] = {}
 with (project_src / "libvt" / "__about__.py").open(encoding="utf-8") as fp:
@@ -33,6 +35,7 @@ conf = merge_sphinx_config(
         "sphinx_autodoc_api_style",
         "sphinx_autodoc_pytest_fixtures",
         "sphinx.ext.todo",
+        "vt_player",
     ],
     intersphinx_mapping={
         "python": ("https://docs.python.org/3/", None),
@@ -51,7 +54,8 @@ conf = merge_sphinx_config(
     html_favicon="_static/brand/favicon.ico",
     ogp_image="_static/brand/opengraph-light.png",
     ogp_image_alt="libvt for Python",
-    html_css_files=["css/libvt.css"],
+    html_css_files=["css/libvt.css", "css/vt-player.css"],
+    html_js_files=[("js/vt-player.js", {"defer": "defer"})],
     sphinx_font_preload=[
         *DEFAULT_SPHINX_FONT_PRELOAD,
         ("IBM Plex Mono", 600, "normal"),
