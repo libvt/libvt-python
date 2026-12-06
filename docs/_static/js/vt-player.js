@@ -5,6 +5,11 @@
 (function () {
   "use strict";
 
+  if (typeof window.__vtInitPlayers === "function") {
+    window.__vtInitPlayers();
+    return;
+  }
+
   var PREVIEW_KEY = "libvt-docs.player-preview-hidden";
   var STEP_INTERVAL_MS = 1850;
   var controllers = new WeakMap();
@@ -33,6 +38,8 @@
   }
 
   function bindPlayer(root) {
+    if (root.hasAttribute("data-vt-live") && controllers.has(root)) return;
+
     var prev = controllers.get(root);
     if (prev) prev.abort();
 
@@ -1201,10 +1208,10 @@
     players.forEach(bindPlayer);
   }
 
+  window.__vtInitPlayers = initPlayers;
+  initPlayers();
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initPlayers);
-  } else {
-    initPlayers();
+    document.addEventListener("DOMContentLoaded", initPlayers, { once: true });
   }
   document.addEventListener("gp-sphinx:navigated", initPlayers);
 })();

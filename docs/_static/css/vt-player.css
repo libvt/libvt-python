@@ -74,9 +74,7 @@ body[data-theme="dark"] .vt-player {
   visibility: hidden;
 }
 
-html[data-vt-example-pending]
-  .vt-player:not([data-vt-live])
-  :is(.vt-player__bar, .vt-player__stage, .vt-controls) {
+html[data-vt-example-pending] .vt-player:not([data-vt-live]) {
   visibility: hidden;
 }
 
