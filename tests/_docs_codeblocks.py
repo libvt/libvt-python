@@ -56,7 +56,7 @@ _READONLY_BENCHMARK_SUBCOMMANDS = frozenset(
     {"list-commands", "list-commits", "show-config"}
 )
 _HEAVY_BENCHMARK_SUBCOMMANDS = frozenset({"run", "compare"})
-_READONLY_SCRIPTS = frozenset({"scripts/bench_vt.py", "scripts/check_workarounds.py"})
+_READONLY_SCRIPTS = frozenset({"scripts/bench_vt.py"})
 _RECURSION_ENV_VAR = "LIBVT_DOCS_CODEBLOCK_ACTIVE"
 _REPO_RELATIVE_HINTS = ("examples/", "docs/", "tests/", "scripts/")
 
