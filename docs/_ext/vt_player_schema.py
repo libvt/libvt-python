@@ -285,6 +285,7 @@ def cell_style_css(style: Style) -> tuple[str, tuple[str, ...]]:
         ul_color = color_to_css(style.underline_color)
         if ul_color is not None:
             decls.append(f"text-decoration-color:{ul_color}")
+            decls.append(f"--vt-ul-color:{ul_color}")
     return ";".join(decls), tuple(classes)
 
 

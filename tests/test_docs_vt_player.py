@@ -1072,6 +1072,93 @@ def test_posix_requirement_gating_on_windows(
     assert "aio-pty-session" in posix_included
 
 
+def test_cells_layer_gfx_tags_and_underline_var() -> None:
+    """Verify ``.vt-term__cells``, gfx tag sizing, ``--vt-ul-color``, and CSR parity."""
+    from docs._ext.vt_player import _render_terminal_grid_html
+    from docs._ext.vt_player_schema import (
+        GraphicsBox,
+        RenderedCell,
+        TerminalFrame,
+        cell_style_css,
+    )
+    from libvt.style import RgbColor, Style, UnderlineStyle
+
+    # 1. Graphics tag thresholds: full tag (>=6), #<id> (3..5), empty (<3)
+    row = tuple(RenderedCell(text=" ", style_css="", classes=()) for _ in range(12))
+    gfx_frame = TerminalFrame(
+        step=1,
+        rows=2,
+        cols=12,
+        cursor_row=0,
+        cursor_col=0,
+        cursor_visible=False,
+        sync_active=False,
+        inspect_cells=(),
+        grid=(row, row),
+        lines=("", ""),
+        graphics=(
+            GraphicsBox(
+                placement_id=1,
+                protocol="kitty",
+                row=0,
+                col=0,
+                rows=2,
+                cols=4,
+                label="#7 KITTY",
+            ),
+            GraphicsBox(
+                placement_id=2,
+                protocol="sixel",
+                row=0,
+                col=4,
+                rows=1,
+                cols=2,
+            ),
+            GraphicsBox(
+                placement_id=9,
+                protocol="kitty",
+                row=0,
+                col=6,
+                rows=2,
+                cols=6,
+            ),
+        ),
+    )
+    grid_html = _render_terminal_grid_html(gfx_frame)
+    assert '<div class="vt-term__grid" style="--vt-cols:12;--vt-rows:2">' in grid_html
+    assert '<div class="vt-term__cells"><div class="vt-term__row">' in grid_html
+    assert '</div><div class="vt-gfx-layer" aria-hidden="true">' in grid_html
+    assert '</div></div><div class="vt-gfx-legend">' in grid_html
+    assert '<span class="vt-gfx-box__tag">#7</span>' in grid_html
+    assert '<span class="vt-gfx-box__tag">#9 KITTY</span>' in grid_html
+    assert "#2 SIXEL</span>" not in grid_html
+    assert '<span class="vt-gfx-box__tag">#2</span>' not in grid_html
+
+    # Real graphics-placements example preserves image id #7 instead of placement_id 1
+    gfx_real_cv = _compile_default("graphics-placements")
+    gfx_real_html = render_player_html(gfx_real_cv.example)
+    assert '<span class="vt-gfx-box__tag">#7</span>' in gfx_real_html
+    assert "#7 KI<" not in gfx_real_html
+
+    # 2. Inline underline styles preserve text-decoration-color and expose --vt-ul-color
+    ul_style = Style(
+        fg=RgbColor(226, 232, 240),
+        underline=UnderlineStyle.CURLY,
+        underline_color=RgbColor(245, 158, 11),
+    )
+    css, cls = cell_style_css(ul_style)
+    assert "is-ul-curly" in cls
+    assert "text-decoration-color:rgb(245, 158, 11)" in css
+    assert "--vt-ul-color:rgb(245, 158, 11)" in css
+
+    # 3. Verify CSR parity in vt-player.js
+    static_dir = _REPO_ROOT / "docs" / "_static"
+    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
+    assert 'cellsEl.className = "vt-term__cells";' in js_text
+    assert "idMatch ? idMatch[1]" in js_text
+    assert "ResizeObserver" not in js_text
+
+
 def test_announcement_banner_hover_and_focus_css() -> None:
     """Verify dark-banner announcement hover and focus link contrast."""
     css_dir = _REPO_ROOT / "docs" / "_static" / "css"

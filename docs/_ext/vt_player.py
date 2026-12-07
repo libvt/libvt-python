@@ -202,8 +202,17 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
                 f"{tag_raw} \u00b7 {gfx.rows}\u00d7{gfx.cols} @({gfx.row},{gfx.col})",
                 quote=True,
             )
+            if gfx.cols >= 6:
+                box_tag_text = tag_raw
+            elif gfx.cols >= 3:
+                id_match = re.match(r"^(#\d+)\b", tag_raw.strip())
+                box_tag_text = id_match.group(1) if id_match else f"#{gfx.placement_id}"
+            else:
+                box_tag_text = ""
             tag_html = (
-                f'<span class="vt-gfx-box__tag">{tag}</span>' if gfx.cols >= 4 else ""
+                f'<span class="vt-gfx-box__tag">{html.escape(box_tag_text)}</span>'
+                if box_tag_text
+                else ""
             )
             boxes.append(
                 f'<div class="vt-gfx-box vt-gfx-box--{gfx.protocol}"'
@@ -228,7 +237,7 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
     return (
         f'<div class="vt-term__grid" style="--vt-cols:{frame.cols};'
         f'--vt-rows:{frame.rows}">'
-        f"{''.join(rows_html)}{gfx_html}"
+        f'<div class="vt-term__cells">{"".join(rows_html)}{gfx_html}</div>'
         "</div>"
         f"{legend_html}"
     )

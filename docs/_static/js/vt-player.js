@@ -132,7 +132,12 @@
   function createCellNode(text, css, clsList, href) {
     var el = document.createElement(href ? "a" : "span");
     el.className = clsList.length ? "vt-cell " + clsList.join(" ") : "vt-cell";
-    if (css) el.setAttribute("style", css);
+    if (css) {
+      el.setAttribute("style", css);
+      if (css.indexOf("--vt-ul-color") === -1 && el.style.textDecorationColor) {
+        el.style.setProperty("--vt-ul-color", el.style.textDecorationColor);
+      }
+    }
     el.textContent = text;
     if (href) {
       el.setAttribute("href", href);
@@ -148,6 +153,9 @@
     gridEl.className = "vt-term__grid";
     gridEl.style.setProperty("--vt-cols", String(view.cols));
     gridEl.style.setProperty("--vt-rows", String(view.rows));
+
+    var cellsEl = document.createElement("div");
+    cellsEl.className = "vt-term__cells";
 
     var inspectMap = spanInspectSet(view.inspect);
     var curRow =
@@ -212,7 +220,7 @@
         rowEl.appendChild(createCellNode(" ", "", padCls, null));
         col += 1;
       }
-      gridEl.appendChild(rowEl);
+      cellsEl.appendChild(rowEl);
     }
 
     var legendEl = null;
@@ -247,10 +255,14 @@
         box.style.top = ((gfx.row / totalR) * 100).toFixed(4) + "%";
         box.style.width = ((gfx.cols / totalC) * 100).toFixed(4) + "%";
         box.style.height = ((gfx.rows / totalR) * 100).toFixed(4) + "%";
-        if (Number(gfx.cols || 0) >= 4) {
+        var gCols = Number(gfx.cols || 0);
+        var idMatch = /^(#\d+)\b/.exec(String(labelText).trim());
+        var boxTagText =
+          gCols >= 6 ? labelText : gCols >= 3 ? (idMatch ? idMatch[1] : "#" + gid) : "";
+        if (boxTagText) {
           var tag = document.createElement("span");
           tag.className = "vt-gfx-box__tag";
-          tag.textContent = gfx.label || protoUpper;
+          tag.textContent = boxTagText;
           box.appendChild(tag);
         }
         layer.appendChild(box);
@@ -267,9 +279,10 @@
         item.appendChild(txt);
         legendEl.appendChild(item);
       });
-      gridEl.appendChild(layer);
+      cellsEl.appendChild(layer);
     }
 
+    gridEl.appendChild(cellsEl);
     var frag = document.createDocumentFragment();
     frag.appendChild(gridEl);
     if (legendEl) frag.appendChild(legendEl);
