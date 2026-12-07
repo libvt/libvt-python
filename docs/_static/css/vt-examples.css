@@ -336,10 +336,10 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
 }
 
 .vt-recipe-aside__stage {
-  border-radius: 0.42rem;
-  border: 1px solid #263143;
-  background: #11161f;
-  color: #e6edf3;
+  border-radius: 0.25rem;
+  border: 1px solid #252932;
+  background: #111317;
+  color: #e6e8ec;
   overflow: auto;
   max-height: 15.5rem;
 }
@@ -465,11 +465,11 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
 }
 
 body[data-theme="dark"] .vt-recipe-aside__stage {
-  border-color: #303c50;
+  border-color: var(--color-background-border, #252932);
 }
 
 @media (prefers-color-scheme: dark) {
   body:not([data-theme="light"]) .vt-recipe-aside__stage {
-    border-color: #303c50;
+    border-color: var(--color-background-border, #252932);
   }
 }

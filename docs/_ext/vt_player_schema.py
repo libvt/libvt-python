@@ -50,8 +50,8 @@ _ANSI_16_CSS: tuple[str, ...] = (
     "#f8fafc",
 )
 _CUBE_STEPS: tuple[int, ...] = (0, 95, 135, 175, 215, 255)
-_DEFAULT_FG = "#e6edf3"
-_DEFAULT_BG = "#11161f"
+_DEFAULT_FG = "#e6e8ec"
+_DEFAULT_BG = "#111317"
 
 
 def _svg(paths: str) -> str:

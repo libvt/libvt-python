@@ -263,7 +263,7 @@
       var arrowEl = document.createElement("span");
       arrowEl.className = "vt-diff__arrow";
       arrowEl.setAttribute("aria-hidden", "true");
-      arrowEl.textContent = "->";
+      arrowEl.textContent = "\u2192";
       var aTag = document.createElement("span");
       aTag.className = "vt-diff__tag is-after";
       aTag.textContent = aLab;
@@ -377,7 +377,7 @@
       evEl.appendChild(listE);
       frameEl.appendChild(evEl);
     } else {
-      frameEl.dataset.viewLabel = "Terminal " + rows + "x" + cols;
+      frameEl.dataset.viewLabel = "Terminal " + rows + "\u00d7" + cols;
       frameEl.setAttribute("aria-label", view.aria || "Terminal");
       frameEl.appendChild(
         buildTerminalGridDom(view, example.styles || [], example.links || []),
@@ -500,11 +500,15 @@
     var pickerTrigger = root.querySelector(".vt-picker__trigger");
     var pickerIcon = root.querySelector("[data-vt-picker-icon]");
     var pickerTitle = root.querySelector("[data-vt-picker-title]");
+    var pickerMod = root.querySelector("[data-vt-picker-mod]");
     var pickerInput = root.querySelector("[data-vt-picker-input]");
     var pickerCount = root.querySelector("[data-vt-picker-count]");
     var pickerEmpty = root.querySelector("[data-vt-picker-empty]");
     var pickerClose = root.querySelector("[data-vt-picker-close]");
     var pickerScrim = root.querySelector("[data-vt-picker-scrim]");
+    var pickerGroups = Array.from(
+      root.querySelectorAll("[data-vt-picker-group]"),
+    );
     var pickerOptions = Array.from(
       root.querySelectorAll("[data-vt-example-opt]"),
     );
@@ -1443,7 +1447,7 @@
           var arrow = document.createElement("span");
           arrow.className = "vt-inspector__arrow";
           arrow.setAttribute("aria-hidden", "true");
-          arrow.textContent = "->";
+          arrow.textContent = "\u2192";
           var typeCode = document.createElement("code");
           typeCode.className = "vt-inspector__type";
           appendSigRuns(typeCode, st.returnTypeRefs, st.returnType);
@@ -1465,13 +1469,12 @@
             var details = document.createElement("details");
             details.className = "vt-trace";
             var summary = document.createElement("summary");
-            summary.appendChild(
-              document.createTextNode(st.trace.length + " decoded VT tokens ("),
-            );
             var exCode = document.createElement("code");
             exCode.textContent = "explain()";
             summary.appendChild(exCode);
-            summary.appendChild(document.createTextNode(")"));
+            summary.appendChild(
+              document.createTextNode(" \u00b7 " + st.trace.length + " tokens"),
+            );
             details.appendChild(summary);
 
             var ol = document.createElement("ol");
@@ -1537,6 +1540,10 @@
         pickerIcon.innerHTML = iconsMap[iconKey] || iconKey || "";
       }
       if (pickerTitle) pickerTitle.textContent = example.title;
+      if (pickerMod) {
+        pickerMod.textContent =
+          (entry && entry.primaryModule) || example.primaryModule || "";
+      }
       if (pickerTrigger) {
         pickerTrigger.setAttribute("aria-label", "Example: " + example.title);
       }
@@ -1671,6 +1678,13 @@
       pickerOptions.forEach(function (opt) {
         opt.classList.toggle("is-active", opt === targetOpt);
       });
+      if (pickerInput) {
+        if (targetOpt && targetOpt.id) {
+          pickerInput.setAttribute("aria-activedescendant", targetOpt.id);
+        } else {
+          pickerInput.removeAttribute("aria-activedescendant");
+        }
+      }
       if (targetOpt) {
         targetOpt.scrollIntoView({ block: "nearest" });
       }
@@ -1686,6 +1700,12 @@
         });
         opt.hidden = !matches;
         if (matches) shownCount += 1;
+      });
+      pickerGroups.forEach(function (group) {
+        var anyVisible = Boolean(
+          group.querySelector("[data-vt-example-opt]:not([hidden])"),
+        );
+        group.hidden = !anyVisible;
       });
       if (pickerCount) {
         pickerCount.textContent = terms.length
@@ -1717,6 +1737,7 @@
           if (picker.open) {
             if (pickerScrim) pickerScrim.hidden = !isSheetMode();
             if (pickerInput) {
+              pickerInput.setAttribute("aria-expanded", "true");
               pickerInput.value = "";
               filterOptions("");
               if (canHover) {
@@ -1725,8 +1746,12 @@
                 });
               }
             }
-          } else if (pickerScrim) {
-            pickerScrim.hidden = true;
+          } else {
+            if (pickerScrim) pickerScrim.hidden = true;
+            if (pickerInput) {
+              pickerInput.setAttribute("aria-expanded", "false");
+              pickerInput.removeAttribute("aria-activedescendant");
+            }
           }
         },
         { signal: signal },
@@ -1834,20 +1859,9 @@
     });
 
     if (diceBtn) {
-      var clearRolling = function () {
-        if (rollTimer !== null) {
-          clearTimeout(rollTimer);
-          rollTimer = null;
-        }
-        diceBtn.classList.remove("vt-reroll--rolling");
-      };
       diceBtn.addEventListener(
         "click",
         function () {
-          clearRolling();
-          void diceBtn.offsetWidth;
-          diceBtn.classList.add("vt-reroll--rolling");
-          rollTimer = setTimeout(clearRolling, 340);
           if (entries.length < 2) return;
           var pool = entries.filter(function (ex) {
             return ex.id !== currentExample.id;
@@ -1856,15 +1870,6 @@
           if (picked) {
             closePicker(false);
             selectExample(picked.id, null, true);
-          }
-        },
-        { signal: signal },
-      );
-      diceBtn.addEventListener(
-        "animationend",
-        function (event) {
-          if (event.target === diceBtn) {
-            clearRolling();
           }
         },
         { signal: signal },

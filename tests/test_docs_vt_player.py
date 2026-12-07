@@ -381,6 +381,9 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert 'data-vt-count aria-live="polite">8/8</span>' in rendered
     assert "data-vt-bootstrap" in rendered
     assert "vt-picker__opt-mod" in rendered
+    assert "vt-picker__group-label" in rendered
+    assert "vt-reroll" not in rendered
+    assert "vt-term__dots" not in rendered
     assert 'data-view-kind="terminal"' in rendered
     assert 'data-size="6x34"' in rendered
     assert '<span class="vt-player__end" hidden></span></section>' in rendered
