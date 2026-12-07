@@ -544,21 +544,19 @@ def _format_frontmatter(
     )
 
 
-def _render_requirements_badges(spec: ExampleSpec) -> list[str]:
-    badges: list[str] = []
-    if not spec.requires:
-        badges.append('<span class="vt-recipe-pill">Zero runtime deps</span>')
-        return badges
+def _render_requirement_items(spec: ExampleSpec) -> list[str]:
+    """Return human-readable requirement labels for non-core dependencies."""
+    items: list[str] = []
     for req in spec.requires:
         if req == "posix":
-            badges.append('<span class="vt-recipe-pill">POSIX PTY</span>')
+            items.append("POSIX PTY")
         elif req == "pytest":
-            badges.append('<span class="vt-recipe-pill">Extra: libvt[pytest]</span>')
+            items.append("libvt[pytest]")
         elif req == "syrupy":
-            badges.append('<span class="vt-recipe-pill">Extra: libvt[syrupy]</span>')
+            items.append("libvt[syrupy]")
         else:
-            badges.append(f'<span class="vt-recipe-pill">{html.escape(req)}</span>')
-    return badges
+            items.append(html.escape(req))
+    return items
 
 
 def render_recipe_markdown(
@@ -583,26 +581,27 @@ def render_recipe_markdown(
         og_type="article",
     )
 
-    n_steps = max(1, len(default_cv.example.steps) - 1)
     container_href = (
         f"{github_url.rstrip('/')}/blob/{source_branch}/{meta.container_relpath}"
     )
-    screen_label = f"{default_cv.example.rows}x{default_cv.example.cols} screen"
     src_href = html.escape(container_href, quote=True)
     mod_html = html.escape(spec.primary_module)
-    badges = [
-        f'<span class="vt-recipe-pill">{html.escape(meta.topic.nav_title)}</span>',
-        f'<span class="vt-recipe-pill"><code>{mod_html}</code></span>',
-        f'<span class="vt-recipe-pill">{n_steps} steps</span>',
-        f'<span class="vt-recipe-pill">{screen_label}</span>',
-        *_render_requirements_badges(spec),
+    req_items = [
+        f'<span class="vt-recipe-meta__item vt-recipe-meta__req">Requires {req}</span>'
+        for req in _render_requirement_items(spec)
+    ]
+    meta_items = [
+        f'<span class="vt-recipe-meta__item"><code>{mod_html}</code></span>',
+        *req_items,
         (
-            f'<a class="vt-recipe-pill vt-recipe-pill--link" href="{src_href}"'
+            f'<a class="vt-recipe-meta__item vt-recipe-meta__link" href="{src_href}"'
             ' target="_blank" rel="noopener noreferrer">'
             f"Source: {html.escape(spec.path.name)}</a>"
         ),
     ]
-    meta_strip = '<div class="vt-recipe-meta">\n  ' + "\n  ".join(badges) + "\n</div>"
+    meta_strip = (
+        '<div class="vt-recipe-meta">\n  ' + "\n  ".join(meta_items) + "\n</div>"
+    )
 
     parts: list[str] = [
         frontmatter.rstrip(),
@@ -634,11 +633,6 @@ def render_recipe_markdown(
             ]
         )
     else:
-        parts.append(
-            "This recipe compiles multiple parameter variants; select a tab "
-            "to copy the standalone Python script for that configuration."
-        )
-        parts.append("")
         for var, cv in variants_compiled:
             parts.extend(
                 [
@@ -689,8 +683,9 @@ def render_recipe_markdown(
                 ]
             )
         if step.vt_trace:
+            token_word = "VT token" if len(step.vt_trace) == 1 else "VT tokens"
             parts.append(
-                f"Decoded **{len(step.vt_trace)} VT token(s)** via "
+                f"Decoded **{len(step.vt_trace)} {token_word}** via "
                 "{py:func}`libvt.codec.explain`."
             )
             parts.append("")
@@ -716,8 +711,6 @@ def render_recipe_markdown(
                     f":::{{grid-item-card}} {sib_meta.nav_title}",
                     f":link: {sib_spec.id}",
                     ":link-type: doc",
-                    f"**{sib_meta.recipe_title}**",
-                    "",
                     sib_spec.summary,
                     ":::",
                     "",
@@ -766,11 +759,9 @@ def render_topic_index_markdown(
         )
         parts.extend(
             [
-                f":::{{grid-item-card}} {meta.nav_title}",
+                f":::{{grid-item-card}} {meta.recipe_title}",
                 f":link: {spec.id}",
                 ":link-type: doc",
-                f"**{meta.recipe_title}**",
-                "",
                 spec.summary,
                 "",
                 f"`{spec.primary_module}`{variant_note}",
@@ -816,8 +807,8 @@ def render_examples_index_markdown(
     filter_bar = (
         '<div class="vt-dir-filter">\n'
         '  <input type="search" class="vt-dir-filter__input" '
-        'data-vt-recipe-filter placeholder="Filter recipes by task, module, or '
-        'keyword (e.g. ansi, pty, tmux, sgr)..." '
+        "data-vt-recipe-filter "
+        'placeholder="Filter recipes (e.g. ansi, pty, tmux, sgr)" '
         'aria-label="Filter Python terminal recipes" '
         'autocomplete="off" spellcheck="false">\n'
         '  <span class="vt-dir-filter__count" data-vt-recipe-filter-count>'
@@ -870,7 +861,7 @@ def render_examples_index_markdown(
             req_badge = f" · `{spec.requires[0]}`" if spec.requires else ""
             parts.extend(
                 [
-                    f":::{{grid-item-card}} {meta.nav_title}",
+                    f":::{{grid-item-card}} {meta.recipe_title}",
                     f":link: {topic.slug}/{spec.id}",
                     ":link-type: doc",
                     ":class-card: vt-dir-card",
@@ -879,8 +870,6 @@ def render_examples_index_markdown(
                         '<span class="vt-dir-card__search" '
                         f'data-vt-recipe-search="{search_blob}" hidden></span>'
                     ),
-                    "",
-                    f"**{meta.recipe_title}**",
                     "",
                     spec.summary,
                     "",
@@ -1058,10 +1047,6 @@ def _render_recipe_aside_html(spec: ExampleSpec, meta: RecipeMeta) -> str:
         f"{frame_html}</div>\n"
         f'  <p class="vt-recipe-aside__tip" data-vt-recipe-aside-tip>'
         f"{html.escape(tip_text)}</p>\n"
-        '  <div class="vt-recipe-aside__links">\n'
-        '    <a href="#complete-runnable-code">Jump to code</a>\n'
-        '    <a href="#step-by-step-walkthrough">Walkthrough</a>\n'
-        "  </div>\n"
         "</section>"
     )
 

@@ -131,6 +131,7 @@ def test_generate_examples_docs_hierarchy_idempotency_and_pruning(
     assert "{py:mod}`libvt`" in walkthrough_md
     assert "{py:obj}`libvt.terminal.Terminal`" in walkthrough_md
     assert "## Related recipes" in walkthrough_md
+    assert "Zero runtime deps" not in walkthrough_md
 
     # Multi-variant recipe renders variant code tabs
     scroll_md = (tmp_path / "terminal-basics" / "scrollback-reflow.md").read_text(
@@ -227,6 +228,7 @@ def test_render_recipe_and_frontpage_modes_and_html_context() -> None:
     assert "data-vt-recipe-aside-prev" in recipe_ctx["vt_recipe_aside_html"]
     assert "data-vt-recipe-aside-next" in recipe_ctx["vt_recipe_aside_html"]
     assert "data-vt-recipe-aside-tip" in recipe_ctx["vt_recipe_aside_html"]
+    assert "Jump to code" not in recipe_ctx["vt_recipe_aside_html"]
     assert "vt-term__frame" in recipe_ctx["vt_recipe_aside_html"]
     assert '<nav class="vt-recipe-crumbs"' in recipe_ctx["vt_recipe_crumbs_html"]
     assert "application/ld+json" in recipe_ctx["metatags"]
@@ -253,6 +255,7 @@ def test_render_recipe_and_frontpage_modes_and_html_context() -> None:
         fixture_spec, resolve_recipe_meta(fixture_spec), siblings=()
     )
     assert "{fixture}`vt_factory`" in fixture_md
+    assert "Requires libvt[pytest]" in fixture_md
 
     # Verify parallel-worker fallback rebuilds recipe_map when cache is empty
     worker_app = t.cast(
