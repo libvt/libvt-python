@@ -184,8 +184,10 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
         rows_html.append(f'<div class="vt-term__row">{"".join(cells_html)}</div>')
 
     gfx_html = ""
+    legend_html = ""
     if frame.graphics:
         boxes: list[str] = []
+        legend_items: list[str] = []
         total_r = max(1, frame.rows)
         total_c = max(1, frame.cols)
         for gfx in frame.graphics:
@@ -193,22 +195,42 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
             top_pct = (gfx.row / total_r) * 100.0
             width_pct = (gfx.cols / total_c) * 100.0
             height_pct = (gfx.rows / total_r) * 100.0
-            tag = html.escape(gfx.label or gfx.protocol.upper())
+            proto_upper = gfx.protocol.upper()
+            tag_raw = gfx.label or f"#{gfx.placement_id} {proto_upper}"
+            tag = html.escape(tag_raw)
+            title_attr = html.escape(
+                f"{tag_raw} \u00b7 {gfx.rows}\u00d7{gfx.cols} @({gfx.row},{gfx.col})",
+                quote=True,
+            )
+            tag_html = (
+                f'<span class="vt-gfx-box__tag">{tag}</span>' if gfx.cols >= 4 else ""
+            )
             boxes.append(
                 f'<div class="vt-gfx-box vt-gfx-box--{gfx.protocol}"'
+                f' title="{title_attr}"'
                 f' style="left:{left_pct:.4f}%;top:{top_pct:.4f}%;'
                 f'width:{width_pct:.4f}%;height:{height_pct:.4f}%">'
-                f'<span class="vt-gfx-box__tag">{tag}</span></div>'
+                f"{tag_html}</div>"
+            )
+            legend_items.append(
+                f'<span class="vt-gfx-legend__item'
+                f' vt-gfx-legend__item--{gfx.protocol}">'
+                '<span class="vt-gfx-legend__swatch" aria-hidden="true"></span>'
+                '<span class="vt-gfx-legend__text">'
+                f"{tag} \u00b7 {gfx.rows}\u00d7{gfx.cols} @({gfx.row},{gfx.col})"
+                "</span></span>"
             )
         gfx_html = (
             f'<div class="vt-gfx-layer" aria-hidden="true">{"".join(boxes)}</div>'
         )
+        legend_html = f'<div class="vt-gfx-legend">{"".join(legend_items)}</div>'
 
     return (
         f'<div class="vt-term__grid" style="--vt-cols:{frame.cols};'
         f'--vt-rows:{frame.rows}">'
         f"{''.join(rows_html)}{gfx_html}"
         "</div>"
+        f"{legend_html}"
     )
 
 
@@ -311,6 +333,7 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
         aria_text = " | ".join(line for line in frame.lines if line) or "Empty terminal"
         view_label = f"Terminal {frame.rows}\u00d7{frame.cols}"
 
+    role_desc = ' aria-roledescription="terminal output"' if kind == "terminal" else ""
     return (
         f'<div class="vt-term__frame" data-vt-frame="{frame.step}"'
         f' data-view-kind="{html.escape(kind, quote=True)}"'
@@ -319,7 +342,7 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
         f' data-cursor="({frame.cursor_row}, {frame.cursor_col})"'
         f' data-sync="{sync_flag}"'
         f' style="--vt-cols:{frame.cols};--vt-rows:{frame.rows}"'
-        f' role="img" aria-label="{html.escape(aria_text, quote=True)}"'
+        f' role="region"{role_desc} aria-label="{html.escape(aria_text, quote=True)}"'
         f"{off_attr}>"
         f"{inner_html}"
         "</div>"
@@ -1734,8 +1757,10 @@ def _inject_player_no_flicker(
         "html[data-vt-player-wide] .content{max-width:68rem;flex:1 1 68rem}"
         "@media (max-width:42rem){html[data-vt-player-wide] .content"
         "{padding-inline:.75rem}}"
-        "html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) "
-        ".vt-player__side{display:none}"
+        "@container vt-player (min-width:46rem){"
+        "html[data-vt-preview-hidden] "
+        ".vt-player:not([data-vt-live]):not([data-vt-recipe]) "
+        ".vt-player__side{display:none}}"
         "html[data-vt-example-pending] .vt-player:not([data-vt-live])"
         "{visibility:hidden}"
         "html[data-vt-example-pending] .vt-player[data-vt-loading]"
@@ -1765,9 +1790,9 @@ def _inject_player_no_flicker(
         'var l=document.createElement("link");'
         'l.rel="preload";l.as="fetch";l.crossOrigin="anonymous";'
         'l.href=base+"/"+urls[key];document.head.appendChild(l);'
-        'window.addEventListener("load",function(){'
+        "window.__vtPendingTimer=setTimeout(function(){"
         'd.removeAttribute("data-vt-example-pending");'
-        "},{once:true});}"
+        "},3500);}"
         "}catch(_e){}"
         "})();</script>"
     )

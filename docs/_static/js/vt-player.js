@@ -32,6 +32,14 @@
     );
   }
 
+  function clearPendingExample() {
+    document.documentElement.removeAttribute("data-vt-example-pending");
+    if (window.__vtPendingTimer) {
+      clearTimeout(window.__vtPendingTimer);
+      window.__vtPendingTimer = null;
+    }
+  }
+
   function isCoarsePointer() {
     return (
       typeof window.matchMedia === "function" &&
@@ -207,29 +215,65 @@
       gridEl.appendChild(rowEl);
     }
 
+    var legendEl = null;
     if (Array.isArray(view.graphics) && view.graphics.length > 0) {
       var layer = document.createElement("div");
       layer.className = "vt-gfx-layer";
       layer.setAttribute("aria-hidden", "true");
+      legendEl = document.createElement("div");
+      legendEl.className = "vt-gfx-legend";
       var totalR = Math.max(1, view.rows);
       var totalC = Math.max(1, view.cols);
       view.graphics.forEach(function (gfx) {
+        var proto = String(gfx.protocol || "kitty");
+        var protoUpper = proto.toUpperCase();
+        var gid = gfx.id !== undefined ? gfx.id : gfx.placement_id || 0;
+        var labelText = gfx.label || "#" + gid + " " + protoUpper;
+        var summary =
+          labelText +
+          " \u00b7 " +
+          gfx.rows +
+          "\u00d7" +
+          gfx.cols +
+          " @(" +
+          gfx.row +
+          "," +
+          gfx.col +
+          ")";
         var box = document.createElement("div");
-        box.className = "vt-gfx-box vt-gfx-box--" + String(gfx.protocol || "kitty");
+        box.className = "vt-gfx-box vt-gfx-box--" + proto;
+        box.setAttribute("title", summary);
         box.style.left = ((gfx.col / totalC) * 100).toFixed(4) + "%";
         box.style.top = ((gfx.row / totalR) * 100).toFixed(4) + "%";
         box.style.width = ((gfx.cols / totalC) * 100).toFixed(4) + "%";
         box.style.height = ((gfx.rows / totalR) * 100).toFixed(4) + "%";
-        var tag = document.createElement("span");
-        tag.className = "vt-gfx-box__tag";
-        tag.textContent = gfx.label || String(gfx.protocol || "GFX").toUpperCase();
-        box.appendChild(tag);
+        if (Number(gfx.cols || 0) >= 4) {
+          var tag = document.createElement("span");
+          tag.className = "vt-gfx-box__tag";
+          tag.textContent = gfx.label || protoUpper;
+          box.appendChild(tag);
+        }
         layer.appendChild(box);
+
+        var item = document.createElement("span");
+        item.className = "vt-gfx-legend__item vt-gfx-legend__item--" + proto;
+        var swatch = document.createElement("span");
+        swatch.className = "vt-gfx-legend__swatch";
+        swatch.setAttribute("aria-hidden", "true");
+        var txt = document.createElement("span");
+        txt.className = "vt-gfx-legend__text";
+        txt.textContent = summary;
+        item.appendChild(swatch);
+        item.appendChild(txt);
+        legendEl.appendChild(item);
       });
       gridEl.appendChild(layer);
     }
 
-    return gridEl;
+    var frag = document.createDocumentFragment();
+    frag.appendChild(gridEl);
+    if (legendEl) frag.appendChild(legendEl);
+    return frag;
   }
 
   function buildStepFrameDom(st, total, example) {
@@ -248,7 +292,10 @@
     frameEl.dataset.sync = view.sync ? "true" : "false";
     frameEl.style.setProperty("--vt-cols", String(cols));
     frameEl.style.setProperty("--vt-rows", String(rows));
-    frameEl.setAttribute("role", "img");
+    frameEl.setAttribute("role", "region");
+    if (kind === "terminal") {
+      frameEl.setAttribute("aria-roledescription", "terminal output");
+    }
     if (st.index !== total) frameEl.setAttribute("data-off", "");
 
     if (kind === "diff") {
@@ -1670,7 +1717,7 @@
     function selectExample(id, variantId, updateUrl) {
       var entry = byId.get(id);
       if (!entry) {
-        document.documentElement.removeAttribute("data-vt-example-pending");
+        clearPendingExample();
         return;
       }
       var variants = Array.isArray(entry.variants) ? entry.variants : [];
@@ -1695,19 +1742,19 @@
         targetVar.id === (currentExample.variant || "default")
       ) {
         applyLoadedExample(entry, currentExample, updateUrl);
-        document.documentElement.removeAttribute("data-vt-example-pending");
+        clearPendingExample();
         return;
       }
 
       if (!targetVar || !targetVar.url) {
-        document.documentElement.removeAttribute("data-vt-example-pending");
+        clearPendingExample();
         return;
       }
 
       var absUrl = resolveItemUrl(storeBase, targetVar.url);
       if (payloadCache.has(absUrl)) {
         applyLoadedExample(entry, payloadCache.get(absUrl), updateUrl);
-        document.documentElement.removeAttribute("data-vt-example-pending");
+        clearPendingExample();
         return;
       }
 
@@ -1717,12 +1764,12 @@
           if (mySeq !== loadSeq || signal.aborted) return;
           root.removeAttribute("data-vt-loading");
           applyLoadedExample(entry, data, updateUrl);
-          document.documentElement.removeAttribute("data-vt-example-pending");
+          clearPendingExample();
         })
         .catch(function (err) {
           if (err && err.name === "AbortError") return;
           root.removeAttribute("data-vt-loading");
-          document.documentElement.removeAttribute("data-vt-example-pending");
+          clearPendingExample();
         });
     }
 
@@ -2197,6 +2244,7 @@
         wantEx !== currentExample.id ||
         (wantVar && wantVar !== currentExample.variant)
       ) {
+        document.documentElement.setAttribute("data-vt-example-pending", "");
         selectExample(wantEx, wantVar, false);
         initialTriggered = true;
       }
@@ -2206,7 +2254,7 @@
 
     if (!initialTriggered) {
       render(false);
-      document.documentElement.removeAttribute("data-vt-example-pending");
+      clearPendingExample();
     }
     bindAsideElements();
     root.setAttribute("data-vt-live", "");
@@ -2312,7 +2360,7 @@
     );
     document.documentElement.toggleAttribute("data-vt-player-wide", hasWide);
     if (!players.length) {
-      document.documentElement.removeAttribute("data-vt-example-pending");
+      clearPendingExample();
     }
     players.forEach(function (p) {
       bindPlayer(p);

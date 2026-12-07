@@ -443,7 +443,9 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     gfx_cv = compile_variant(
         by_spec["graphics-placements"], by_spec["graphics-placements"].variants[0]
     )
-    assert "vt-gfx-box" in render_player_html(gfx_cv.example)
+    gfx_html = render_player_html(gfx_cv.example)
+    assert "vt-gfx-box" in gfx_html
+    assert "vt-gfx-legend" in gfx_html
 
     diff_cv = compile_variant(
         by_spec["testing-diffs"], by_spec["testing-diffs"].variants[0]
