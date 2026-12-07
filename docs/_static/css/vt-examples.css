@@ -338,7 +338,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
   font-size: 0.65625rem;
 }
 
-@media (min-width: 82em) {
+@media (width > 82em) {
   .toc-drawer:has(.vt-recipe-aside) {
     display: flex;
     flex-direction: column;
@@ -355,6 +355,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
     position: sticky;
     bottom: 0.75rem;
     margin-top: auto;
+    margin-right: 1.25rem;
     z-index: 2;
     max-height: min(17rem, 42dvh);
     display: flex;
@@ -370,7 +371,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
   }
 }
 
-@media (max-width: 82em) {
+@media (width <= 82em) {
   .toc-drawer:has(.vt-recipe-aside) {
     display: flex;
     flex-direction: column;
@@ -403,7 +404,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
   }
 }
 
-@media (max-width: 82em) and (max-height: 30rem) {
+@media (width <= 82em) and (max-height: 30rem) {
   .toc-drawer:has(.vt-recipe-aside) {
     overflow-y: auto;
   }
