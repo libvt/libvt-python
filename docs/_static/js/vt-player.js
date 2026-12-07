@@ -14,6 +14,7 @@
   var PREVIEW_KEY = "libvt-docs.player-preview-hidden";
   var STEP_INTERVAL_MS = 1850;
   var controllers = new WeakMap();
+  var activePlayers = new Set();
   var payloadCache = new Map();
   var inflightFetches = new Map();
 
@@ -442,6 +443,15 @@
     var ac = new AbortController();
     var signal = ac.signal;
     controllers.set(root, ac);
+    var trackedEntry = { root: root, ac: ac };
+    activePlayers.add(trackedEntry);
+    signal.addEventListener(
+      "abort",
+      function () {
+        activePlayers.delete(trackedEntry);
+      },
+      { once: true },
+    );
 
     var stage = root.querySelector("[data-vt-stage]");
     var codeWrap = root.querySelector(".vt-code");
@@ -724,6 +734,8 @@
               asideManualOverride = false;
               lastTocStep = mapped;
               syncRecipeAside(mapped);
+              var tocToggle = document.getElementById("__toc");
+              if (tocToggle && tocToggle.checked) tocToggle.checked = false;
             }
           },
           { passive: true, signal: asideSig },
@@ -2117,7 +2129,19 @@
     });
   }
 
+  function closeMobileDrawers() {
+    ["__navigation", "__toc"].forEach(function (id) {
+      var toggle = document.getElementById(id);
+      if (toggle && toggle.checked) toggle.checked = false;
+    });
+  }
+
   function initPlayers() {
+    Array.from(activePlayers).forEach(function (entry) {
+      if (!entry.root.isConnected) {
+        entry.ac.abort();
+      }
+    });
     var players = Array.from(document.querySelectorAll("[data-vt-player]"));
     var hasWide = players.some(function (p) {
       return !p.hasAttribute("data-vt-compact");
@@ -2144,5 +2168,8 @@
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initPlayers, { once: true });
   }
-  document.addEventListener("gp-sphinx:navigated", initPlayers);
+  document.addEventListener("gp-sphinx:navigated", function () {
+    closeMobileDrawers();
+    initPlayers();
+  });
 })();
