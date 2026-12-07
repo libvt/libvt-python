@@ -42,7 +42,7 @@
 .vt-recipe-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: 0.25rem 0.5rem;
   max-width: 100%;
   margin: 0.65rem 0 1rem;
@@ -54,12 +54,13 @@
 
 .vt-recipe-meta__item {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 0.45rem;
 }
 
 .vt-recipe-meta__item + .vt-recipe-meta__item::before {
   content: "·";
+  line-height: inherit;
   color: var(--color-foreground-muted, #94a3b8);
   font-weight: 600;
 }
@@ -69,6 +70,7 @@
   padding: 0;
   background: transparent;
   font-size: 0.78rem;
+  line-height: inherit;
 }
 
 .vt-recipe-meta__req {
@@ -113,12 +115,16 @@
 }
 
 .vt-recipe-header__mod {
-  padding: 0.12rem 0.42rem;
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.35rem;
+  padding: 0 0.42rem;
   border: 1px solid var(--vt-border, #e2e8f0);
   border-radius: 0.32rem;
   background: var(--vt-surface, #ffffff);
   color: var(--vt-fg-muted, #64748b);
   font-size: 0.72rem;
+  line-height: 1;
 }
 
 .vt-btn--recipe {
