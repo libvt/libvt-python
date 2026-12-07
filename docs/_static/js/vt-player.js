@@ -672,9 +672,7 @@
         asidePrev.addEventListener(
           "click",
           function () {
-            asideManualOverride = true;
-            lastTocStep = readActiveTocStep();
-            syncRecipeAside(asideStepIdx - 1);
+            go(asideStepIdx - 1, false);
           },
           { signal: asideSig },
         );
@@ -683,9 +681,7 @@
         asideNext.addEventListener(
           "click",
           function () {
-            asideManualOverride = true;
-            lastTocStep = readActiveTocStep();
-            syncRecipeAside(asideStepIdx + 1);
+            go(asideStepIdx + 1, false);
           },
           { signal: asideSig },
         );
@@ -2136,12 +2132,23 @@
     });
   }
 
+  function syncMobileTocToggle() {
+    var drawer = document.querySelector(".toc-drawer");
+    var hasToc = Boolean(drawer && !drawer.classList.contains("no-toc"));
+    document
+      .querySelectorAll(".mobile-header .toc-header-icon")
+      .forEach(function (el) {
+        el.classList.toggle("no-toc", !hasToc);
+      });
+  }
+
   function initPlayers() {
     Array.from(activePlayers).forEach(function (entry) {
       if (!entry.root.isConnected) {
         entry.ac.abort();
       }
     });
+    syncMobileTocToggle();
     var players = Array.from(document.querySelectorAll("[data-vt-player]"));
     var hasWide = players.some(function (p) {
       return !p.hasAttribute("data-vt-compact");
