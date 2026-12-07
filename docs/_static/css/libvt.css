@@ -40,3 +40,15 @@
     padding: 0.45rem 0.75rem;
   }
 }
+
+/* Keep announcement link hover and focus legible on the always-dark banner. */
+.announcement-content a:hover {
+  color: #ffffff;
+  text-decoration-color: #5ca5ff;
+}
+
+.announcement-content a:focus-visible {
+  outline: 2px solid #5ca5ff;
+  outline-offset: 2px;
+  border-radius: 2px;
+}

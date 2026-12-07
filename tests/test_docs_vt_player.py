@@ -1038,3 +1038,17 @@ def test_posix_requirement_gating_on_windows(
     }
     assert "subprocess-pty" in posix_included
     assert "aio-pty-session" in posix_included
+
+
+def test_announcement_banner_hover_and_focus_css() -> None:
+    """Verify dark-banner announcement hover and focus link contrast."""
+    css_dir = _REPO_ROOT / "docs" / "_static" / "css"
+    libvt_css = (css_dir / "libvt.css").read_text(encoding="utf-8")
+    banner_hover = (
+        ".announcement-content a:hover {\n"
+        "  color: #ffffff;\n"
+        "  text-decoration-color: #5ca5ff;\n"
+        "}"
+    )
+    assert banner_hover in libvt_css
+    assert ".announcement-content a:focus-visible {" in libvt_css
