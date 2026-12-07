@@ -359,14 +359,14 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
         assert 'data-vt-example-opt="subprocess-pty"' in rendered
     else:
         assert 'data-vt-example-opt="subprocess-pty"' not in rendered
-    assert "vt-code__rail" in rendered
-    assert "data-vt-code-rail" in rendered
-    assert "data-vt-code-rail-in" in rendered
+    assert "vt-code__rail" not in rendered
+    assert "data-vt-code-rail" not in rendered
+    assert "vt-code__gutter" in rendered
     assert 'data-vt-step-btn="1"' in rendered
     assert 'data-vt-n="1"' in rendered
     assert 'data-vt-line="4"' in rendered
-    assert "vt-code__gutter" not in rendered
     assert "vt-code__blank" not in rendered
+    assert "data-vt-overview" in rendered
     assert "vt-btn--play" in rendered
     assert "<span data-vt-play-label>Play</span>" in rendered
     assert '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>' in rendered
@@ -378,7 +378,8 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert 'data-vt-frame="1"' in rendered
     assert re.search(r'data-vt-frame="1"[^>]*data-off', rendered)
     assert not re.search(r'data-vt-frame="8"[^>]*data-off', rendered)
-    assert 'data-vt-count aria-live="polite">8/8</span>' in rendered
+    assert 'data-vt-count aria-live="polite">Final · 8 steps</span>' in rendered
+    assert "vt-scrubber__seg" in rendered
     assert "data-vt-bootstrap" in rendered
     assert "vt-picker__opt-mod" in rendered
     assert "vt-picker__group-label" in rendered
@@ -387,6 +388,13 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert 'data-view-kind="terminal"' in rendered
     assert 'data-size="6x34"' in rendered
     assert '<span class="vt-player__end" hidden></span></section>' in rendered
+
+    # Single-step example renders data-vt-single-step toggle instead of timeline
+    single_spec = next(s for s in specs if s.id == "parser-chunking")
+    single_cv = compile_variant(single_spec, single_spec.variants[0])
+    single_html = render_player_html(single_cv.example)
+    assert "data-vt-single-step" in single_html
+    assert "data-vt-single-toggle" in single_html
 
     boot_match = re.search(
         r'<script type="application/json" data-vt-bootstrap>(.*?)</script>',
@@ -521,9 +529,9 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert 'setAttribute("data-vt-player-wide"' not in compact_tags
 
 
-def test_shared_line_steps_group_into_bead_pill() -> None:
-    """Verify steps sharing a starting line group into ``.vt-code__step-group``."""
-    from docs._ext.vt_player import _render_code_rail_html
+def test_shared_line_steps_group_into_inline_chips() -> None:
+    """Verify steps sharing a starting line group inline inside ``.vt-code__gutter``."""
+    from docs._ext.vt_player import _render_step_gutter_html
 
     base_frame = _compile_default("walkthrough").example.steps[0].frame
     shared_steps = (
@@ -572,26 +580,30 @@ def test_shared_line_steps_group_into_bead_pill() -> None:
             frame=base_frame,
         ),
     )
-    rail_html = _render_code_rail_html(shared_steps)
+    gutter_line1 = _render_step_gutter_html(1, list(shared_steps[1:3]))
     assert (
-        '<div class="vt-code__step-group" data-vt-line="1" data-shared-count="2">'
-        in rail_html
+        '<span class="vt-code__step-group" data-vt-line="1" data-shared-count="2">'
+        in gutter_line1
     )
     assert (
-        'data-vt-step-btn="1" data-vt-n="1" data-vt-line="1" data-shared' in rail_html
+        'data-vt-step-btn="1" data-vt-n="1" data-vt-line="1" data-shared'
+        in gutter_line1
     )
     assert (
-        'data-vt-step-btn="2" data-vt-n="2" data-vt-line="1" data-shared' in rail_html
+        'data-vt-step-btn="2" data-vt-n="2" data-vt-line="1" data-shared'
+        in gutter_line1
     )
+    gutter_line2 = _render_step_gutter_html(2, [shared_steps[3]])
     assert (
-        'data-vt-step-btn="3" data-vt-n="3" data-vt-line="2" aria-label=' in rail_html
+        'data-vt-step-btn="3" data-vt-n="3" data-vt-line="2" aria-label='
+        in gutter_line2
     )
 
     example = DemoExample(
         id="shared-lines",
         title="Shared lines",
         category="Core",
-        summary="Shared-line bead test",
+        summary="Shared-line chip test",
         keywords="shared",
         icon="terminal",
         source="a = 1\nb = 2",
@@ -602,6 +614,7 @@ def test_shared_line_steps_group_into_bead_pill() -> None:
     rendered = render_player_html(example)
     assert 'data-vt-line-step="1,2"' in rendered
     assert 'data-shared-count="2"' in rendered
+    assert 'class="vt-code highlight" data-has-shared' in rendered
 
     css_text = (
         pathlib.Path(__file__).resolve().parents[1]
@@ -1055,3 +1068,21 @@ def test_announcement_banner_hover_and_focus_css() -> None:
     )
     assert banner_hover in libvt_css
     assert ".announcement-content a:focus-visible {" in libvt_css
+
+
+def test_floating_scrubber_tip_layout() -> None:
+    """Verify scrubber tooltip floats inside ``.vt-controls__rail`` without shifting."""
+    player_html = render_player_html(_compile_default("walkthrough").example)
+    tip_pos = player_html.find('<span class="vt-controls__tip" data-vt-tip hidden>')
+    meta_pos = player_html.find('<div class="vt-controls__meta">')
+    rail_pos = player_html.find('<div class="vt-controls__rail" data-vt-rail>')
+    assert rail_pos != -1 and tip_pos != -1 and meta_pos != -1
+    assert rail_pos < tip_pos < meta_pos
+
+    static_dir = _REPO_ROOT / "docs" / "_static"
+    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
+    assert "position: absolute;" in player_css
+    assert "pointer-events: none;" in player_css
+
+    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
+    assert 'tipEl.style.setProperty("--vt-tip-x"' in js_text
