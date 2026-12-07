@@ -594,9 +594,10 @@ def render_recipe_markdown(
         f'<span class="vt-recipe-meta__item"><code>{mod_html}</code></span>',
         *req_items,
         (
-            f'<a class="vt-recipe-meta__item vt-recipe-meta__link" href="{src_href}"'
+            '<span class="vt-recipe-meta__item">'
+            f'<a class="vt-recipe-meta__link" href="{src_href}"'
             ' target="_blank" rel="noopener noreferrer">'
-            f"Source: {html.escape(spec.path.name)}</a>"
+            f"Source: {html.escape(spec.path.name)}</a></span>"
         ),
     ]
     meta_strip = (

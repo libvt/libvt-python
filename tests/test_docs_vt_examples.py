@@ -132,6 +132,11 @@ def test_generate_examples_docs_hierarchy_idempotency_and_pruning(
     assert "{py:obj}`libvt.terminal.Terminal`" in walkthrough_md
     assert "## Related recipes" in walkthrough_md
     assert "Zero runtime deps" not in walkthrough_md
+    assert (
+        '<span class="vt-recipe-meta__item"><a class="vt-recipe-meta__link"'
+        in walkthrough_md
+    )
+    assert "vt-recipe-meta__item vt-recipe-meta__link" not in walkthrough_md
 
     # Multi-variant recipe renders variant code tabs
     scroll_md = (tmp_path / "terminal-basics" / "scrollback-reflow.md").read_text(
