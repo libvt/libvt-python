@@ -1080,27 +1080,11 @@ def _on_builder_inited(app: Sphinx) -> None:
     )
 
 
-def _on_html_page_context(
+def _get_recipe_map(
     app: Sphinx,
     pagename: str,
-    templatename: str,
-    context: dict[str, t.Any],
-    doctree: object,
-) -> None:
-    """Inject right-sidebar preview, breadcrumbs, JSON-LD, and source links."""
-    del templatename, doctree
-    builder = getattr(app, "builder", None)
-    if builder is None or getattr(builder, "format", "") != "html":
-        return
-
-    site_url = (
-        getattr(app.config, "ogp_site_url", "")
-        or getattr(app.config, "site_url", "")
-        or "https://libvt.git-pull.com/"
-    )
-    if not site_url.endswith("/"):
-        site_url = site_url + "/"
-
+) -> dict[str, tuple[ExampleSpec, RecipeMeta]]:
+    """Return cached or lazily discovered recipe metadata map for *app*."""
     recipe_map: dict[str, tuple[ExampleSpec, RecipeMeta]]
     try:
         recipe_map = _APP_RECIPE_MAPS.get(app) or getattr(app, "_vt_recipe_map", {})
@@ -1122,6 +1106,31 @@ def _on_html_page_context(
         }
         with contextlib.suppress(TypeError):
             _APP_RECIPE_MAPS[app] = recipe_map
+    return recipe_map
+
+
+def _on_html_page_context(
+    app: Sphinx,
+    pagename: str,
+    templatename: str,
+    context: dict[str, t.Any],
+    doctree: object,
+) -> None:
+    """Inject right-sidebar preview, breadcrumbs, JSON-LD, and source links."""
+    del templatename, doctree
+    builder = getattr(app, "builder", None)
+    if builder is None or getattr(builder, "format", "") != "html":
+        return
+
+    site_url = (
+        getattr(app.config, "ogp_site_url", "")
+        or getattr(app.config, "site_url", "")
+        or "https://libvt.git-pull.com/"
+    )
+    if not site_url.endswith("/"):
+        site_url = site_url + "/"
+
+    recipe_map = _get_recipe_map(app, pagename)
     theme_opts = getattr(app.config, "html_theme_options", {}) or {}
     github_url = str(
         theme_opts.get("source_repository") or "https://github.com/libvt/libvt-python"
@@ -1393,11 +1402,261 @@ def _resolve_step_meta_nodes(
         mount.replace_self([nodes.raw("", markup, format="html")])
 
 
+_PROSE_SYMBOL_RE = re.compile(
+    r"(?<![\w./-])("
+    r"(?:[A-Za-z_][A-Za-z0-9_]*\.)+[A-Za-z_][A-Za-z0-9_]*(?:\(\))?"
+    r"|[a-z_][a-z0-9_]*\(\)"
+    r"|vt_[a-z0-9_]+"
+    r"|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+    r"|(?:[A-Z][a-z0-9]+){2,}(?:\(\))?"
+    r"|[A-Z][a-z]{2,}"
+    r")(?![\w-]|\.\w)"
+)
+
+_OBJTYPE_ROLE_CLASSES: dict[str, str] = {
+    "method": "py-meth",
+    "function": "py-func",
+    "class": "py-class",
+    "exception": "py-exc",
+    "attribute": "py-attr",
+    "property": "py-attr",
+    "data": "py-data",
+    "type": "py-data",
+    "fixture": "py-fixture",
+}
+
+_PLAIN_CAPITALIZED_GLOBALS: frozenset[str] = frozenset({"Terminal", "Snapshot"})
+
+
+def _resolve_prose_symbol(
+    token: str,
+    spec: ExampleSpec,
+    *,
+    py_objects: Mapping[str, t.Any],
+    fixtures_by_name: Mapping[str, t.Any],
+) -> tuple[str, str, str, str] | None:
+    """Resolve a recipe prose token to ``(docname, node_id, fqname, objtype)``."""
+    is_call = token.endswith("()")
+    stem = token[:-2] if is_call else token
+
+    if not is_call and "." not in stem and stem in fixtures_by_name:
+        meta = fixtures_by_name[stem]
+        f_doc = getattr(meta, "docname", "")
+        f_canon = getattr(meta, "canonical_name", "") or f"libvt.{stem}"
+        if f_doc:
+            return (str(f_doc), str(f_canon), str(f_canon), "fixture")
+
+    # Guard plain capitalized English words (Page, Parse, Stream, etc.) unless
+    # they name a key symbol for this recipe or core Terminal/Snapshot classes.
+    if not is_call and "." not in stem and re.fullmatch(r"[A-Z][a-z]{2,}", stem):
+        api_tails = {ref.rsplit(".", 1)[-1] for ref in spec.api_refs}
+        if stem not in api_tails and stem not in _PLAIN_CAPITALIZED_GLOBALS:
+            return None
+
+    def _entry_tuple(fqname: str, entry: t.Any) -> tuple[str, str, str, str] | None:
+        doc = getattr(entry, "docname", "")
+        nid = getattr(entry, "node_id", "") or fqname
+        objtype = getattr(entry, "objtype", "obj") or "obj"
+        if not doc or not fqname.startswith("libvt"):
+            return None
+        return (str(doc), str(nid), fqname, str(objtype))
+
+    def _matches_suffix(fqname: str, needle: str) -> bool:
+        return fqname == needle or fqname.endswith(f".{needle}")
+
+    # 1. Exact or suffix match in spec.api_refs
+    for ref in spec.api_refs:
+        if _matches_suffix(ref, stem) and ref in py_objects:
+            found = _entry_tuple(ref, py_objects[ref])
+            if found is not None:
+                return found
+
+    preferred_order = (
+        ("function", "method", "class", "property", "attribute", "exception", "data")
+        if is_call
+        else (
+            "class",
+            "exception",
+            "data",
+            "type",
+            "attribute",
+            "property",
+            "function",
+            "method",
+        )
+    )
+
+    def _pick_best(
+        candidates: list[tuple[str, t.Any]],
+    ) -> tuple[str, str, str, str] | None:
+        best: list[tuple[int, str, str, str, str]] = []
+        for fqname, entry in candidates:
+            tup = _entry_tuple(fqname, entry)
+            if tup is None:
+                continue
+            ot = tup[3]
+            if ot == "method" and fqname.endswith(".__init__"):
+                continue
+            rank = preferred_order.index(ot) if ot in preferred_order else 99
+            best.append((rank, *tup))
+        if not best:
+            return None
+        best.sort(key=lambda item: (item[0], len(item[3]), item[3]))
+        return (best[0][1], best[0][2], best[0][3], best[0][4])
+
+    # 2. Match within the recipe's own documented modules
+    mod_candidates: list[tuple[str, t.Any]] = []
+    for fqname, entry in py_objects.items():
+        if not _matches_suffix(fqname, stem):
+            continue
+        if any(fqname == mod or fqname.startswith(f"{mod}.") for mod in spec.modules):
+            mod_candidates.append((fqname, entry))
+    resolved = _pick_best(mod_candidates)
+    if resolved is not None:
+        return resolved
+
+    # 3. Unique fallback across all documented libvt symbols (or dotted lookup)
+    libvt_candidates = [
+        (fqname, entry)
+        for fqname, entry in py_objects.items()
+        if fqname.startswith("libvt.") and _matches_suffix(fqname, stem)
+    ]
+    if "." in stem or len(libvt_candidates) == 1:
+        return _pick_best(libvt_candidates)
+    return None
+
+
+def _ancestor_skips_prose_linking(node: nodes.Node) -> bool:
+    """Return ``True`` when *node* sits inside code, links, headings, or cards."""
+    cur = node.parent
+    while cur is not None:
+        if isinstance(
+            cur,
+            (
+                nodes.literal,
+                nodes.literal_block,
+                nodes.raw,
+                nodes.reference,
+                nodes.title,
+                nodes.rubric,
+                nodes.field_list,
+            ),
+        ):
+            return True
+        if isinstance(cur, nodes.section):
+            sec_ids = set(cur.get("ids", ()))
+            if sec_ids & {"api-reference", "related-recipes"}:
+                return True
+        if isinstance(cur, nodes.Element) and "sd-card" in cur.get("classes", ()):
+            return True
+        cur = cur.parent
+    return False
+
+
+def _link_recipe_prose_nodes(
+    app: Sphinx,
+    doctree: nodes.document,
+    docname: str,
+) -> None:
+    """Auto-link documented ``libvt`` symbols inside recipe descriptions & captions."""
+    builder = getattr(app, "builder", None)
+    if builder is None or getattr(builder, "format", "") != "html":
+        return
+
+    recipe_map = _get_recipe_map(app, docname)
+    if docname not in recipe_map:
+        return
+    spec, _meta = recipe_map[docname]
+
+    env = getattr(app, "env", None)
+    if env is None:
+        return
+    py_domain = env.domains.get("py") if hasattr(env, "domains") else None
+    py_objects = getattr(py_domain, "objects", None)
+    if not isinstance(py_objects, Mapping):
+        py_objects = {}
+    domaindata = getattr(env, "domaindata", {}) or {}
+    fixture_store = domaindata.get("sphinx_autodoc_pytest_fixtures", {})
+    raw_fixtures = (
+        fixture_store.get("fixtures", {}) if isinstance(fixture_store, Mapping) else {}
+    )
+    fixtures_by_name: dict[str, t.Any] = {}
+    if isinstance(raw_fixtures, Mapping):
+        for fq_fix, fix_meta in raw_fixtures.items():
+            pub = getattr(fix_meta, "public_name", "") or fq_fix.rsplit(".", 1)[-1]
+            if pub and not pub.startswith("_"):
+                fixtures_by_name[str(pub)] = fix_meta
+
+    if not py_objects and not fixtures_by_name:
+        return
+
+    doc_prefix = _compute_doc_prefix_for_doc(builder, docname)
+    replacements: list[tuple[nodes.Text, list[nodes.Node]]] = []
+
+    for para in doctree.findall(nodes.paragraph):
+        if _ancestor_skips_prose_linking(para):
+            continue
+        for text_node in list(para.findall(nodes.Text)):
+            if _ancestor_skips_prose_linking(text_node):
+                continue
+            raw_text = str(text_node)
+            if not _PROSE_SYMBOL_RE.search(raw_text):
+                continue
+
+            built: list[nodes.Node] = []
+            cursor = 0
+            changed = False
+            for match in _PROSE_SYMBOL_RE.finditer(raw_text):
+                token = match.group(1)
+                resolved = _resolve_prose_symbol(
+                    token,
+                    spec,
+                    py_objects=py_objects,
+                    fixtures_by_name=fixtures_by_name,
+                )
+                if resolved is None:
+                    continue
+                target_doc, node_id, fqname, objtype = resolved
+                if match.start() > cursor:
+                    built.append(nodes.Text(raw_text[cursor : match.start()]))
+                target_uri = (
+                    str(builder.get_target_uri(target_doc))
+                    if hasattr(builder, "get_target_uri")
+                    else f"{target_doc}/"
+                )
+                refnode = nodes.reference(
+                    "",
+                    "",
+                    internal=True,
+                    refuri=f"{doc_prefix}{target_uri}#{node_id}",
+                    reftitle=fqname,
+                )
+                refnode["classes"].extend(["reference", "internal"])
+                role_cls = _OBJTYPE_ROLE_CLASSES.get(objtype, "py-obj")
+                lit = nodes.literal("", token)
+                lit["classes"].extend(["xref", "py", role_cls])
+                refnode += lit
+                built.append(refnode)
+                cursor = match.end()
+                changed = True
+
+            if changed:
+                if cursor < len(raw_text):
+                    built.append(nodes.Text(raw_text[cursor:]))
+                replacements.append((text_node, built))
+
+    for text_node, new_nodes in replacements:
+        parent = text_node.parent
+        if parent is not None:
+            parent.replace(text_node, new_nodes)
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
     """Register recipe generation, directives, and HTML context hooks."""
     app.add_directive("vt-step-meta", VtStepMetaDirective)
     app.connect("builder-inited", _on_builder_inited)
     app.connect("doctree-resolved", _resolve_step_meta_nodes)
+    app.connect("doctree-resolved", _link_recipe_prose_nodes)
     app.connect("html-page-context", _on_html_page_context)
     return {
         "version": "0.1.0",

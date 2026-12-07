@@ -14,6 +14,7 @@ from docutils import nodes
 
 from docs._ext.vt_examples import (
     TOPICS,
+    _link_recipe_prose_nodes,
     _on_html_page_context,
     _resolve_step_meta_nodes,
     generate_examples_docs,
@@ -377,3 +378,92 @@ def test_step_meta_directive_links_autodoc_and_intersphinx_symbols() -> None:
     assert (
         'href="https://docs.python.org/3/builtins/stdtypes.html#list"' in rendered_html
     )
+
+
+def test_recipe_prose_links_autodoc_and_fixture_symbols() -> None:
+    """Verify recipe descriptions & captions auto-link documented libvt symbols."""
+
+    class _FakeBuilder:
+        format = "html"
+
+        @staticmethod
+        def get_target_uri(docname: str) -> str:
+            return f"{docname}/" if docname != "index" else ""
+
+    specs = {s.id: s for s in discover_example_specs()}
+    scroll_meta = resolve_recipe_meta(specs["scrollback-reflow"])
+    fix_meta = resolve_recipe_meta(specs["pytest-fixtures"])
+
+    py_objects = {
+        "libvt.snapshot.Snapshot.viewport": SimpleNamespace(
+            docname="api/snapshot",
+            node_id="libvt.snapshot.Snapshot.viewport",
+            objtype="method",
+        ),
+        "libvt.snapshot.Snapshot.find_cells": SimpleNamespace(
+            docname="api/snapshot",
+            node_id="libvt.snapshot.Snapshot.find_cells",
+            objtype="method",
+        ),
+    }
+    domaindata = {
+        "sphinx_autodoc_pytest_fixtures": {
+            "fixtures": {
+                "libvt.pytest_plugin.vt_terminal": SimpleNamespace(
+                    docname="api/pytest_plugin",
+                    canonical_name="libvt.pytest_plugin.vt_terminal",
+                    public_name="vt_terminal",
+                ),
+            }
+        }
+    }
+    app = t.cast(
+        "t.Any",
+        SimpleNamespace(
+            env=SimpleNamespace(
+                domains={"py": SimpleNamespace(objects=py_objects)},
+                domaindata=domaindata,
+            ),
+            builder=_FakeBuilder(),
+            _vt_recipe_map={
+                scroll_meta.docname: (specs["scrollback-reflow"], scroll_meta),
+                fix_meta.docname: (specs["pytest-fixtures"], fix_meta),
+            },
+        ),
+    )
+
+    # Scrollback intro links viewport() and find_cells(), skips English prose
+    scroll_doc = nodes.section(ids=["scrollback-reflow-recipe"])
+    intro = nodes.paragraph(
+        "",
+        "Page through bounded RLE terminal scrollback with viewport(), match cells "
+        "with find_cells(), and control wrap-on-resize reflow in Python.",
+    )
+    api_sec = nodes.section(ids=["api-reference"])
+    api_sec += nodes.paragraph("", "See viewport() in API.")
+    scroll_doc += [intro, api_sec]
+
+    _link_recipe_prose_nodes(app, t.cast("t.Any", scroll_doc), scroll_meta.docname)
+    refs = list(intro.findall(nodes.reference))
+    assert [r.astext() for r in refs] == ["viewport()", "find_cells()"]
+    assert (
+        refs[0]["refuri"] == "../../../api/snapshot/#libvt.snapshot.Snapshot.viewport"
+    )
+    assert (
+        refs[1]["refuri"] == "../../../api/snapshot/#libvt.snapshot.Snapshot.find_cells"
+    )
+    assert list(api_sec.findall(nodes.reference)) == []
+
+    # Pytest fixture prose links vt_terminal as py-fixture
+    fix_doc = nodes.section(ids=["pytest-fixtures-recipe"])
+    fix_para = nodes.paragraph("", "Inject vt_terminal fixtures cleanly.")
+    fix_doc += fix_para
+    _link_recipe_prose_nodes(app, t.cast("t.Any", fix_doc), fix_meta.docname)
+    fix_refs = list(fix_para.findall(nodes.reference))
+    assert len(fix_refs) == 1
+    assert fix_refs[0].astext() == "vt_terminal"
+    assert (
+        fix_refs[0]["refuri"]
+        == "../../../api/pytest_plugin/#libvt.pytest_plugin.vt_terminal"
+    )
+    assert "py-fixture" in fix_refs[0][0]["classes"]
