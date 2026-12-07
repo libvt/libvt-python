@@ -1988,6 +1988,7 @@
 
     /* ── Preview toggle, copy, transport & keyboard ─────────────────────── */
     function applyPreviewVisibility(hidden) {
+      var label = hidden ? "Show preview" : "Hide preview";
       root.toggleAttribute("data-preview-hidden", hidden);
       document.documentElement.toggleAttribute(
         "data-vt-preview-hidden",
@@ -1995,9 +1996,11 @@
       );
       if (togglePreviewBtn) {
         togglePreviewBtn.setAttribute("aria-pressed", String(hidden));
+        togglePreviewBtn.setAttribute("aria-label", label);
+        togglePreviewBtn.setAttribute("title", label);
       }
       if (previewLabel) {
-        previewLabel.textContent = hidden ? "Show preview" : "Hide preview";
+        previewLabel.textContent = label;
       }
     }
 
@@ -2061,11 +2064,29 @@
     }
 
     function flashCopyStatus(label) {
+      if (copyBtn) {
+        copyBtn.setAttribute(
+          "data-vt-copied",
+          label === "Copied" ? "true" : "false",
+        );
+        copyBtn.setAttribute(
+          "title",
+          label === "Copied"
+            ? "Copied"
+            : label === "Failed"
+              ? "Copy failed"
+              : "Copy example code",
+        );
+      }
       if (!copyLabel) return;
       copyLabel.textContent = label;
       if (copyTimer !== null) clearTimeout(copyTimer);
       copyTimer = setTimeout(function () {
         copyLabel.textContent = "Copy";
+        if (copyBtn) {
+          copyBtn.removeAttribute("data-vt-copied");
+          copyBtn.setAttribute("title", "Copy example code");
+        }
       }, 1500);
     }
 

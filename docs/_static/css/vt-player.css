@@ -18,6 +18,7 @@ html[data-vt-player-wide] .content,
 }
 
 .vt-player {
+  --vt-icon-btn-size: 1.875rem;
   --vt-radius: 0.375rem;
   --vt-radius-sm: 0.25rem;
   --vt-border: var(--color-background-border, #e2e8f0);
@@ -196,7 +197,7 @@ html.no-js .vt-player .vt-inspector__item {
 /* ── Top bar & searchable example picker ─────────────────────────────────── */
 .vt-player__bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.4rem 0.65rem;
@@ -211,14 +212,14 @@ html.no-js .vt-player .vt-inspector__item {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  flex: 1 1 15rem;
+  flex: 1 1 0;
   min-width: 0;
 }
 
 .vt-picker {
   position: relative;
-  flex: 0 1 auto;
-  max-width: 100%;
+  flex: 0 0 auto;
+  max-width: calc(100% - var(--vt-icon-btn-size) - 0.55rem);
   min-width: 0;
 }
 
@@ -226,12 +227,13 @@ html.no-js .vt-player .vt-inspector__item {
   display: flex;
   align-items: center;
   gap: 0.45rem;
+  width: 100%;
   height: 1.875rem;
   min-height: 1.875rem;
-  padding: 0.2rem 0.5rem;
-  border: 1px solid transparent;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--vt-border);
   border-radius: var(--vt-radius-sm);
-  background: transparent;
+  background: var(--vt-surface);
   color: var(--vt-fg);
   font-size: 0.8125rem;
   font-weight: 600;
@@ -249,7 +251,7 @@ html.no-js .vt-player .vt-inspector__item {
 .vt-picker__trigger:hover,
 .vt-picker[open] > .vt-picker__trigger {
   background: var(--vt-surface);
-  border-color: var(--vt-border);
+  border-color: var(--vt-border-strong);
 }
 
 .vt-picker__trigger:focus-visible,
@@ -269,11 +271,26 @@ html.no-js .vt-player .vt-inspector__item {
 }
 
 .vt-picker__trigger-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vt-picker__trigger-sizer,
+.vt-picker__trigger-text {
+  grid-area: 1 / 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.vt-picker__trigger-sizer {
+  visibility: hidden;
+  height: 0;
+  pointer-events: none;
+  user-select: none;
 }
 
 .vt-picker__caret {
@@ -535,6 +552,7 @@ html.no-js .vt-player .vt-inspector__item {
 
 .vt-player__actions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 0.25rem;
 }
@@ -572,8 +590,14 @@ html.no-js .vt-player .vt-inspector__item {
 }
 
 .vt-btn--icon {
-  width: 1.875rem;
+  flex: none;
+  width: var(--vt-icon-btn-size);
+  height: var(--vt-icon-btn-size);
   padding: 0;
+}
+
+[data-vt-copy][data-vt-copied="true"] {
+  color: var(--vt-accent);
 }
 
 .vt-btn--play {
@@ -1693,9 +1717,55 @@ a.vt-cell.is-link:focus-visible,
 
 /* ── Responsive breakpoints ──────────────────────────────────────────────── */
 
+/* Collapse top-bar labels progressively while keeping picker & shuffle fixed */
+@container vt-player (max-width: 50rem) {
+  [data-vt-toggle-preview] {
+    width: var(--vt-icon-btn-size);
+    padding: 0;
+    gap: 0;
+  }
+
+  [data-vt-toggle-preview] .vt-btn__label-slot {
+    display: none;
+  }
+}
+
 /* Hide desktop split-pane toggle below desktop width */
 @container vt-player (max-width: 45.99rem) {
   [data-vt-toggle-preview] {
+    display: none;
+  }
+}
+
+/* Hide header module path before collapsing Copy or Recipe labels */
+@container vt-player (max-width: 37.99rem) {
+  .vt-picker__mod {
+    display: none;
+  }
+}
+
+/* Collapse Copy to icon-only before collapsing Recipe */
+@container vt-player (max-width: 32.99rem) {
+  [data-vt-copy] {
+    width: var(--vt-icon-btn-size);
+    padding: 0;
+    gap: 0;
+  }
+
+  [data-vt-copy] .vt-btn__label-slot {
+    display: none;
+  }
+}
+
+/* Collapse Recipe to icon-only last on narrow phone viewports */
+@container vt-player (max-width: 29.49rem) {
+  [data-vt-recipe-link] {
+    width: var(--vt-icon-btn-size);
+    padding: 0;
+    gap: 0;
+  }
+
+  [data-vt-recipe-link] > span {
     display: none;
   }
 }
@@ -1954,10 +2024,6 @@ a.vt-cell.is-link:focus-visible,
 
 /* Narrow mobile portrait: keep header and transport controls crisp and uncrowded */
 @container vt-player (max-width: 29rem) {
-  .vt-picker__mod {
-    display: none;
-  }
-
   .vt-player__bar,
   .vt-controls {
     padding: 0.45rem 0.65rem;
@@ -1981,6 +2047,10 @@ a.vt-cell.is-link:focus-visible,
 
 /* Touch devices: comfortably sized interactive targets (>= 40px) */
 @media (pointer: coarse) {
+  .vt-player {
+    --vt-icon-btn-size: 2.5rem;
+  }
+
   .vt-btn {
     min-height: 2.5rem;
   }
@@ -1988,11 +2058,6 @@ a.vt-cell.is-link:focus-visible,
   .vt-picker__trigger {
     height: 2.5rem;
     min-height: 2.5rem;
-  }
-
-  .vt-btn--icon {
-    width: 2.5rem;
-    height: 2.5rem;
   }
 }
 

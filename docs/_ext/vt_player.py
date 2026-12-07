@@ -504,6 +504,18 @@ def _render_picker_from_manifest(
     def_title = str(default_entry["title"])
     def_mod = str(default_entry["primaryModule"])
     def_icon = icons.get(str(default_entry["icon"]), "")
+    sizer_titles: list[str] = []
+    for entry in sorted(entries, key=lambda e: len(str(e["title"])), reverse=True):
+        title_str = str(entry["title"])
+        if title_str not in sizer_titles:
+            sizer_titles.append(title_str)
+        if len(sizer_titles) >= 3:
+            break
+    sizers_html = "".join(
+        '<span class="vt-picker__trigger-sizer" aria-hidden="true">'
+        f"{html.escape(title_str)}</span>"
+        for title_str in sizer_titles
+    )
     return (
         '<div class="vt-picker-wrap">'
         '<details class="vt-picker" data-vt-picker>'
@@ -511,8 +523,11 @@ def _render_picker_from_manifest(
         f' aria-label="Example: {html.escape(def_title, quote=True)}">'
         f'<span class="vt-picker__trigger-icon" data-vt-picker-icon>'
         f"{def_icon}</span>"
-        f'<span class="vt-picker__trigger-title" data-vt-picker-title>'
+        '<span class="vt-picker__trigger-title">'
+        f"{sizers_html}"
+        '<span class="vt-picker__trigger-text" data-vt-picker-title>'
         f"{html.escape(def_title)}</span>"
+        "</span>"
         f"{_ICON_CARET}"
         "</summary>"
         '<div class="vt-picker__panel" data-vt-picker-panel>'
@@ -765,7 +780,8 @@ def render_player_from_bootstrap(
         recipe_link_html = (
             f'<a class="vt-btn vt-btn--text vt-btn--ghost vt-btn--recipe"'
             " data-vt-recipe-link"
-            f' href="{recipe_href}" title="Open full recipe page"{hidden_attr}>'
+            f' href="{recipe_href}" aria-label="Open full recipe page"'
+            f' title="Open full recipe page"{hidden_attr}>'
             f"{_ICON_RECIPE}"
             "<span>Recipe</span>"
             "</a>"
@@ -783,7 +799,7 @@ def render_player_from_bootstrap(
         '<div class="vt-player__actions">'
         f"{recipe_link_html}"
         '<button type="button" class="vt-btn vt-btn--text vt-btn--ghost" data-vt-copy'
-        ' aria-label="Copy example code">'
+        ' aria-label="Copy example code" title="Copy example code">'
         f"{_ICON_COPY}"
         '<span class="vt-btn__label-slot">'
         '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>'
@@ -791,7 +807,8 @@ def render_player_from_bootstrap(
         "</span>"
         "</button>"
         '<button type="button" class="vt-btn vt-btn--text vt-btn--ghost"'
-        ' data-vt-toggle-preview aria-pressed="false">'
+        ' data-vt-toggle-preview aria-pressed="false"'
+        ' aria-label="Hide preview" title="Hide preview">'
         f"{_ICON_PREVIEW}"
         '<span class="vt-btn__label-slot">'
         '<span class="vt-btn__sizer" aria-hidden="true">Show preview</span>'
