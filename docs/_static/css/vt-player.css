@@ -1350,6 +1350,13 @@ a.vt-cell.is-link:focus-visible,
   background: var(--vt-surface);
 }
 
+.vt-inspector__empty {
+  margin: 0;
+  color: var(--vt-fg-muted);
+  font-size: 0.78125rem;
+  line-height: 1.45;
+}
+
 .vt-inspector__item {
   padding: 0.65rem 0.875rem;
 }

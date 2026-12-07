@@ -1500,12 +1500,30 @@
           head.appendChild(sig);
           li.appendChild(head);
 
-          var jsonBox = document.createElement("div");
-          jsonBox.className = "vt-inspector__json highlight";
-          var jsonCode = document.createElement("code");
-          jsonCode.innerHTML = st.resultHtml || "";
-          jsonBox.appendChild(jsonCode);
-          li.appendChild(jsonBox);
+          var isEmptyInit =
+            st.index === 0 &&
+            st.result &&
+            typeof st.result === "object" &&
+            !Array.isArray(st.result) &&
+            (Object.keys(st.result).length === 0 ||
+              (Object.keys(st.result).length === 1 &&
+                st.result.ready === false));
+          if (isEmptyInit) {
+            var emptyNote = document.createElement("p");
+            emptyNote.className = "vt-inspector__empty";
+            emptyNote.textContent =
+              exTotal === 1
+                ? "Initial state \u2014 toggle Result to inspect output."
+                : "Initial state \u2014 press Play or select a step.";
+            li.appendChild(emptyNote);
+          } else {
+            var jsonBox = document.createElement("div");
+            jsonBox.className = "vt-inspector__json highlight";
+            var jsonCode = document.createElement("code");
+            jsonCode.innerHTML = st.resultHtml || "";
+            jsonBox.appendChild(jsonCode);
+            li.appendChild(jsonBox);
+          }
 
           if (Array.isArray(st.trace) && st.trace.length > 0) {
             var details = document.createElement("details");

@@ -38,7 +38,7 @@ from docs._ext.vt_player_runner import (
     compile_all,
     compile_variant,
     discover_example_specs,
-    highlight_python_inline,
+    highlight_json_inline,
     highlight_python_lines,
     variant_requirements_met,
     write_static_store,
@@ -358,11 +358,25 @@ def _render_inspector_html(
     *,
     opening: int,
     doc_prefix: str = "",
+    total_steps: int = 2,
 ) -> str:
     """Render the inspector card for *step*."""
     off_attr = "" if step.index == opening else " data-off"
     aria_cur = ' aria-current="step"' if step.index == opening else ""
-    code_html = highlight_python_inline(step.result_json)
+    stripped_json = step.result_json.strip()
+    is_empty_init = step.index == 0 and stripped_json in ("{}", '{"ready": false}')
+    if is_empty_init:
+        empty_msg = (
+            "Initial state \u2014 toggle Result to inspect output."
+            if total_steps == 1
+            else "Initial state \u2014 press Play or select a step."
+        )
+        body_html = f'<p class="vt-inspector__empty">{empty_msg}</p>'
+    else:
+        code_html = highlight_json_inline(step.result_json)
+        body_html = (
+            f'<div class="vt-inspector__json highlight"><code>{code_html}</code></div>'
+        )
     call_html = _render_sig_runs_html(step.call_refs, step.call, doc_prefix=doc_prefix)
     return_html = _render_sig_runs_html(
         step.return_type_refs, step.return_type, doc_prefix=doc_prefix
@@ -396,7 +410,7 @@ def _render_inspector_html(
         f'<code class="vt-inspector__type">{return_html}</code>'
         "</div>"
         "</div>"
-        f'<div class="vt-inspector__json highlight"><code>{code_html}</code></div>'
+        f"{body_html}"
         f"{trace_html}"
         "</li>"
     )
@@ -637,7 +651,9 @@ def render_player_from_bootstrap(
     if store_base != "_vt_examples" and store_base.endswith("/_vt_examples"):
         doc_prefix = store_base[: -len("_vt_examples")]
     results_html = "".join(
-        _render_inspector_html(step, opening=opening, doc_prefix=doc_prefix)
+        _render_inspector_html(
+            step, opening=opening, doc_prefix=doc_prefix, total_steps=total
+        )
         for step in default.steps
     )
 

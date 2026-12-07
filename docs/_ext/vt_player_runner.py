@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 from pygments import highlight
 from pygments.formatters.html import HtmlFormatter
+from pygments.lexers.data import JsonLexer
 from pygments.lexers.python import PythonLexer
 
 from docs._ext.vt_player_schema import (
@@ -316,7 +317,46 @@ def variant_requirements_met(
 
 
 _PY_LEXER = PythonLexer()
+_JSON_LEXER = JsonLexer()
 _HTML_FORMATTER = HtmlFormatter(nowrap=True)
+
+
+def _format_compact_json(
+    value: object,
+    *,
+    indent: int = 0,
+    max_inline: int = 52,
+) -> str:
+    """Format JSON compactly, keeping short flat lists and scalars on one line."""
+    compact = json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        if len(compact) <= max_inline and all(
+            not isinstance(item, (dict, list)) for item in value
+        ):
+            return compact
+        if not value:
+            return "[]"
+        pad = " " * (indent + 2)
+        items = ",\n".join(
+            f"{pad}{_format_compact_json(item, indent=indent + 2, max_inline=max_inline)}"  # noqa: E501
+            for item in value
+        )
+        return f"[\n{items}\n{' ' * indent}]"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        if len(compact) <= max_inline and all(
+            not isinstance(v, (dict, list)) for v in value.values()
+        ):
+            return compact
+        pad = " " * (indent + 2)
+        items = ",\n".join(
+            f"{pad}{json.dumps(k, ensure_ascii=False)}: "
+            f"{_format_compact_json(v, indent=indent + 2, max_inline=max_inline)}"
+            for k, v in value.items()
+        )
+        return f"{{\n{items}\n{' ' * indent}}}"
+    return compact
 
 
 def _json_safe(value: object) -> object:
@@ -335,6 +375,11 @@ def _json_safe(value: object) -> object:
 def highlight_python_inline(source: str) -> str:
     """Return Pygments-highlighted HTML for an inline snippet using shared formatter."""
     return highlight(source, _PY_LEXER, _HTML_FORMATTER)
+
+
+def highlight_json_inline(source: str) -> str:
+    """Return Pygments-highlighted HTML for JSON output using ``JsonLexer``."""
+    return highlight(source, _JSON_LEXER, _HTML_FORMATTER)
 
 
 def highlight_python_lines(source: str) -> list[str]:
@@ -968,7 +1013,7 @@ def _execute_and_compile(
         )
     )
     s0_frame = capture_terminal_frame(None, step=0, rows=rows, cols=cols)
-    s0_result_obj: object = {"ready": False}
+    s0_result_obj: object = {}
     s0_view = _build_terminal_step_view(s0_frame)
 
     steps_list: list[DemoStep] = [
@@ -979,7 +1024,7 @@ def _execute_and_compile(
             return_type="None",
             short_tip=s0_tip,
             caption=s0_caption,
-            result_json=json.dumps(s0_result_obj, indent=2),
+            result_json=_format_compact_json(s0_result_obj),
             vt_trace=(),
             frame=s0_frame,
             view_dict=s0_view,
@@ -1078,7 +1123,7 @@ def _execute_and_compile(
         result_val = _json_safe(
             _eval_expr_in_ns(cap.get("result"), ns, default={"ok": True})
         )
-        result_json_str = json.dumps(result_val, indent=2)
+        result_json_str = _format_compact_json(result_val)
         steps_list.append(
             DemoStep(
                 index=step_idx,
@@ -1098,7 +1143,7 @@ def _execute_and_compile(
     code_lines = highlight_python_lines(source)
     steps_payload: list[dict[str, object]] = []
     for step in steps_list:
-        res_html = highlight_python_inline(step.result_json)
+        res_html = highlight_json_inline(step.result_json)
         steps_payload.append(
             {
                 "index": step.index,

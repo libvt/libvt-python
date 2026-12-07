@@ -389,6 +389,20 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert 'data-size="6x34"' in rendered
     assert '<span class="vt-player__end" hidden></span></section>' in rendered
 
+    # Compact JSON keeps short leaf arrays inline and highlights JSON literals
+    assert '"cursor": [3, 26]' in default_compiled.example.steps[-1].result_json
+    assert (
+        'class="kc">true<'
+        in (
+            t.cast("list[dict[str, str]]", default_compiled.payload["steps"])[6][
+                "resultHtml"
+            ]
+        )
+    )
+    from docs._ext.vt_player_runner import highlight_json_inline
+
+    assert 'class="kc">false<' in highlight_json_inline('{"ok": false}')
+
     # Single-step example renders data-vt-single-step toggle instead of timeline
     single_spec = next(s for s in specs if s.id == "parser-chunking")
     single_cv = compile_variant(single_spec, single_spec.variants[0])
