@@ -6,6 +6,7 @@ import asyncio
 import collections.abc
 import contextlib
 import contextvars
+import dataclasses
 import errno
 import importlib.util
 import os
@@ -32,6 +33,7 @@ from libvt.aio._pty_driver import (
     _DARWIN_PTY_DRIVER,
     _LINUX_PTY_DRIVER,
     _POSIX_PTY_DRIVER,
+    _PosixPtyDriver,
     _pty_driver_for_platform,
 )
 from libvt.config import ColorScheme, ScreenBehavior
@@ -2261,3 +2263,122 @@ async def test_posix_pty_driver_selection_and_darwin_drain_semantics(
     assert ops == [("read", 12), ("write", 512)]
     assert session.write_buffer_size == 688
     assert "ECHO_FIRST" in term.committed.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipes and PtySession")
+async def test_pty_eof_waits_for_final_frame_batch_drain() -> None:
+    """Defer EOF/read-error publication until active frame batches drain."""
+    count = 75
+    data = (
+        b"".join(f"\x1b[?2026h\rF{i:03d}\x1b[?2026l".encode() for i in range(count))
+        + b"\x1b[?2026h\rDONE"
+    )
+
+    @dataclasses.dataclass(frozen=True, slots=True)
+    class _SplitEofDriver(_PosixPtyDriver):
+        reads_iter: collections.abc.Iterator[tuple[bytes, bool, OSError | None]] = (
+            dataclasses.field(default_factory=lambda: iter(()))
+        )
+
+        def read_nonblocking(
+            self,
+            fd: int,
+            *,
+            max_bytes: int | None = None,
+        ) -> tuple[bytes, bool, OSError | None]:
+            del fd, max_bytes
+            return next(self.reads_iter, (b"", False, None))
+
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    try:
+        term = libvt.Terminal(rows=2, cols=8)
+        proc = t.cast("asyncio.subprocess.Process", type("_P", (), {"returncode": 0})())
+        driver = _SplitEofDriver(
+            name="split-eof",
+            write_chunk_bytes=512,
+            read_chunk_bytes=4_096,
+            read_turn_budget=65_536,
+            reads_iter=iter([(data[:1_024], False, None), (data[1_024:], True, None)]),
+        )
+        session = PtySession(
+            master_fd=r_fd,
+            process=proc,
+            terminal=term,
+            _driver=driver,
+        )
+        seen: list[int] = []
+        registered = asyncio.Event()
+
+        def match(frame: libvt.Snapshot) -> bool:
+            registered.set()
+            if not frame[0].text.startswith("F"):
+                return False
+            idx = int(frame[0].text[1:])
+            if not seen or seen[-1] != idx:
+                seen.append(idx)
+            return idx == count - 1
+
+        waiter = asyncio.create_task(session.wait_for(match, timeout=2.0))
+        eof_waiter = asyncio.create_task(
+            session.wait_for(lambda _: session.eof, timeout=2.0)
+        )
+        await registered.wait()
+        session._start_reading(asyncio.get_running_loop())
+        os.write(w_fd, b"x")
+        try:
+            final_commit = await waiter
+            end = await eof_waiter
+        finally:
+            session._remove_reader()
+            for task in (waiter, eof_waiter):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(waiter, eof_waiter, return_exceptions=True)
+
+        assert seen == list(range(count))
+        assert final_commit.lines == ("F074", "")
+        assert end.lines == ("DONE", "")
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+    # Non-EOF read error on a short read (< 32 frames) must still deliver frames first.
+    err_data = b"".join(f"\x1b[?2026h\rF{i:03d}\x1b[?2026l".encode() for i in range(5))
+    r2, w2 = os.pipe()
+    os.set_blocking(r2, False)
+    try:
+        err_driver = _SplitEofDriver(
+            name="split-eof",
+            write_chunk_bytes=512,
+            read_chunk_bytes=4_096,
+            read_turn_budget=65_536,
+            reads_iter=iter([(err_data, False, OSError(errno.ENODEV, "boom"))]),
+        )
+        term2 = libvt.Terminal(rows=2, cols=8)
+        proc2 = t.cast(
+            "asyncio.subprocess.Process", type("_P2", (), {"returncode": 0})()
+        )
+        session2 = PtySession(
+            master_fd=r2,
+            process=proc2,
+            terminal=term2,
+            _driver=err_driver,
+        )
+        wait_f4 = asyncio.create_task(session2.wait_for("F004", timeout=2.0))
+        await asyncio.sleep(0)
+        session2._start_reading(asyncio.get_running_loop())
+        os.write(w2, b"x")
+        try:
+            snap = await wait_f4
+            assert snap.lines == ("F004", "")
+            with pytest.raises(OSError, match="boom"):
+                await session2.wait_for(lambda _: False, timeout=1.0)
+        finally:
+            session2._remove_reader()
+            if not wait_f4.done():
+                wait_f4.cancel()
+            await asyncio.gather(wait_f4, return_exceptions=True)
+    finally:
+        os.close(r2)
+        os.close(w2)

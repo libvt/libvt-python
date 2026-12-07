@@ -14,6 +14,7 @@
   var PREVIEW_KEY = "libvt-docs.player-preview-hidden";
   var STEP_INTERVAL_MS = 1850;
   var controllers = new WeakMap();
+  var activePlayers = new Set();
   var payloadCache = new Map();
   var inflightFetches = new Map();
 
@@ -442,6 +443,15 @@
     var ac = new AbortController();
     var signal = ac.signal;
     controllers.set(root, ac);
+    var trackedEntry = { root: root, ac: ac };
+    activePlayers.add(trackedEntry);
+    signal.addEventListener(
+      "abort",
+      function () {
+        activePlayers.delete(trackedEntry);
+      },
+      { once: true },
+    );
 
     var stage = root.querySelector("[data-vt-stage]");
     var codeWrap = root.querySelector(".vt-code");
@@ -468,8 +478,23 @@
     var fsBtn = root.querySelector('[data-vt-action="fullscreen"]');
     var copyBtn = root.querySelector("[data-vt-copy]");
     var copyLabel = root.querySelector("[data-vt-copy-label]");
+    var recipeLink = root.querySelector("[data-vt-recipe-link]");
     var togglePreviewBtn = root.querySelector("[data-vt-toggle-preview]");
     var previewLabel = root.querySelector("[data-vt-preview-label]");
+    var asideFrame = null;
+    var asideStep = null;
+    var asideSize = null;
+    var asideCursor = null;
+    var asideSync = null;
+    var asidePrev = null;
+    var asideNext = null;
+    var asideTip = null;
+    var asideStepIdx = currentExample.steps
+      ? Math.max(0, currentExample.steps.length - 1)
+      : 0;
+    var asideManualOverride = false;
+    var lastTocStep = null;
+    var asideCtrl = null;
 
     var picker = root.querySelector("[data-vt-picker]");
     var pickerTrigger = root.querySelector(".vt-picker__trigger");
@@ -515,6 +540,221 @@
       playing: false,
       rest: true,
     };
+
+    function syncRecipeAside(stepIdx) {
+      if (!asideFrame) return;
+      var clamped = Math.max(0, Math.min(total, stepIdx));
+      var targetEl = frames.find(function (el) {
+        return Number(el.dataset.vtFrame) === clamped;
+      });
+      if (!targetEl) return;
+      asideStepIdx = clamped;
+      var kind = targetEl.dataset.viewKind || "terminal";
+      var clone = targetEl.cloneNode(true);
+      clone.removeAttribute("data-off");
+      asideFrame.replaceChildren(clone);
+      if (asideStep) {
+        asideStep.textContent = "Step " + clamped + "/" + total;
+      }
+      if (asideSize) {
+        asideSize.textContent =
+          kind === "terminal"
+            ? targetEl.dataset.size || "Terminal"
+            : kind.toUpperCase();
+      }
+      if (asideCursor) {
+        if (kind === "terminal" && targetEl.dataset.cursor) {
+          asideCursor.hidden = false;
+          asideCursor.textContent = "cur " + targetEl.dataset.cursor;
+        } else {
+          asideCursor.hidden = true;
+        }
+      }
+      if (asideSync) {
+        asideSync.hidden = targetEl.dataset.sync !== "true";
+      }
+      if (asideTip) {
+        var stepMeta = steps[clamped];
+        asideTip.textContent =
+          clamped === 0
+            ? (stepMeta && stepMeta.tip) || "Before first call"
+            : (stepMeta && stepMeta.tip) || "";
+      }
+      if (asidePrev) {
+        asidePrev.disabled = clamped <= 0;
+      }
+      if (asideNext) {
+        asideNext.disabled = clamped >= total;
+      }
+    }
+
+    var sectionToStep = new Map();
+
+    function stepForHeadingTarget(targetId, linkText) {
+      if (!targetId) return null;
+      if (sectionToStep.has(targetId)) {
+        return sectionToStep.get(targetId);
+      }
+      if (
+        targetId === "api-reference" ||
+        targetId === "related-recipes"
+      ) {
+        return total;
+      }
+      if (linkText) {
+        var match = /^\s*(\d+)\.\s/.exec(linkText);
+        if (match) {
+          var parsed = Number(match[1]);
+          if (parsed >= 1 && parsed <= total) return parsed;
+        }
+      }
+      return null;
+    }
+
+    function readActiveTocStep() {
+      var activeItems = Array.from(
+        document.querySelectorAll(".toc-tree li.scroll-current"),
+      );
+      var deepest = activeItems.length
+        ? activeItems[activeItems.length - 1]
+        : null;
+      var activeLink = deepest ? deepest.querySelector("a[href]") : null;
+      if (!activeLink) return null;
+      var rawHref = activeLink.getAttribute("href") || "";
+      var targetId = rawHref.indexOf("#") !== -1 ? rawHref.split("#")[1] : "";
+      return stepForHeadingTarget(
+        decodeURIComponent(targetId || ""),
+        activeLink.textContent || "",
+      );
+    }
+
+    function syncAsideFromToc(force) {
+      if (!asideFrame) return;
+      var tocStep = readActiveTocStep();
+      if (asideManualOverride && !force && tocStep === lastTocStep) {
+        return;
+      }
+      asideManualOverride = false;
+      lastTocStep = tocStep;
+      syncRecipeAside(tocStep !== null ? tocStep : shownStep());
+    }
+
+    function bindAsideElements() {
+      if (!root.hasAttribute("data-vt-recipe")) return;
+      var nextFrame = document.querySelector("[data-vt-recipe-aside-frame]");
+      if (!nextFrame) return;
+      if (nextFrame === asideFrame && asideCtrl) {
+        syncAsideFromToc(false);
+        return;
+      }
+
+      if (asideCtrl) asideCtrl.abort();
+      asideCtrl = new AbortController();
+      var asideSig = asideCtrl.signal;
+      signal.addEventListener(
+        "abort",
+        function () {
+          if (asideCtrl) asideCtrl.abort();
+        },
+        { once: true },
+      );
+
+      asideFrame = nextFrame;
+      asideStep = document.querySelector("[data-vt-recipe-aside-step]");
+      asideSize = document.querySelector("[data-vt-recipe-aside-size]");
+      asideCursor = document.querySelector("[data-vt-recipe-aside-cursor]");
+      asideSync = document.querySelector("[data-vt-recipe-aside-sync]");
+      asidePrev = document.querySelector("[data-vt-recipe-aside-prev]");
+      asideNext = document.querySelector("[data-vt-recipe-aside-next]");
+      asideTip = document.querySelector("[data-vt-recipe-aside-tip]");
+
+      if (asidePrev) {
+        asidePrev.addEventListener(
+          "click",
+          function () {
+            go(asideStepIdx - 1, false);
+          },
+          { signal: asideSig },
+        );
+      }
+      if (asideNext) {
+        asideNext.addEventListener(
+          "click",
+          function () {
+            go(asideStepIdx + 1, false);
+          },
+          { signal: asideSig },
+        );
+      }
+
+      sectionToStep.clear();
+      document
+        .querySelectorAll("#furo-main-content [data-vt-walkthrough-step]")
+        .forEach(function (marker) {
+          var stepNum = Number(marker.dataset.vtWalkthroughStep);
+          var sec = marker.closest("section[id]");
+          if (sec && sec.id && Number.isFinite(stepNum)) {
+            sectionToStep.set(sec.id, stepNum);
+          }
+        });
+
+      var tocTree = document.querySelector(".toc-tree");
+      if (tocTree) {
+        if (typeof MutationObserver === "function") {
+          var tocObserver = new MutationObserver(function () {
+            syncAsideFromToc(false);
+          });
+          tocObserver.observe(tocTree, {
+            attributes: true,
+            attributeFilter: ["class"],
+            subtree: true,
+          });
+          asideSig.addEventListener(
+            "abort",
+            function () {
+              tocObserver.disconnect();
+            },
+            { once: true },
+          );
+        }
+        tocTree.addEventListener(
+          "click",
+          function (event) {
+            var link = event.target.closest("a[href]");
+            if (!link) return;
+            var href = link.getAttribute("href") || "";
+            if (href.indexOf("#") === -1) return;
+            var tid = decodeURIComponent(href.split("#")[1] || "");
+            var mapped = stepForHeadingTarget(tid, link.textContent || "");
+            if (mapped !== null) {
+              asideManualOverride = false;
+              lastTocStep = mapped;
+              syncRecipeAside(mapped);
+              var tocToggle = document.getElementById("__toc");
+              if (tocToggle && tocToggle.checked) tocToggle.checked = false;
+            }
+          },
+          { passive: true, signal: asideSig },
+        );
+      }
+
+      var scrollRaf = null;
+      window.addEventListener(
+        "scroll",
+        function () {
+          if (scrollRaf !== null) return;
+          scrollRaf = requestAnimationFrame(function () {
+            scrollRaf = null;
+            syncAsideFromToc(false);
+          });
+        },
+        { passive: true, signal: asideSig },
+      );
+
+      syncAsideFromToc(true);
+    }
+
+    root.__vtBindAside = bindAsideElements;
 
     function followRail() {
       if (!codeRail || !codeRailIn || !codeScroll) return;
@@ -724,6 +964,15 @@
           }
         }
       });
+      if (asideFrame) {
+        if (!rest) {
+          asideManualOverride = true;
+          lastTocStep = readActiveTocStep();
+          syncRecipeAside(shown);
+        } else {
+          syncAsideFromToc(true);
+        }
+      }
 
       if (
         prevKey === curKey &&
@@ -1279,6 +1528,7 @@
       if (resultsWrap) resultsWrap.scrollTop = 0;
       bindStepControls();
       placeRail();
+      if (asideFrame) syncAsideFromToc(true);
     }
 
     function updatePickerSelection(entry, example) {
@@ -1296,6 +1546,16 @@
         var check = opt.querySelector(".vt-picker__check");
         if (check) check.hidden = !selected;
       });
+      if (recipeLink) {
+        var pageUrl =
+          (entry && entry.pageUrl) || example.pageUrl || "";
+        if (pageUrl) {
+          recipeLink.setAttribute("href", docBase + pageUrl);
+          recipeLink.hidden = false;
+        } else {
+          recipeLink.hidden = true;
+        }
+      }
     }
 
     function applyLoadedExample(entry, nextPayload, updateUrl) {
@@ -1794,11 +2054,101 @@
       render(false);
       document.documentElement.removeAttribute("data-vt-example-pending");
     }
+    bindAsideElements();
     placeRail();
     root.setAttribute("data-vt-live", "");
   }
 
+  var filterCtrl = null;
+
+  function initRecipeFilter() {
+    if (filterCtrl) filterCtrl.abort();
+    var input = document.querySelector("[data-vt-recipe-filter]");
+    if (!input) return;
+    filterCtrl = new AbortController();
+    var countEl = document.querySelector("[data-vt-recipe-filter-count]");
+    var emptyEl = document.querySelector("[data-vt-recipe-filter-empty]");
+    var cards = Array.from(document.querySelectorAll(".vt-dir-card")).map(
+      function (card) {
+        var searchNode = card.querySelector("[data-vt-recipe-search]");
+        var gridCol = card.closest(".sd-col") || card;
+        return {
+          col: gridCol,
+          text: searchNode
+            ? (searchNode.dataset.vtRecipeSearch || "").toLowerCase()
+            : (card.textContent || "").toLowerCase(),
+        };
+      },
+    );
+    var grids = Array.from(document.querySelectorAll(".sd-container-fluid"));
+
+    function applyFilter() {
+      var terms = (input.value || "")
+        .toLowerCase()
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      var shown = 0;
+      cards.forEach(function (item) {
+        var match =
+          !terms.length ||
+          terms.every(function (term) {
+            return item.text.indexOf(term) !== -1;
+          });
+        item.col.hidden = !match;
+        if (match) shown += 1;
+      });
+      grids.forEach(function (grid) {
+        var cols = Array.from(grid.querySelectorAll(".sd-col"));
+        var anyVisible = cols.some(function (col) {
+          return !col.hidden;
+        });
+        grid.hidden = !anyVisible;
+        var section = grid.closest("section");
+        if (section && section.tagName === "SECTION") {
+          var hasHeading = section.querySelector("h2");
+          if (hasHeading) section.hidden = !anyVisible;
+        }
+      });
+      if (countEl) {
+        countEl.textContent = terms.length
+          ? shown + "/" + cards.length + " recipes"
+          : cards.length + " recipes";
+      }
+      if (emptyEl) {
+        emptyEl.hidden = shown > 0;
+      }
+    }
+
+    input.addEventListener("input", applyFilter, {
+      signal: filterCtrl.signal,
+    });
+  }
+
+  function closeMobileDrawers() {
+    ["__navigation", "__toc"].forEach(function (id) {
+      var toggle = document.getElementById(id);
+      if (toggle && toggle.checked) toggle.checked = false;
+    });
+  }
+
+  function syncMobileTocToggle() {
+    var drawer = document.querySelector(".toc-drawer");
+    var hasToc = Boolean(drawer && !drawer.classList.contains("no-toc"));
+    document
+      .querySelectorAll(".mobile-header .toc-header-icon")
+      .forEach(function (el) {
+        el.classList.toggle("no-toc", !hasToc);
+      });
+  }
+
   function initPlayers() {
+    Array.from(activePlayers).forEach(function (entry) {
+      if (!entry.root.isConnected) {
+        entry.ac.abort();
+      }
+    });
+    syncMobileTocToggle();
     var players = Array.from(document.querySelectorAll("[data-vt-player]"));
     var hasWide = players.some(function (p) {
       return !p.hasAttribute("data-vt-compact");
@@ -1811,7 +2161,13 @@
     if (!players.length) {
       document.documentElement.removeAttribute("data-vt-example-pending");
     }
-    players.forEach(bindPlayer);
+    players.forEach(function (p) {
+      bindPlayer(p);
+      if (typeof p.__vtBindAside === "function") {
+        p.__vtBindAside();
+      }
+    });
+    initRecipeFilter();
   }
 
   window.__vtInitPlayers = initPlayers;
@@ -1819,5 +2175,8 @@
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initPlayers, { once: true });
   }
-  document.addEventListener("gp-sphinx:navigated", initPlayers);
+  document.addEventListener("gp-sphinx:navigated", function () {
+    closeMobileDrawers();
+    initPlayers();
+  });
 })();

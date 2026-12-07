@@ -15,3 +15,30 @@
   <meta name="twitter:image" content="{{ brand_twitter_image|e }}">
   <meta name="twitter:image:alt" content="libvt for Python">
 {% endblock %}
+{%- block content -%}
+  {%- if vt_recipe_crumbs_html is defined and vt_recipe_crumbs_html -%}
+    {{ vt_recipe_crumbs_html|safe }}
+  {%- endif -%}
+  {{ super() }}
+{%- endblock -%}
+{%- block right_sidebar -%}
+  {%- if vt_recipe_aside_html is defined and vt_recipe_aside_html -%}
+    {%- if not furo_hide_toc -%}
+    <div class="toc-sticky toc-scroll vt-recipe-toc-scroll">
+      <div class="toc-title-container">
+        <span class="toc-title">
+          {{ _("On this page") }}
+        </span>
+      </div>
+      <div class="toc-tree-container">
+        <div class="toc-tree">
+          {{ toc }}
+        </div>
+      </div>
+    </div>
+    {%- endif -%}
+    {{ vt_recipe_aside_html|safe }}
+  {%- else -%}
+    {{ super() }}
+  {%- endif -%}
+{%- endblock -%}

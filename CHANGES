@@ -28,6 +28,16 @@ directly to {doc}`api/index` autodoc targets and Python standard-library
 entries, and compact module-scoped players appear directly on API reference
 pages.
 
+#### Browseable Examples & Recipes directory and walkthrough pages (#240)
+
+{doc}`examples/index` organizes standalone runnable examples into topic
+landing pages and dedicated recipe pages with breadcrumbs, Schema.org
+metadata, and direct GitHub source links. Each recipe page pairs a full
+interactive player and copyable script with a step-by-step walkthrough whose
+call signatures, return types, and mentioned API symbols link to
+{doc}`api/index` autodoc targets, synchronized with a sticky right-sidebar
+output preview as you scroll.
+
 ## libvt 0.0.1a7 (2026-12-05)
 
 `libvt` 0.0.1a7 adds synchronous PTY/ConPTY process control

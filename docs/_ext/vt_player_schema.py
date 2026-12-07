@@ -235,6 +235,10 @@ class DemoExample:
     deterministic: bool = True
     order: int = 100
     icon_name: str = "terminal"
+    topic: str = ""
+    nav_title: str = ""
+    recipe_title: str = ""
+    page_url: str = ""
 
 
 def color_to_css(color: Color) -> str | None:
@@ -902,6 +906,10 @@ def _build_pydantic_models() -> tuple[t.Any, t.Any, t.Any] | None:
         params: dict[str, object] = {}
         title: str = pydantic.Field(min_length=1)
         category: str = pydantic.Field(min_length=1)
+        topic: str = ""
+        navTitle: str = ""  # noqa: N815
+        recipeTitle: str = ""  # noqa: N815
+        pageUrl: str = ""  # noqa: N815
         modules: list[str] = pydantic.Field(min_length=1)
         primaryModule: str = pydantic.Field(min_length=1)  # noqa: N815
         apiRefs: list[str] = []  # noqa: N815
@@ -927,6 +935,10 @@ def _build_pydantic_models() -> tuple[t.Any, t.Any, t.Any] | None:
         id: str = pydantic.Field(min_length=1)
         title: str = pydantic.Field(min_length=1)
         category: str = pydantic.Field(min_length=1)
+        topic: str = ""
+        navTitle: str = ""  # noqa: N815
+        recipeTitle: str = ""  # noqa: N815
+        pageUrl: str = ""  # noqa: N815
         modules: list[str] = pydantic.Field(min_length=1)
         primaryModule: str = pydantic.Field(min_length=1)  # noqa: N815
         apiRefs: list[str] = []  # noqa: N815

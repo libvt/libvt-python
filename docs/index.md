@@ -41,6 +41,12 @@ changes, so pin a version range in your project dependencies.
 Feed terminal output, inspect cells and styles, and assert screen state.
 :::
 
+:::{grid-item-card} Examples & Recipes
+:link: examples/index
+:link-type: doc
+Browse runnable Python recipes for terminal emulation, ANSI parsing, PTY automation, tmux compositing, and testing.
+:::
+
 :::{grid-item-card} Topics
 :link: topics/index
 :link-type: doc
@@ -65,6 +71,7 @@ Contributing, code style, releases, and Architecture Decision Records `0001`–`
 :hidden:
 
 quickstart
+examples/index
 topics/index
 api/index
 project/index

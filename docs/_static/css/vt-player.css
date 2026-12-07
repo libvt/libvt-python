@@ -727,7 +727,11 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
 
 .vt-variants__btn {
   appearance: none;
-  padding: 0.18rem 0.55rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.55rem;
+  padding: 0 0.55rem;
   border: 1px solid var(--vt-border);
   border-radius: 0.35rem;
   background: var(--vt-surface);
@@ -735,7 +739,7 @@ html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) .vt-player__side {
   font-family: var(--vt-sans);
   font-size: 0.6875rem;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1;
   cursor: pointer;
 }
 

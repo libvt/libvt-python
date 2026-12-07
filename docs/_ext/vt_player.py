@@ -23,6 +23,7 @@ import html
 import json
 import os
 import pathlib
+import re
 import types
 import typing as t
 import zlib
@@ -119,6 +120,13 @@ _ICON_FORWARD = (
 _ICON_FULLSCREEN = (
     f'<svg class="vt-icon" width="15" height="15" stroke-width="1.5" {_SVG_ATTRS}>'
     '<path d="M6 2.5H2.5V6M10 2.5h3.5V6M6 13.5H2.5V10M10 13.5h3.5V10"/></svg>'
+)
+
+
+_ICON_RECIPE = (
+    f'<svg class="vt-icon" width="14" height="14" stroke-width="1.5" {_SVG_ATTRS}>'
+    '<path d="M3 2.5h7.5l2.5 2.5v8.5H3z"/>'
+    '<path d="M10.5 2.5v2.5H13M5.5 8h5M5.5 10.5h3.5"/></svg>'
 )
 
 
@@ -538,6 +546,19 @@ def _render_variants_bar_html(
     )
 
 
+def _render_recipe_header_html(example: DemoExample) -> str:
+    """Render a compact static title bar for dedicated recipe pages."""
+    mod_html = html.escape(example.primary_module)
+    return (
+        '<div class="vt-recipe-header">'
+        f'<span class="vt-recipe-header__icon" aria-hidden="true">'
+        f"{example.icon}</span>"
+        f'<span class="vt-recipe-header__title">{html.escape(example.title)}</span>'
+        f'<code class="vt-recipe-header__mod">{mod_html}</code>'
+        "</div>"
+    )
+
+
 def render_player_from_bootstrap(
     *,
     manifest: dict[str, object],
@@ -545,6 +566,7 @@ def render_player_from_bootstrap(
     initial_payload: dict[str, object],
     store_base: str = "_vt_examples",
     compact: bool = False,
+    recipe: bool = False,
 ) -> str:
     """Render SSR HTML + compact ``data-vt-bootstrap`` (manifest + default payload)."""
     default = initial_example
@@ -648,11 +670,33 @@ def render_player_from_bootstrap(
         "Walkthrough stage. Use Left and Right arrow keys to step, "
         "Home and End to jump."
     )
-    picker_html = _render_picker_from_manifest(manifest, default.id)
+    picker_html = (
+        _render_recipe_header_html(default)
+        if recipe
+        else _render_picker_from_manifest(manifest, default.id)
+    )
     compact_attr = " data-vt-compact" if compact else ""
+    recipe_attr = " data-vt-recipe" if recipe else ""
+    raw_page_url = str(cur_manifest_entry.get("pageUrl", "") or default.page_url or "")
+    recipe_link_html = ""
+    if not recipe:
+        recipe_href = (
+            html.escape(f"{doc_prefix}{raw_page_url}", quote=True)
+            if raw_page_url
+            else "#"
+        )
+        hidden_attr = "" if raw_page_url else " hidden"
+        recipe_link_html = (
+            f'<a class="vt-btn vt-btn--text vt-btn--recipe" data-vt-recipe-link'
+            f' href="{recipe_href}" title="Open full recipe page"{hidden_attr}>'
+            f"{_ICON_RECIPE}"
+            "<span>Recipe</span>"
+            "</a>"
+        )
 
     return (
-        f'<section class="vt-player" data-vt-player data-vt-rest{compact_attr}'
+        '<section class="vt-player" data-vt-player data-vt-rest'
+        f"{compact_attr}{recipe_attr}"
         f' data-vt-store-base="{html.escape(store_base, quote=True)}"'
         f' data-vt-default-id="{html.escape(default.id, quote=True)}"'
         f' data-vt-default-variant="{html.escape(default.variant, quote=True)}"'
@@ -660,6 +704,7 @@ def render_player_from_bootstrap(
         '<div class="vt-player__bar">'
         f"{picker_html}"
         '<div class="vt-player__actions">'
+        f"{recipe_link_html}"
         '<button type="button" class="vt-btn vt-btn--text" data-vt-copy'
         ' aria-label="Copy example code">'
         f"{_ICON_COPY}"
@@ -1266,11 +1311,12 @@ def _enrich_store_for_sphinx(
     if not isinstance(intersphinx_inv, Mapping):
         intersphinx_inv = {}
 
-    if not py_objects and not intersphinx_inv:
-        return (base_manifest, base_items)
+    has_link_inventories = bool(py_objects or intersphinx_inv)
 
     def _target_uri(docname: str) -> str:
         return str(builder.get_target_uri(docname))
+
+    from docs._ext.vt_examples import resolve_recipe_meta
 
     manifest = copy.deepcopy(base_manifest)
     enriched_items: list[CompiledStoreItem] = []
@@ -1281,6 +1327,13 @@ def _enrich_store_for_sphinx(
 
     for item in base_items:
         payload = copy.deepcopy(item.payload)
+        meta = resolve_recipe_meta(item.spec)
+        page_url = _target_uri(meta.docname)
+        payload["topic"] = meta.topic.nav_title
+        payload["navTitle"] = meta.nav_title
+        payload["recipeTitle"] = meta.recipe_title
+        payload["pageUrl"] = page_url
+
         pref_mods = tuple(t.cast("list[str]", payload.get("modules", [])))
         steps = t.cast("list[dict[str, object]]", payload.get("steps", []))
         empty_hints: dict[str, dict[str, list[str]]] = {
@@ -1289,7 +1342,7 @@ def _enrich_store_for_sphinx(
             "expr_types": {},
         }
         for idx, step in enumerate(steps):
-            if idx == 0:
+            if idx == 0 or not has_link_inventories:
                 continue
             hints = item.step_hints[idx] if idx < len(item.step_hints) else empty_hints
             call_runs = _link_call_signature(
@@ -1344,6 +1397,10 @@ def _enrich_store_for_sphinx(
         )
         m_entry = manifest_by_id.get(item.spec.id)
         if m_entry is not None:
+            m_entry["topic"] = meta.topic.nav_title
+            m_entry["navTitle"] = meta.nav_title
+            m_entry["recipeTitle"] = meta.recipe_title
+            m_entry["pageUrl"] = page_url
             for m_var in t.cast("list[dict[str, object]]", m_entry["variants"]):
                 if str(m_var["id"]) == item.variant.id:
                     m_var["url"] = rel_url
@@ -1387,6 +1444,7 @@ class VtPlayerDirective(SphinxDirective):
             "variant": directives.unchanged,
             "scope": directives.unchanged,
             "compact": directives.flag,
+            "recipe": directives.flag,
         }
     )
 
@@ -1398,6 +1456,7 @@ class VtPlayerDirective(SphinxDirective):
         mount["vt_variant"] = str(self.options.get("variant", "")).strip()
         mount["vt_scope"] = str(self.options.get("scope", "all")).strip() or "all"
         mount["vt_compact"] = "compact" in self.options or bool(mount["vt_module"])
+        mount["vt_recipe"] = "recipe" in self.options
         return [mount]
 
 
@@ -1433,6 +1492,7 @@ def _resolve_player_nodes(
         variant_opt = str(mount.get("vt_variant", "")).strip() or None
         scope_opt = str(mount.get("vt_scope", "all")).strip() or "all"
         compact = bool(mount.get("vt_compact", False))
+        recipe = bool(mount.get("vt_recipe", False))
 
         chosen_spec = None
         if target_id:
@@ -1477,18 +1537,35 @@ def _resolve_player_nodes(
             for st in compiled.example.steps
         )
         initial_example = dataclasses.replace(compiled.example, steps=enriched_steps)
-        scoped_manifest = _filter_manifest_for_module(
-            manifest,
-            module=module_opt,
-            scope=scope_opt,
-            default_id=chosen_spec.id,
-        )
+        if recipe:
+            entry_list = [
+                e
+                for e in t.cast("list[dict[str, object]]", manifest["examples"])
+                if e["id"] == chosen_spec.id
+            ]
+            icons_dict = t.cast("dict[str, str]", manifest["icons"])
+            scoped_manifest = {
+                **manifest,
+                "defaultId": chosen_spec.id,
+                "icons": {chosen_spec.icon_name: icons_dict[chosen_spec.icon_name]}
+                if chosen_spec.icon_name in icons_dict
+                else {},
+                "examples": entry_list,
+            }
+        else:
+            scoped_manifest = _filter_manifest_for_module(
+                manifest,
+                module=module_opt,
+                scope=scope_opt,
+                default_id=chosen_spec.id,
+            )
         markup = render_player_from_bootstrap(
             manifest=scoped_manifest,
             initial_example=initial_example,
             initial_payload=initial_payload,
             store_base=store_base,
             compact=compact,
+            recipe=recipe,
         )
         mount.replace_self([nodes.raw("", markup, format="html")])
 
@@ -1559,6 +1636,9 @@ def _inject_player_no_flicker(
     vt_js_attr = html.escape(vt_js_url, quote=True)
     combined = "\n".join(raw_texts)
     has_wide = any("data-vt-compact" not in txt for txt in raw_texts)
+    recipe_only = all(
+        re.search(r"\bdata-vt-recipe(?![\w-])", txt) is not None for txt in raw_texts
+    )
 
     # Extract {id: default_url} and {id::var | ::var: url} for deep-link preload
     manifest, _ = _enrich_store_for_sphinx(app)
@@ -1569,6 +1649,8 @@ def _inject_player_no_flicker(
     url_map: dict[str, str] = {}
     for ex in t.cast("list[dict[str, object]]", manifest["examples"]):
         ex_id = str(ex["id"])
+        if recipe_only and ex_id != default_id:
+            continue
         variants = t.cast("list[dict[str, object]]", ex["variants"])
         if ex_id != default_id:
             url_map[ex_id] = str(variants[0]["url"])

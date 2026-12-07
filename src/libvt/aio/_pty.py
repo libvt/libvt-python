@@ -567,6 +567,7 @@ class PtySession(_SessionCore):
                     await self._frame_waits.drained.wait()
                     offset = self._frame_waits.feed(self.terminal, chunk, offset)
             if hit_eof:
+                await self._frame_waits.drained.wait()
                 self._eof = True
                 break
             if read_err is not None or not chunk:
@@ -616,7 +617,10 @@ class PtySession(_SessionCore):
         if chunk:
             self._turn_written = 0
             offset = self._feed_read_batch(chunk)
-            if offset < len(chunk):
+            if offset < len(chunk) or (
+                (hit_eof or read_err is not None)
+                and not self._frame_waits.drained.is_set()
+            ):
                 self._pending_eof = hit_eof
                 self._pending_read_error = read_err
                 self._delay_read(chunk, offset)

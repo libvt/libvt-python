@@ -2,6 +2,10 @@
 # id = "subprocess-pty"
 # title = "Drive a PTY subprocess"
 # category = "Contrib"
+# topic = "subprocesses-async"
+# nav_title = "Drive a PTY"
+# recipe_title = "How to drive an interactive PTY subprocess in Python"
+# seo_description = "Launch an interactive child command inside a real PTY, wait for prompt output with wait_for(), send input lines atomically, and assert exit status in Python."
 # modules = ["libvt.contrib.subprocess"]
 # primary_module = "libvt.contrib.subprocess"
 # api_refs = ["libvt.contrib.subprocess.open_terminal", "libvt.contrib.subprocess.VT"]

@@ -36,6 +36,7 @@ conf = merge_sphinx_config(
         "sphinx_autodoc_pytest_fixtures",
         "sphinx.ext.todo",
         "vt_player",
+        "vt_examples",
     ],
     intersphinx_mapping={
         "python": ("https://docs.python.org/3/", None),
@@ -54,7 +55,7 @@ conf = merge_sphinx_config(
     html_favicon="_static/brand/favicon.ico",
     ogp_image="_static/brand/opengraph-light.png",
     ogp_image_alt="libvt for Python",
-    html_css_files=["css/libvt.css", "css/vt-player.css"],
+    html_css_files=["css/libvt.css", "css/vt-player.css", "css/vt-examples.css"],
     html_js_files=[("js/vt-player.js", {"defer": "defer"})],
     sphinx_font_preload=[
         *DEFAULT_SPHINX_FONT_PRELOAD,

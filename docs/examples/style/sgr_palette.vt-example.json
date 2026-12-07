@@ -2,6 +2,10 @@
   "id": "style-sgr-palette",
   "title": "SGR styles, 256-color & RGB",
   "category": "Style",
+  "topic": "parsing-styling",
+  "nav_title": "SGR & truecolor",
+  "recipe_title": "How to parse 256-color, truecolor RGB, and underline SGR styles in Python",
+  "seo_description": "Render and inspect ANSI-16, 256-color indexed, 24-bit RGB, bold, italic, strikethrough, and curly or double SGR underline attributes in Python.",
   "modules": ["libvt.style"],
   "primary_module": "libvt.style",
   "api_refs": [

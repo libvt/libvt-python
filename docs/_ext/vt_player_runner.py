@@ -83,6 +83,10 @@ class ExampleSpec:
     requires: tuple[str, ...]
     deterministic: bool
     variants: tuple[DemoVariant, ...]
+    topic: str = ""
+    nav_title: str = ""
+    recipe_title: str = ""
+    seo_description: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +258,10 @@ def _spec_from_meta(
         ),
         deterministic=bool(meta.get("deterministic", True)),
         variants=_parse_variants(meta, origin=origin),
+        topic=str(meta.get("topic", "")),
+        nav_title=str(meta.get("nav_title", "")),
+        recipe_title=str(meta.get("recipe_title", "")),
+        seo_description=str(meta.get("seo_description", "")),
     )
 
 
