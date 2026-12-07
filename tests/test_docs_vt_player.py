@@ -1159,6 +1159,45 @@ def test_cells_layer_gfx_tags_and_underline_var() -> None:
     assert "ResizeObserver" not in js_text
 
 
+def test_flush_autoscale_grid_and_curly_underline_css() -> None:
+    """Verify flush ``1ch`` grid, cols-aware auto-scale, and curly wave CSS."""
+    static_dir = _REPO_ROOT / "docs" / "_static"
+    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
+    assert "--vt-term-bg: #111317;" in player_css
+    assert "--vt-term-screen-bg: #111317;" in player_css
+    assert ".vt-term__cells {" in player_css
+    assert "grid-template-columns: repeat(var(--vt-cols, 34), 1ch);" in player_css
+    flush_grid = (
+        "padding: 0;\n  border: 0;\n  border-radius: 0;\n  background: transparent;"
+    )
+    assert flush_grid in player_css
+    assert ".vt-cell.is-ul-curly::after {" in player_css
+    assert "text-decoration: underline wavy;" not in player_css
+    assert "mask-size: 1ch 100%;" in player_css
+    assert "a.vt-cell.is-link.is-ul-curly {" in player_css
+    assert "--vt-term-min-fs: 0.625rem;" in player_css
+    inline_max_fs = (
+        "--vt-term-max-fs: clamp(0.875rem, "
+        "calc(1.375rem - var(--vt-cols, 34) * 0.018rem), 1.25rem);"
+    )
+    fullscreen_max_fs = (
+        "--vt-term-max-fs: clamp(1.125rem, "
+        "calc(1.5rem - var(--vt-cols, 34) * 0.014rem), 1.375rem);"
+    )
+    assert inline_max_fs in player_css
+    assert fullscreen_max_fs in player_css
+    assert "calc(100cqi / max(14, var(--vt-cols, 34) * 0.62))" in player_css
+
+    examples_css = (static_dir / "css" / "vt-examples.css").read_text(encoding="utf-8")
+    assert "container-type: inline-size;" in examples_css
+    assert "--vt-term-min-fs: 0.5625rem;" in examples_css
+    aside_max_fs = (
+        "--vt-term-max-fs: clamp(0.75rem, "
+        "calc(1.05rem - var(--vt-cols, 34) * 0.012rem), 0.9375rem);"
+    )
+    assert aside_max_fs in examples_css
+
+
 def test_announcement_banner_hover_and_focus_css() -> None:
     """Verify dark-banner announcement hover and focus link contrast."""
     css_dir = _REPO_ROOT / "docs" / "_static" / "css"

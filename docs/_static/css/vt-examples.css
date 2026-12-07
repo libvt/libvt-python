@@ -336,27 +336,54 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
 }
 
 .vt-recipe-aside__stage {
+  --vt-term-bg: #111317;
+  --vt-term-screen-bg: #111317;
+  --vt-term-border: #252932;
+  --vt-term-fg: #e6e8ec;
+  --vt-term-muted: #8b929e;
+  --vt-term-inspect: #d99b26;
+  --vt-radius-sm: 0.25rem;
+  --vt-mono: var(--font-stack--monospace, "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+  container-type: inline-size;
+  padding: 0.45rem 0.5rem;
   border-radius: 0.25rem;
-  border: 1px solid #252932;
-  background: #111317;
-  color: #e6e8ec;
+  border: 1px solid var(--vt-term-border);
+  background: var(--vt-term-bg);
+  color: var(--vt-term-fg);
+  font-family: var(--vt-mono);
+  line-height: 1.42;
   overflow: auto;
   max-height: 15.5rem;
 }
 
+.vt-recipe-aside__stage *,
+.vt-recipe-aside__stage *::before,
+.vt-recipe-aside__stage *::after {
+  box-sizing: border-box;
+}
+
 .vt-recipe-aside__stage .vt-term__frame {
-  padding: 0.45rem 0.5rem;
+  --vt-term-min-fs: 0.5625rem;
+  --vt-term-max-fs: clamp(0.75rem, calc(1.05rem - var(--vt-cols, 34) * 0.012rem), 0.9375rem);
+  padding: 0;
+  font-size: clamp(
+    var(--vt-term-min-fs),
+    calc(100cqi / max(14, var(--vt-cols, 34) * 0.63)),
+    var(--vt-term-max-fs)
+  );
 }
 
 .vt-recipe-aside__stage .vt-term__grid {
-  width: calc(var(--vt-cols, 34) * 1ch);
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
-  font-size: 0.5625rem;
-  line-height: 1.32;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: 1.42;
 }
 
 .vt-recipe-aside__stage .vt-cell {
-  height: 1.32em;
+  height: 1.42em;
 }
 
 .vt-recipe-aside__stage .vt-diff,
@@ -466,11 +493,17 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
 }
 
 body[data-theme="dark"] .vt-recipe-aside__stage {
-  border-color: var(--color-background-border, #252932);
+  --vt-term-bg: #0d0f12;
+  --vt-term-screen-bg: #0d0f12;
+  --vt-term-border: var(--color-background-border, #252932);
+  border-color: var(--vt-term-border);
 }
 
 @media (prefers-color-scheme: dark) {
   body:not([data-theme="light"]) .vt-recipe-aside__stage {
-    border-color: var(--color-background-border, #252932);
+    --vt-term-bg: #0d0f12;
+    --vt-term-screen-bg: #0d0f12;
+    --vt-term-border: var(--color-background-border, #252932);
+    border-color: var(--vt-term-border);
   }
 }

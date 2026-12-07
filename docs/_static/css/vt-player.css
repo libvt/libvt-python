@@ -37,6 +37,7 @@ html[data-vt-player-wide] .content,
   --vt-tint-current: 9%;
 
   --vt-term-bg: #111317;
+  --vt-term-screen-bg: #111317;
   --vt-term-chrome-bg: #171a20;
   --vt-term-border: #252932;
   --vt-term-fg: #e6e8ec;
@@ -64,6 +65,7 @@ body[data-theme="dark"] .vt-player {
   --vt-tint-hover: 10%;
   --vt-tint-current: 14%;
   --vt-term-bg: #0d0f12;
+  --vt-term-screen-bg: #0d0f12;
   --vt-term-chrome-bg: #14171c;
   --vt-term-border: var(--vt-border);
   --vt-shadow-popover: 0 14px 36px -4px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--vt-border);
@@ -74,6 +76,7 @@ body[data-theme="dark"] .vt-player {
     --vt-tint-hover: 10%;
     --vt-tint-current: 14%;
     --vt-term-bg: #0d0f12;
+    --vt-term-screen-bg: #0d0f12;
     --vt-term-chrome-bg: #14171c;
     --vt-term-border: var(--vt-border);
     --vt-shadow-popover: 0 14px 36px -4px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--vt-border);
@@ -192,6 +195,7 @@ html.no-js .vt-player .vt-inspector__item {
   flex: 1 1 auto;
   height: auto;
   min-height: 0;
+  overflow: auto;
 }
 
 /* ── Top bar & searchable example picker ─────────────────────────────────── */
@@ -1000,20 +1004,52 @@ html.no-js .vt-player .vt-inspector__item {
   flex: 1 1 auto;
   min-height: 0;
   padding: 0.65rem 0.7rem;
+  background: var(--vt-term-bg);
   font-family: var(--vt-mono);
   line-height: 1.48;
   overflow: auto;
 }
 
 .vt-term__frame {
+  --vt-term-min-fs: 0.625rem;
+  --vt-term-max-fs: clamp(0.875rem, calc(1.375rem - var(--vt-cols, 34) * 0.018rem), 1.25rem);
   font-size: clamp(
-    0.625rem,
-    calc(100cqi / max(14, var(--vt-cols, 34) * 0.64)),
-    0.875rem
+    var(--vt-term-min-fs),
+    calc(100cqi / max(14, var(--vt-cols, 34) * 0.62)),
+    var(--vt-term-max-fs)
   );
 }
 
+.vt-player:fullscreen .vt-term__frame,
+.vt-player[data-vt-expanded] .vt-term__frame {
+  --vt-term-max-fs: clamp(1.125rem, calc(1.5rem - var(--vt-cols, 34) * 0.014rem), 1.375rem);
+  font-size: clamp(
+    var(--vt-term-min-fs),
+    min(
+      calc(100cqi / max(14, var(--vt-cols, 34) * 0.62)),
+      calc(44dvh / (var(--vt-rows, 6) * 1.48 + 1.4))
+    ),
+    var(--vt-term-max-fs)
+  );
+}
+
+.vt-term__frame[data-view-kind="terminal"] {
+  width: fit-content;
+  min-width: 100%;
+}
+
 .vt-term__grid {
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.vt-term__cells {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1044,13 +1080,17 @@ html.no-js .vt-player .vt-inspector__item {
 }
 
 .vt-gfx-box__tag {
-  flex-shrink: 0;
-  padding: 0.05rem 0.25rem;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0.04rem 0.22rem;
   border-radius: 0.2rem;
   background: rgba(15, 20, 29, 0.82);
   color: #e2e8f0;
   font-family: var(--vt-mono);
-  font-size: 0.5625rem;
+  font-size: clamp(0.45rem, 0.65em, 0.625rem);
   font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
@@ -1272,14 +1312,16 @@ html.no-js .vt-player .vt-inspector__item {
 
 .vt-term__row {
   display: grid;
-  grid-template-columns: repeat(var(--vt-cols, 34), minmax(0, 1fr));
-  width: 100%;
+  grid-template-columns: repeat(var(--vt-cols, 34), 1ch);
+  width: calc(var(--vt-cols, 34) * 1ch);
 }
 
 .vt-cell {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 100%;
   min-width: 0;
   height: 1.48em;
   white-space: pre;
@@ -1310,35 +1352,52 @@ html.no-js .vt-player .vt-inspector__item {
 
 .vt-cell.is-ul-single {
   text-decoration: underline;
-  text-underline-offset: 0.16em;
+  text-underline-offset: 0.12em;
 }
 
 .vt-cell.is-ul-double {
   text-decoration: underline double;
-  text-underline-offset: 0.16em;
+  text-underline-offset: 0.12em;
 }
 
-.vt-cell.is-ul-curly {
-  text-decoration: underline wavy;
-  text-underline-offset: 0.16em;
-  text-decoration-thickness: 1.2px;
+.vt-cell.is-ul-curly::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: clamp(2px, 0.19em, 3px);
+  pointer-events: none;
+  background-color: var(--vt-ul-color, currentColor);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 4' preserveAspectRatio='none'%3E%3Cpath d='M-16 2Q-12 0-8 2T0 2T8 2T16 2T24 2T32 2' fill='none' stroke='%23000' stroke-width='1.25'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 4' preserveAspectRatio='none'%3E%3Cpath d='M-16 2Q-12 0-8 2T0 2T8 2T16 2T24 2T32 2' fill='none' stroke='%23000' stroke-width='1.25'/%3E%3C/svg%3E");
+  -webkit-mask-repeat: repeat-x;
+  mask-repeat: repeat-x;
+  -webkit-mask-size: 1ch 100%;
+  mask-size: 1ch 100%;
+  -webkit-mask-position: 0 0;
+  mask-position: 0 0;
 }
 
 .vt-cell.is-ul-dotted {
   text-decoration: underline dotted;
-  text-underline-offset: 0.16em;
+  text-underline-offset: 0.12em;
 }
 
 .vt-cell.is-ul-dashed {
   text-decoration: underline dashed;
-  text-underline-offset: 0.16em;
+  text-underline-offset: 0.12em;
 }
 
 a.vt-cell.is-link {
   color: #7dd3fc;
   text-decoration: underline dotted rgba(125, 211, 252, 0.85);
-  text-underline-offset: 0.16em;
+  text-underline-offset: 0.12em;
   cursor: pointer;
+}
+
+a.vt-cell.is-link.is-ul-curly {
+  text-decoration: none;
 }
 
 a.vt-cell.is-link:hover,
@@ -1860,6 +1919,16 @@ a.vt-cell.is-link:focus-visible,
     overflow: auto;
   }
 
+  .vt-player:fullscreen .vt-player__stage,
+  .vt-player[data-vt-expanded] .vt-player__stage {
+    overflow: hidden;
+  }
+
+  .vt-player:fullscreen .vt-term__body,
+  .vt-player[data-vt-expanded] .vt-term__body {
+    max-height: min(48dvh, 24rem);
+  }
+
   .vt-player__captions {
     height: auto;
     min-height: 0;
@@ -1998,12 +2067,12 @@ a.vt-cell.is-link:focus-visible,
       min-height: 0;
       max-height: none;
       padding: 0.45rem 0.55rem;
-      line-height: 1.35;
+      line-height: 1.4;
       overflow: auto;
     }
 
     .vt-cell {
-      height: 1.35em;
+      height: 1.4em;
     }
 
     .vt-player__captions {
