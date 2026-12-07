@@ -1,10 +1,21 @@
 # Changelog
 
-## libvt 0.0.1a8 (Yet to be released)
+## libvt 0.0.1a9 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a8 (2026-12-06)
+
+`libvt` 0.0.1a8 keeps cooked terminal echoes and output intact during large
+input bursts on Linux and macOS ({class}`~libvt.aio.PtySession`,
+{func}`~libvt.contrib.subprocess.open_terminal`, and
+{func}`~libvt.contrib.subprocess.run_terminal`), adds standalone runnable
+examples with cross-linked API signatures and compact module players across
+{doc}`api/index`, and ships a browseable {doc}`examples/index` directory
+with topic landing pages, recipe walkthroughs, and a scroll-synced output
+preview.
 
 ### Fixes
 

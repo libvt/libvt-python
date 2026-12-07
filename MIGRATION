@@ -3,7 +3,7 @@
 Migration and deprecation notes for `libvt` are recorded here; see
 {ref}`changelog` as well.
 
-`libvt` is in pre-alpha (`0.0.1a7`) and pre-1.0; pin `libvt>=0.0.1a7,<0.1` in
+`libvt` is in pre-alpha (`0.0.1a8`) and pre-1.0; pin `libvt>=0.0.1a8,<0.1` in
 downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 
 ---

@@ -5,7 +5,7 @@ parser, recorder, and POSIX PTY fixtures when
 [pytest](https://docs.pytest.org/en/stable/) is installed:
 
 ```console
-$ uv add --dev "libvt[pytest]>=0.0.1a7,<0.1"
+$ uv add --dev "libvt[pytest]>=0.0.1a8,<0.1"
 ```
 
 ## Quick start

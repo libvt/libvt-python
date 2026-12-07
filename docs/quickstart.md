@@ -10,25 +10,25 @@
 ## Installation
 
 ```console
-$ uv add "libvt>=0.0.1a7,<0.1"
+$ uv add "libvt>=0.0.1a8,<0.1"
 ```
 
 ```console
-$ pip install "libvt>=0.0.1a7,<0.1"
+$ pip install "libvt>=0.0.1a8,<0.1"
 ```
 
 Optional extras install the `pytest` fixture plugin (`libvt[pytest]`) or the
 `syrupy` `.ambr` adapter (`libvt[syrupy]`):
 
 ```console
-$ uv add --dev "libvt[pytest]>=0.0.1a7,<0.1"
+$ uv add --dev "libvt[pytest]>=0.0.1a8,<0.1"
 ```
 
 ```console
-$ uv add --dev "libvt[syrupy]>=0.0.1a7,<0.1"
+$ uv add --dev "libvt[syrupy]>=0.0.1a8,<0.1"
 ```
 
-`libvt` is in pre-alpha (`0.0.1a7`); pin `libvt>=0.0.1a7,<0.1` while the
+`libvt` is in pre-alpha (`0.0.1a8`); pin `libvt>=0.0.1a8,<0.1` while the
 package is pre-1.0.
 
 ## Reading screen state
