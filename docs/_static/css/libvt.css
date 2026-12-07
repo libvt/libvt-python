@@ -15,3 +15,28 @@
     font-style: normal;
   }
 }
+
+/* Restore Furo's <=82em TOC slide-over open state above gp-sphinx's
+ * @layer gp-sphinx `.toc-drawer { right: -18em }` rule. */
+@media (width <= 82em) {
+  #__toc:checked ~ .page .toc-drawer {
+    top: 0;
+    right: 0;
+  }
+}
+
+/* Allow the top announcement notice to wrap cleanly on narrow phones instead
+ * of clipping links behind an internal horizontal scrollbar. */
+@media (width <= 42em) {
+  .announcement {
+    height: auto;
+    min-height: var(--header-height);
+    overflow-x: visible;
+  }
+
+  .announcement-content {
+    white-space: normal;
+    line-height: 1.35;
+    padding: 0.45rem 0.75rem;
+  }
+}
