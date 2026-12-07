@@ -150,6 +150,26 @@
   background: transparent;
 }
 
+.vt-recipe-step-meta .vt-sig-link {
+  color: inherit;
+  text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+.vt-recipe-step-meta .vt-sig-link:hover,
+.vt-recipe-step-meta .vt-sig-link:focus-visible {
+  color: var(--color-brand-primary, #2757dd);
+  text-decoration-style: solid;
+  text-decoration-color: currentColor;
+}
+
+.vt-recipe-step-meta .vt-sig-link:focus-visible {
+  outline: 2px solid var(--color-brand-primary, #2757dd);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
 .vt-recipe-step-output {
   margin: 0.4rem 0 1.15rem;
 }

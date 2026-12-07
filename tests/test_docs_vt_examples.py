@@ -15,6 +15,7 @@ from docutils import nodes
 from docs._ext.vt_examples import (
     TOPICS,
     _on_html_page_context,
+    _resolve_step_meta_nodes,
     generate_examples_docs,
     render_recipe_markdown,
     resolve_recipe_meta,
@@ -126,7 +127,7 @@ def test_generate_examples_docs_hierarchy_idempotency_and_pruning(
     assert ":::{vt-player} walkthrough\n:recipe:\n:compact:\n:::" in walkthrough_md
     assert "## Complete runnable code" in walkthrough_md
     assert "## Step-by-step walkthrough" in walkthrough_md
-    assert 'data-vt-walkthrough-step="1"' in walkthrough_md
+    assert ":::{vt-step-meta} walkthrough 1" in walkthrough_md
     assert "## API reference" in walkthrough_md
     assert "{py:mod}`libvt`" in walkthrough_md
     assert "{py:obj}`libvt.terminal.Terminal`" in walkthrough_md
@@ -312,3 +313,67 @@ def test_render_recipe_and_frontpage_modes_and_html_context() -> None:
     assert front_match is not None
     front_urls = json.loads(front_match.group(1))
     assert "style-sgr-palette" in front_urls
+
+
+def test_step_meta_directive_links_autodoc_and_intersphinx_symbols() -> None:
+    """Verify walkthrough step-meta containers resolve autodoc & Python links."""
+
+    class _FakeBuilder:
+        format = "html"
+
+        @staticmethod
+        def get_target_uri(docname: str) -> str:
+            return f"{docname}/" if docname != "index" else ""
+
+    py_objects = {
+        "libvt.codec.explain": SimpleNamespace(
+            docname="api/codec",
+            node_id="libvt.codec.explain",
+            objtype="function",
+        ),
+        "libvt.codec.ExplainedSpan": SimpleNamespace(
+            docname="api/codec",
+            node_id="libvt.codec.ExplainedSpan",
+            objtype="class",
+        ),
+    }
+    intersphinx_inv = {
+        "py:class": {
+            "list": SimpleNamespace(
+                project_name="Python",
+                uri="https://docs.python.org/3/builtins/stdtypes.html#list",
+            ),
+        },
+    }
+    app = t.cast(
+        "t.Any",
+        SimpleNamespace(
+            env=SimpleNamespace(
+                domains={"py": SimpleNamespace(objects=py_objects)},
+                intersphinx_inventory=intersphinx_inv,
+            ),
+            builder=_FakeBuilder(),
+        ),
+    )
+
+    mount = nodes.container(classes=["vt-step-meta-mount"])
+    mount["vt_example_id"] = "render-strip-explain"
+    mount["vt_step_index"] = 1
+    mount["vt_fallback"] = "`explain(raw)` -> `list[ExplainedSpan]`"
+    tree = nodes.section()
+    tree += mount
+
+    _resolve_step_meta_nodes(
+        app,
+        t.cast("t.Any", tree),
+        "examples/parsing-styling/render-strip-explain",
+    )
+    rendered_nodes = list(tree.findall(nodes.raw))
+    assert len(rendered_nodes) == 1
+    rendered_html = rendered_nodes[0].astext()
+    assert 'data-vt-walkthrough-step="1"' in rendered_html
+    assert 'href="../../../api/codec/#libvt.codec.explain"' in rendered_html
+    assert 'href="../../../api/codec/#libvt.codec.ExplainedSpan"' in rendered_html
+    assert (
+        'href="https://docs.python.org/3/builtins/stdtypes.html#list"' in rendered_html
+    )

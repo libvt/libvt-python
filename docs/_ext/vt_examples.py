@@ -31,7 +31,16 @@ import typing as t
 import weakref
 from collections.abc import Mapping
 
-from docs._ext.vt_player import _render_step_view_html
+from docutils import nodes
+from sphinx.util.docutils import SphinxDirective
+
+from docs._ext.vt_player import (
+    _compute_doc_prefix_for_doc,
+    _enrich_store_for_sphinx,
+    _render_sig_runs_html,
+    _render_step_view_html,
+    _runs_from_json,
+)
 from docs._ext.vt_player_runner import (
     EXAMPLES_ROOT,
     ExampleSpec,
@@ -43,6 +52,8 @@ from docs._ext.vt_player_runner import (
 if t.TYPE_CHECKING:
     from sphinx.application import Sphinx
     from sphinx.util.typing import ExtensionMetadata
+
+    from docs._ext.vt_player_runner import CompiledStoreItem
 
 _GENERATED_MARKER = "<!-- generated: vt_examples -->"
 _RECIPE_DESC_MAX = 200
@@ -656,14 +667,9 @@ def render_recipe_markdown(
                 "",
                 step.caption,
                 "",
-                (
-                    '<div class="vt-recipe-step-meta" '
-                    f'data-vt-walkthrough-step="{step.index}">'
-                    f"<code>{html.escape(step.call)}</code>"
-                    '<span aria-hidden="true"> -&gt; </span>'
-                    f"<code>{html.escape(step.return_type)}</code>"
-                    "</div>"
-                ),
+                f":::{{vt-step-meta}} {spec.id} {step.index}",
+                f"`{step.call}` -> `{step.return_type}`",
+                ":::",
                 "",
             ]
         )
@@ -1265,9 +1271,133 @@ def _on_html_page_context(
             context["metatags"] = context.get("metatags", "") + _jsonld_script(jsonld)
 
 
+class VtStepMetaDirective(SphinxDirective):
+    """Deferred directive rendering a recipe step call/return signature."""
+
+    required_arguments = 2
+    final_argument_whitespace = False
+    has_content = True
+
+    def run(self) -> list[nodes.Node]:
+        """Emit a deferred container resolved after autodoc indexes populate."""
+        mount = nodes.container(classes=["vt-step-meta-mount"])
+        mount["vt_example_id"] = self.arguments[0].strip()
+        try:
+            mount["vt_step_index"] = int(self.arguments[1].strip())
+        except ValueError:
+            mount["vt_step_index"] = 0
+        mount["vt_fallback"] = " ".join(self.content).strip()
+        return [mount]
+
+
+def _resolve_step_meta_nodes(
+    app: Sphinx,
+    doctree: nodes.document,
+    docname: str,
+) -> None:
+    """Resolve ``vt-step-meta-mount`` nodes with autodoc & intersphinx links."""
+    mounts = [
+        node
+        for node in doctree.findall(nodes.container)
+        if "vt-step-meta-mount" in node.get("classes", [])
+    ]
+    if not mounts:
+        return
+
+    builder = getattr(app, "builder", None)
+    _manifest, items = _enrich_store_for_sphinx(app)
+    default_items: dict[str, CompiledStoreItem] = {}
+    for item in items:
+        if item.variant.default or item.spec.id not in default_items:
+            default_items[item.spec.id] = item
+
+    is_html = builder is not None and getattr(builder, "format", "") == "html"
+    doc_prefix = _compute_doc_prefix_for_doc(builder, docname) if is_html else ""
+
+    for mount in mounts:
+        ex_id = str(mount.get("vt_example_id", "")).strip()
+        step_index = int(mount.get("vt_step_index", 0))
+        fallback = str(mount.get("vt_fallback", "")).strip()
+
+        call_sig = ""
+        return_type = ""
+        call_refs = ()
+        ret_refs = ()
+        matched_item = default_items.get(ex_id)
+        if matched_item is not None:
+            raw_steps = matched_item.payload.get("steps")
+            if isinstance(raw_steps, list):
+                step_dict: object = (
+                    raw_steps[step_index] if 0 <= step_index < len(raw_steps) else None
+                )
+                if not isinstance(step_dict, Mapping) or (
+                    step_dict.get("index") != step_index
+                ):
+                    step_dict = next(
+                        (
+                            s
+                            for s in raw_steps
+                            if isinstance(s, Mapping) and s.get("index") == step_index
+                        ),
+                        None,
+                    )
+                if isinstance(step_dict, Mapping):
+                    call_sig = str(step_dict.get("call", ""))
+                    return_type = str(step_dict.get("returnType", ""))
+                    call_refs = _runs_from_json(step_dict.get("callRefs"))
+                    ret_refs = _runs_from_json(step_dict.get("returnTypeRefs"))
+
+        if not is_html:
+            if call_sig and return_type:
+                para = nodes.paragraph(
+                    "",
+                    "",
+                    nodes.literal("", call_sig),
+                    nodes.Text(" -> "),
+                    nodes.literal("", return_type),
+                )
+            else:
+                para = nodes.paragraph("", fallback)
+            mount.replace_self([para])
+            continue
+
+        if call_sig and return_type:
+            call_html = _render_sig_runs_html(
+                call_refs, call_sig, doc_prefix=doc_prefix
+            )
+            ret_html = _render_sig_runs_html(
+                ret_refs, return_type, doc_prefix=doc_prefix
+            )
+            inner_html = (
+                f"<code>{call_html}</code>"
+                '<span class="vt-recipe-step-meta__arrow" aria-hidden="true">'
+                " -&gt; </span>"
+                f"<code>{ret_html}</code>"
+            )
+        elif fallback and " -> " in fallback:
+            f_call, f_ret = fallback.split(" -> ", 1)
+            inner_html = (
+                f"<code>{html.escape(f_call.strip('` '))}</code>"
+                '<span class="vt-recipe-step-meta__arrow" aria-hidden="true">'
+                " -&gt; </span>"
+                f"<code>{html.escape(f_ret.strip('` '))}</code>"
+            )
+        else:
+            inner_html = f"<code>{html.escape(fallback)}</code>"
+
+        markup = (
+            '<div class="vt-recipe-step-meta" '
+            f'data-vt-walkthrough-step="{step_index}">'
+            f"{inner_html}</div>"
+        )
+        mount.replace_self([nodes.raw("", markup, format="html")])
+
+
 def setup(app: Sphinx) -> ExtensionMetadata:
-    """Register recipe generation and HTML context hooks with Sphinx."""
+    """Register recipe generation, directives, and HTML context hooks."""
+    app.add_directive("vt-step-meta", VtStepMetaDirective)
     app.connect("builder-inited", _on_builder_inited)
+    app.connect("doctree-resolved", _resolve_step_meta_nodes)
     app.connect("html-page-context", _on_html_page_context)
     return {
         "version": "0.1.0",
@@ -1280,6 +1410,7 @@ __all__ = [
     "TOPICS",
     "RecipeMeta",
     "TopicSpec",
+    "VtStepMetaDirective",
     "generate_examples_docs",
     "render_examples_index_markdown",
     "render_recipe_markdown",
