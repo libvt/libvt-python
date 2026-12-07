@@ -202,7 +202,13 @@
 }
 
 .vt-dir-filter__input:focus {
-  outline: 2px solid color-mix(in srgb, var(--color-brand-primary, #2757dd) 30%, transparent);
+  outline: none;
+  border-color: var(--color-brand-primary, #2757dd);
+}
+
+.vt-dir-filter__input:focus-visible {
+  outline: 2px solid var(--color-brand-primary, #2757dd);
+  outline-offset: 1px;
   border-color: var(--color-brand-primary, #2757dd);
 }
 
@@ -270,6 +276,11 @@
 .vt-recipe-aside__btn:hover:not(:disabled) {
   border-color: var(--color-brand-primary, #2757dd);
   color: var(--color-brand-primary, #2757dd);
+}
+
+.vt-recipe-aside__btn:focus-visible {
+  outline: 2px solid var(--color-brand-primary, #2757dd);
+  outline-offset: 2px;
 }
 
 .vt-recipe-aside__btn:disabled {

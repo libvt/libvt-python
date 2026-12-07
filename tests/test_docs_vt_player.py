@@ -1212,6 +1212,36 @@ def test_announcement_banner_hover_and_focus_css() -> None:
     assert ".announcement-content a:focus-visible {" in libvt_css
 
 
+def test_player_focus_rings_css() -> None:
+    """Verify accessible focus rings, picker active states, and stacking."""
+    css_dir = _REPO_ROOT / "docs" / "_static" / "css"
+
+    player_css = (css_dir / "vt-player.css").read_text(encoding="utf-8")
+    assert "--vt-border-strong:" in player_css
+    assert ".vt-picker__option.is-active {" in player_css
+    assert "box-shadow: inset 0 0 0 1.5px var(--vt-accent);" in player_css
+    stage_focus = (
+        ".vt-player__stage:focus-visible {\n"
+        "  outline: 2px solid var(--vt-accent);\n"
+        "  outline-offset: -2px;\n"
+        "}"
+    )
+    assert stage_focus in player_css
+    assert ".vt-code__step:focus-visible {" in player_css
+    assert ".vt-code__line:has(.vt-code__step:focus-visible)" in player_css
+    assert ".vt-code__step.is-current:focus-visible {" in player_css
+    link_row_focus = (
+        ".vt-term__row:has(> a.vt-cell.is-link:focus-visible) > a.vt-cell.is-link"
+    )
+    assert link_row_focus in player_css
+    assert "outline: 2px solid #7dd3fc;" in player_css
+    assert ".vt-trace > summary:focus-visible {" in player_css
+
+    examples_css = (css_dir / "vt-examples.css").read_text(encoding="utf-8")
+    assert ".vt-recipe-aside__btn:focus-visible {" in examples_css
+    assert ".vt-dir-filter__input:focus-visible {" in examples_css
+
+
 def test_floating_scrubber_tip_layout() -> None:
     """Verify scrubber tooltip floats inside ``.vt-controls__rail`` without shifting."""
     player_html = render_player_html(_compile_default("walkthrough").example)

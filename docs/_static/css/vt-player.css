@@ -23,6 +23,7 @@ html[data-vt-player-wide] .content,
   --vt-radius-sm: 0.25rem;
   --vt-border: var(--color-background-border, #e2e8f0);
   --vt-border-subtle: color-mix(in srgb, var(--vt-border) 65%, transparent);
+  --vt-border-strong: color-mix(in srgb, var(--vt-fg-muted) 42%, var(--vt-border));
   --vt-surface: var(--color-background-primary, #ffffff);
   --vt-surface-alt: var(--color-background-secondary, #f8fafc);
   --vt-surface-hover: var(--color-background-hover, #f1f5f9);
@@ -259,8 +260,6 @@ html.no-js .vt-player .vt-inspector__item {
 }
 
 .vt-picker__trigger:focus-visible,
-.vt-picker__input:focus-visible,
-.vt-picker__option:focus-visible,
 .vt-picker__close:focus-visible {
   outline: 2px solid var(--vt-accent);
   outline-offset: 2px;
@@ -459,13 +458,27 @@ html.no-js .vt-player .vt-inspector__item {
   transition: background-color 110ms ease;
 }
 
-.vt-picker__option:hover,
-.vt-picker__option.is-active {
+.vt-picker__option:hover {
   background: var(--vt-surface-hover);
+}
+
+.vt-picker__option:focus-visible {
+  outline: 2px solid var(--vt-accent);
+  outline-offset: -2px;
 }
 
 .vt-picker__option[aria-selected="true"] {
   background: color-mix(in srgb, var(--vt-accent) 10%, transparent);
+}
+
+.vt-picker__option.is-active {
+  background: var(--vt-surface-hover);
+  box-shadow: inset 0 0 0 1.5px var(--vt-accent);
+}
+
+.vt-picker__option[aria-selected="true"].is-active {
+  background: color-mix(in srgb, var(--vt-accent) 14%, var(--vt-surface-hover));
+  box-shadow: inset 0 0 0 1.5px var(--vt-accent);
 }
 
 .vt-picker__opt-text {
@@ -661,12 +674,14 @@ html.no-js .vt-player .vt-inspector__item {
 }
 
 .vt-btn:focus-visible,
-.vt-scrubber:focus-visible,
-.vt-code__step:focus-visible,
-.vt-single-toggle__btn:focus-visible,
-.vt-player__stage:focus-visible {
+.vt-single-toggle__btn:focus-visible {
   outline: 2px solid var(--vt-accent);
   outline-offset: 2px;
+}
+
+.vt-scrubber:focus-visible {
+  outline: 2px solid var(--vt-accent);
+  outline-offset: 1px;
 }
 
 .vt-btn[aria-pressed="true"] {
@@ -704,6 +719,11 @@ html.no-js .vt-player .vt-inspector__item {
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   outline: none;
+}
+
+.vt-player__stage:focus-visible {
+  outline: 2px solid var(--vt-accent);
+  outline-offset: -2px;
 }
 
 .vt-player[data-vt-recipe] [data-vt-toggle-preview] {
@@ -815,7 +835,7 @@ html.no-js .vt-player .vt-inspector__item {
   transition: opacity 140ms ease, background-color 120ms ease;
 }
 
-.vt-code.is-stepping .vt-code__line:not(.is-current):not(.is-line-hover) {
+.vt-code.is-stepping .vt-code__line:not(.is-current):not(.is-line-hover):not(:has(.vt-code__step:focus-visible)) {
   opacity: 0.78;
 }
 
@@ -849,6 +869,15 @@ html.no-js .vt-player .vt-inspector__item {
 .vt-code__line.is-current .vt-code__gutter {
   background: color-mix(in srgb, var(--vt-accent) var(--vt-tint-current), var(--vt-code-bg));
   box-shadow: inset 2px 0 0 var(--vt-accent);
+}
+
+.vt-code__line:has(.vt-code__step:focus-visible) {
+  position: relative;
+  z-index: 4;
+}
+
+.vt-code__line:has(.vt-code__step:focus-visible) .vt-code__gutter {
+  z-index: 4;
 }
 
 .vt-code__ln {
@@ -896,6 +925,19 @@ html.no-js .vt-player .vt-inspector__item {
   border-color: var(--vt-accent);
   background: var(--vt-accent);
   color: #ffffff;
+}
+
+.vt-code__step:focus-visible {
+  position: relative;
+  z-index: 3;
+  outline: 2px solid var(--vt-accent);
+  outline-offset: 0;
+}
+
+.vt-code__step.is-current:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--vt-surface);
+  outline: 2px solid var(--vt-accent);
+  outline-offset: 1px;
 }
 
 .vt-code__src {
@@ -1402,11 +1444,19 @@ a.vt-cell.is-link.is-ul-curly {
 
 a.vt-cell.is-link:hover,
 a.vt-cell.is-link:focus-visible,
-.vt-term__row:has(> a.vt-cell.is-link:hover) > a.vt-cell.is-link {
+.vt-term__row:has(> a.vt-cell.is-link:hover) > a.vt-cell.is-link,
+.vt-term__row:has(> a.vt-cell.is-link:focus-visible) > a.vt-cell.is-link {
   color: #bae6fd;
   background: rgba(56, 189, 248, 0.2);
   text-decoration: underline solid #bae6fd;
-  outline: none;
+}
+
+a.vt-cell.is-link:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid #7dd3fc;
+  outline-offset: -1px;
+  border-radius: 2px;
 }
 
 .vt-cell.is-cursor {
@@ -1590,6 +1640,12 @@ a.vt-cell.is-link:focus-visible,
   color: var(--vt-fg-muted);
   cursor: pointer;
   user-select: none;
+}
+
+.vt-trace > summary:focus-visible {
+  outline: 2px solid var(--vt-accent);
+  outline-offset: 2px;
+  border-radius: var(--vt-radius-sm);
 }
 
 .vt-trace__list {
