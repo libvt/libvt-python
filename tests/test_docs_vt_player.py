@@ -1258,3 +1258,214 @@ def test_floating_scrubber_tip_layout() -> None:
 
     js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
     assert 'tipEl.style.setProperty("--vt-tip-x"' in js_text
+
+
+def _decode_png_rgba_for_test(data_uri: str) -> tuple[int, int, bytes]:
+    """Decode a ``data:image/png;base64,...`` URI into ``(width, height, rgba)``."""
+    import base64
+    import struct
+    import zlib
+
+    prefix = "data:image/png;base64,"
+    assert data_uri.startswith(prefix)
+    b64_part = data_uri[len(prefix) :]
+    assert b64_part.startswith("iVBORw0KGgo")
+    raw = base64.b64decode(b64_part)
+    assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+    pos = 8
+    width = 0
+    height = 0
+    idat_chunks: list[bytes] = []
+    while pos < len(raw):
+        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+        payload = raw[pos + 8 : pos + 8 + length]
+        crc_expected = struct.unpack(">I", raw[pos + 8 + length : pos + 12 + length])[0]
+        assert (zlib.crc32(ctype + payload) & 0xFFFFFFFF) == crc_expected
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, comp, flt, inter = struct.unpack(
+                ">IIBBBBB", payload
+            )
+            assert (bit_depth, color_type, comp, flt, inter) == (8, 6, 0, 0, 0)
+        elif ctype == b"IDAT":
+            idat_chunks.append(payload)
+        elif ctype == b"IEND":
+            break
+        pos += 12 + length
+    scanlines = zlib.decompress(b"".join(idat_chunks))
+    stride = width * 4
+    out = bytearray()
+    for y in range(height):
+        row_start = y * (stride + 1)
+        assert scanlines[row_start] == 0
+        out.extend(scanlines[row_start + 1 : row_start + 1 + stride])
+    return width, height, bytes(out)
+
+
+def test_png_graphics_decoder_and_schema_v1() -> None:
+    """Verify Kitty/SIXEL pure-Python PNG encoding and Schema v1 validation."""
+    import base64
+    import zlib
+
+    from docs._ext.vt_player_graphics import (
+        CapturedWire,
+        normalize_graphics,
+        render_wire_png_data_uri,
+    )
+    from docs._ext.vt_player_schema import (
+        GraphicsBox,
+        has_pydantic,
+        validate_example_payload_dict,
+        validate_with_pydantic,
+    )
+
+    def _decode_kitty_to_png_data_uri(
+        wire_b64: str,
+        *,
+        width_px: int,
+        height_px: int,
+        fmt: int,
+        compressed: bool,
+    ) -> tuple[str, int, int]:
+        return render_wire_png_data_uri(
+            CapturedWire(
+                protocol="kitty",
+                width_px=width_px,
+                height_px=height_px,
+                wire=wire_b64,
+                wire_format=fmt,
+                wire_compressed=compressed,
+            )
+        )
+
+    def _decode_sixel_to_png_data_uri(payload: bytes) -> tuple[str, int, int]:
+        return render_wire_png_data_uri(
+            CapturedWire(
+                protocol="sixel",
+                width_px=0,
+                height_px=0,
+                wire=payload.decode("latin1"),
+            )
+        )
+
+    # 1. Kitty f=24 RGB + o=z zlib compression
+    rgb_raw = bytes([10, 20, 30, 40, 50, 60])
+    uri_24, w24, h24 = _decode_kitty_to_png_data_uri(
+        base64.b64encode(zlib.compress(rgb_raw)).decode("ascii"),
+        width_px=2,
+        height_px=1,
+        fmt=24,
+        compressed=True,
+    )
+    assert (w24, h24) == (2, 1)
+    dw, dh, rgba = _decode_png_rgba_for_test(uri_24)
+    assert (dw, dh) == (2, 1)
+    assert rgba == bytes([10, 20, 30, 255, 40, 50, 60, 255])
+
+    # 2. Kitty f=32 RGBA
+    rgba_raw = bytes([1, 2, 3, 128, 4, 5, 6, 255])
+    uri_32, w32, h32 = _decode_kitty_to_png_data_uri(
+        base64.b64encode(rgba_raw).decode("ascii"),
+        width_px=1,
+        height_px=2,
+        fmt=32,
+        compressed=False,
+    )
+    assert (w32, h32) == (1, 2)
+    assert _decode_png_rgba_for_test(uri_32) == (1, 2, rgba_raw)
+
+    # 3. Kitty f=8 grayscale
+    uri_8, w8, h8 = _decode_kitty_to_png_data_uri(
+        base64.b64encode(bytes([0, 200])).decode("ascii"),
+        width_px=2,
+        height_px=1,
+        fmt=8,
+        compressed=False,
+    )
+    assert (w8, h8) == (2, 1)
+    assert _decode_png_rgba_for_test(uri_8) == (
+        2,
+        1,
+        bytes([0, 0, 0, 255, 200, 200, 200, 255]),
+    )
+
+    # 4. Kitty f=100 PNG passthrough (auto-detects dimensions from IHDR)
+    png_raw = base64.b64decode(uri_32.split(",", 1)[1])
+    uri_100, w100, h100 = _decode_kitty_to_png_data_uri(
+        base64.b64encode(zlib.compress(png_raw)).decode("ascii"),
+        width_px=0,
+        height_px=0,
+        fmt=100,
+        compressed=True,
+    )
+    assert (w100, h100) == (1, 2)
+    assert _decode_png_rgba_for_test(uri_100) == (1, 2, rgba_raw)
+
+    # 5. SIXEL decoder: raster dims, RGB palette, repeat !Pn<c>, CR ($), LF (-)
+    sixel_payload = b'"1;1;4;14#1;2;100;0;0#2;2;0;100;0#1!2~#2!2@$#2!1?-#1!4@'
+    uri_sx, wsx, hsx = _decode_sixel_to_png_data_uri(sixel_payload)
+    assert (wsx, hsx) == (4, 14)
+    sw, sh, srgba = _decode_png_rgba_for_test(uri_sx)
+    assert (sw, sh) == (4, 14)
+    # Row 0: col 0 red (255,0,0,255) (not overwritten by '?' on CR),
+    # col 2 green (0,255,0,255)
+    assert tuple(srgba[0:4]) == (255, 0, 0, 255)
+    assert tuple(srgba[8:12]) == (0, 255, 0, 255)
+    # Row 6 (second band '-' with '@' bit 0 set for all 4 cols): red
+    row6_off = 6 * 4 * 4
+    assert tuple(srgba[row6_off : row6_off + 4]) == (255, 0, 0, 255)
+    # Row 13 (unset in 14px raster): transparent
+    row13_off = 13 * 4 * 4
+    assert tuple(srgba[row13_off : row13_off + 4]) == (0, 0, 0, 0)
+
+    # 6. Compiled graphics-placements payload & Schema v1 validation
+    cv = _compile_default("graphics-placements")
+    last_step = cv.example.steps[-1]
+    assert len(last_step.frame.graphics) >= 2
+    for gbox in last_step.frame.graphics:
+        assert gbox.image_data_uri.startswith("data:image/png;base64,iVBORw0KGgo")
+        assert gbox.width_px > 0 and gbox.height_px > 0
+        d = gbox.to_dict()
+        assert "wire" not in d
+        assert d["imageDataUri"] == gbox.image_data_uri
+
+    # Dict normalization preserves imageDataUri and zIndex
+    norm = normalize_graphics(
+        [
+            {
+                "id": 3,
+                "protocol": "kitty",
+                "row": 1,
+                "col": 2,
+                "rows": 2,
+                "cols": 4,
+                "zIndex": -1,
+                "widthPx": 1,
+                "heightPx": 2,
+                "imageDataUri": uri_32,
+            }
+        ]
+    )
+    assert norm == (
+        GraphicsBox(
+            placement_id=3,
+            protocol="kitty",
+            row=1,
+            col=2,
+            rows=2,
+            cols=4,
+            z_index=-1,
+            width_px=1,
+            height_px=2,
+            image_data_uri=uri_32,
+        ),
+    )
+
+    validate_example_payload_dict(cv.payload)
+    if has_pydantic():
+        manifest, _items = compile_all()
+        validate_with_pydantic(manifest, [cv.payload])
+
+    bad_payload = json.loads(json.dumps(cv.payload))
+    bad_payload["steps"][-1]["view"]["graphics"][0]["imageDataUri"] = 123
+    with pytest.raises(ValueError, match="imageDataUri"):
+        validate_example_payload_dict(bad_payload)

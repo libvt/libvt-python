@@ -29,13 +29,13 @@ from pygments.formatters.html import HtmlFormatter
 from pygments.lexers.data import JsonLexer
 from pygments.lexers.python import PythonLexer
 
+from docs._ext.vt_player_graphics import capture_graphics_wires, normalize_graphics
 from docs._ext.vt_player_schema import (
     ICONS,
     SCHEMA_VERSION,
     DemoExample,
     DemoStep,
     DemoVariant,
-    GraphicsBox,
     TerminalFrame,
     capture_terminal_frame,
     encode_terminal_view,
@@ -409,49 +409,6 @@ def _normalize_inspect_coords(raw: object) -> tuple[tuple[int, int], ...]:
         else:
             msg = f"invalid inspect coordinate {item!r}"
             raise ValueError(msg)
-    return tuple(out)
-
-
-def _normalize_graphics(raw: object) -> tuple[GraphicsBox, ...]:
-    if not raw:
-        return ()
-    out: list[GraphicsBox] = []
-    for idx, item in enumerate(t.cast("t.Iterable[object]", raw), start=1):
-        if isinstance(item, GraphicsBox):
-            out.append(item)
-        elif isinstance(item, dict):
-            proto = str(item.get("protocol", "kitty"))
-            lit_proto: t.Literal["sixel", "kitty"] = (
-                "sixel" if proto == "sixel" else "kitty"
-            )
-            out.append(
-                GraphicsBox(
-                    placement_id=int(item.get("id", idx)),
-                    protocol=lit_proto,
-                    row=int(item.get("row", 0)),
-                    col=int(item.get("col", 0)),
-                    rows=int(item.get("rows", 1)),
-                    cols=int(item.get("cols", 1)),
-                    label=str(item.get("label", "")),
-                )
-            )
-        else:
-            # Duck-type libvt.graphics.ImagePlacement (placement_id, abs_row, col, ...)
-            proto_attr = getattr(getattr(item, "protocol", None), "value", None)
-            if proto_attr is None:
-                proto_attr = str(getattr(item, "protocol", "kitty")).lower()
-            lit_proto = "sixel" if "sixel" in str(proto_attr) else "kitty"
-            out.append(
-                GraphicsBox(
-                    placement_id=int(getattr(item, "placement_id", idx)),
-                    protocol=lit_proto,
-                    row=int(getattr(item, "abs_row", getattr(item, "origin_row", 0))),
-                    col=int(getattr(item, "col", getattr(item, "origin_col", 0))),
-                    rows=int(getattr(item, "rows", 1)),
-                    cols=int(getattr(item, "cols", 1)),
-                    label=f"#{getattr(item, 'image_id', idx)} {lit_proto.upper()}",
-                )
-            )
     return tuple(out)
 
 
@@ -1035,110 +992,116 @@ def _execute_and_compile(
         {"symbols": {}, "var_types": {}, "expr_types": {}}
     ]
 
-    for step_idx, block in enumerate(blocks, start=1):
-        step_src = "\n".join(source.splitlines()[block.start_line - 1 : block.end_line])
-        # Shift AST line numbers cleanly just in case tracebacks occur
-        tree = ast.parse(step_src, filename=origin, mode="exec")
-        ast.increment_lineno(tree, block.start_line - 1)
-        exec(compile(tree, origin, "exec"), ns, ns)  # noqa: S102
-
-        tip = str(
-            _eval_literal_kw(
-                block.step_kw.get("tip"), default=f"Step {step_idx}", origin=origin
+    with capture_graphics_wires() as tap_reg:
+        for step_idx, block in enumerate(blocks, start=1):
+            step_src = "\n".join(
+                source.splitlines()[block.start_line - 1 : block.end_line]
             )
-        )
-        caption = str(
-            _eval_literal_kw(block.step_kw.get("caption"), default=tip, origin=origin)
-        )
-        call_sig = str(
-            _eval_literal_kw(
-                block.step_kw.get("call"),
-                default=step_src.splitlines()[-1].strip(),
-                origin=origin,
-            )
-        )
-        ret_type = str(
-            _eval_literal_kw(
-                block.step_kw.get("returns"), default="None", origin=origin
-            )
-        )
-        step_hints_list.append(_extract_step_symbol_hints(ns, call_sig))
+            # Shift AST line numbers cleanly just in case tracebacks occur
+            tree = ast.parse(step_src, filename=origin, mode="exec")
+            ast.increment_lineno(tree, block.start_line - 1)
+            exec(compile(tree, origin, "exec"), ns, ns)  # noqa: S102
 
-        cap = block.capture_kw
-        trace_raw = _eval_expr_in_ns(cap.get("trace"), ns, default=None)
-        vt_trace: tuple[tuple[str, str, str], ...] = ()
-        if isinstance(trace_raw, (bytes, bytearray, memoryview)):
-            vt_trace = tuple(
-                (tok.kind, tok.mnemonic, tok.summary)
-                for tok in explain(bytes(trace_raw))
+            tip = str(
+                _eval_literal_kw(
+                    block.step_kw.get("tip"), default=f"Step {step_idx}", origin=origin
+                )
             )
-        elif isinstance(trace_raw, str):
-            vt_trace = tuple(
-                (tok.kind, tok.mnemonic, tok.summary)
-                for tok in explain(trace_raw.encode("utf-8"))
+            caption = str(
+                _eval_literal_kw(
+                    block.step_kw.get("caption"), default=tip, origin=origin
+                )
+            )
+            call_sig = str(
+                _eval_literal_kw(
+                    block.step_kw.get("call"),
+                    default=step_src.splitlines()[-1].strip(),
+                    origin=origin,
+                )
+            )
+            ret_type = str(
+                _eval_literal_kw(
+                    block.step_kw.get("returns"), default="None", origin=origin
+                )
+            )
+            step_hints_list.append(_extract_step_symbol_hints(ns, call_sig))
+
+            cap = block.capture_kw
+            trace_raw = _eval_expr_in_ns(cap.get("trace"), ns, default=None)
+            vt_trace: tuple[tuple[str, str, str], ...] = ()
+            if isinstance(trace_raw, (bytes, bytearray, memoryview)):
+                vt_trace = tuple(
+                    (tok.kind, tok.mnemonic, tok.summary)
+                    for tok in explain(bytes(trace_raw))
+                )
+            elif isinstance(trace_raw, str):
+                vt_trace = tuple(
+                    (tok.kind, tok.mnemonic, tok.summary)
+                    for tok in explain(trace_raw.encode("utf-8"))
+                )
+
+            target_obj = _eval_expr_in_ns(cap.get("target"), ns, default=None)
+            step_rows = int(
+                t.cast("int", _eval_expr_in_ns(cap.get("rows"), ns, default=rows))
+            )
+            step_cols = int(
+                t.cast("int", _eval_expr_in_ns(cap.get("cols"), ns, default=cols))
+            )
+            if isinstance(target_obj, (Terminal, Snapshot, RegionView)):
+                step_rows, step_cols = target_obj.rows, target_obj.cols
+
+            inspect_cells = _normalize_inspect_coords(
+                _eval_expr_in_ns(cap.get("inspect"), ns, default=None)
+            )
+            graphics_boxes = normalize_graphics(
+                _eval_expr_in_ns(cap.get("graphics"), ns, default=None),
+                tap_registry=tap_reg,
             )
 
-        target_obj = _eval_expr_in_ns(cap.get("target"), ns, default=None)
-        step_rows = int(
-            t.cast("int", _eval_expr_in_ns(cap.get("rows"), ns, default=rows))
-        )
-        step_cols = int(
-            t.cast("int", _eval_expr_in_ns(cap.get("cols"), ns, default=cols))
-        )
-        if isinstance(target_obj, (Terminal, Snapshot, RegionView)):
-            step_rows, step_cols = target_obj.rows, target_obj.cols
-
-        inspect_cells = _normalize_inspect_coords(
-            _eval_expr_in_ns(cap.get("inspect"), ns, default=None)
-        )
-        graphics_boxes = _normalize_graphics(
-            _eval_expr_in_ns(cap.get("graphics"), ns, default=None)
-        )
-
-        frame = capture_terminal_frame(
-            t.cast("Terminal | Snapshot | RegionView | None", target_obj),
-            step=step_idx,
-            rows=step_rows,
-            cols=step_cols,
-            inspect_cells=inspect_cells,
-            graphics=graphics_boxes,
-        )
-
-        view_kind = str(_eval_expr_in_ns(cap.get("view"), ns, default="terminal"))
-        if view_kind == "diff":
-            view_dict = _build_diff_view(
-                cap,
-                ns,
-                step_idx=step_idx,
-                target_obj=target_obj,
-                encode_view=_build_terminal_step_view,
+            frame = capture_terminal_frame(
+                t.cast("Terminal | Snapshot | RegionView | None", target_obj),
+                step=step_idx,
+                rows=step_rows,
+                cols=step_cols,
+                inspect_cells=inspect_cells,
+                graphics=graphics_boxes,
             )
-        elif view_kind == "bytes":
-            view_dict = _build_bytes_view(cap, ns, tip=tip, vt_trace=vt_trace)
-        elif view_kind == "events":
-            view_dict = _build_events_view(cap, ns, tip=tip)
-        else:
-            view_dict = _build_terminal_step_view(frame)
 
-        result_val = _json_safe(
-            _eval_expr_in_ns(cap.get("result"), ns, default={"ok": True})
-        )
-        result_json_str = _format_compact_json(result_val)
-        steps_list.append(
-            DemoStep(
-                index=step_idx,
-                lines=(block.start_line, block.end_line),
-                call=call_sig,
-                return_type=ret_type,
-                short_tip=tip,
-                caption=caption,
-                result_json=result_json_str,
-                vt_trace=vt_trace,
-                frame=frame,
-                view_dict=view_dict,
-                result_value=result_val,
+            view_kind = str(_eval_expr_in_ns(cap.get("view"), ns, default="terminal"))
+            if view_kind == "diff":
+                view_dict = _build_diff_view(
+                    cap,
+                    ns,
+                    step_idx=step_idx,
+                    target_obj=target_obj,
+                    encode_view=_build_terminal_step_view,
+                )
+            elif view_kind == "bytes":
+                view_dict = _build_bytes_view(cap, ns, tip=tip, vt_trace=vt_trace)
+            elif view_kind == "events":
+                view_dict = _build_events_view(cap, ns, tip=tip)
+            else:
+                view_dict = _build_terminal_step_view(frame)
+
+            result_val = _json_safe(
+                _eval_expr_in_ns(cap.get("result"), ns, default={"ok": True})
             )
-        )
+            result_json_str = _format_compact_json(result_val)
+            steps_list.append(
+                DemoStep(
+                    index=step_idx,
+                    lines=(block.start_line, block.end_line),
+                    call=call_sig,
+                    return_type=ret_type,
+                    short_tip=tip,
+                    caption=caption,
+                    result_json=result_json_str,
+                    vt_trace=vt_trace,
+                    frame=frame,
+                    view_dict=view_dict,
+                    result_value=result_val,
+                )
+            )
 
     code_lines = highlight_python_lines(source)
     steps_payload: list[dict[str, object]] = []
