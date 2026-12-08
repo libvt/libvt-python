@@ -45,7 +45,7 @@ watch-test:
 # Build documentation
 [group: 'docs']
 build-docs:
-    just -f docs/justfile html
+    uv run sphinx-build -W -b html docs docs/_build/html
 
 # Serve documentation
 [group: 'docs']

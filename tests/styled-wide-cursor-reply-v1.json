@@ -1,0 +1,35 @@
+{
+  "id": "styled-wide-cursor-reply/v1",
+  "size": {
+    "rows": 2,
+    "cols": 8
+  },
+  "input_hex": [
+    "1b5b31",
+    "6de7",
+    "95",
+    "8c211b",
+    "5b306d1b5b36",
+    "6e"
+  ],
+  "expect": {
+    "lines": [
+      "界!",
+      ""
+    ],
+    "widths": [
+      2,
+      0,
+      1
+    ],
+    "cursor": [
+      0,
+      3
+    ],
+    "bold_columns": [
+      0,
+      2
+    ],
+    "reply_hex": "1b5b313b3452"
+  }
+}

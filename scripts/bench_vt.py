@@ -12,6 +12,7 @@ import typing as t
 from dataclasses import asdict, dataclass
 
 import libvt
+from libvt import _properties
 
 STAT_LABELS: tuple[str, ...] = (
     "n",
@@ -174,8 +175,8 @@ def run_benchmarks(
     batch = frame * 16
     results: list[WorkloadResult] = [
         _measure(
-            "reload-metadata",
-            lambda: importlib.reload(libvt.__about__),  # type: ignore[attr-defined]
+            "reload-unicode-table",
+            lambda: importlib.reload(_properties),
             bytes_per_op=0,
             warmup=warmup,
             runs=runs,
@@ -243,10 +244,8 @@ def main(argv: t.Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     results = run_benchmarks(warmup=args.warmup, runs=args.runs)
     if args.output_format == "json":
-        from libvt.__about__ import __package_name__
-
         payload = {
-            "package": __package_name__,
+            "package": libvt.__name__,
             "version": libvt.__version__,
             "workloads": [asdict(item) for item in results],
         }

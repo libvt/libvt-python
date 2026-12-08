@@ -7,7 +7,7 @@ import pathlib
 import pytest
 
 import libvt
-from libvt.config import Profile, ScreenBehavior
+from libvt.config import Config, Profile, ScreenBehavior
 from tests._ghostty_vt import (
     GhosttyVtSession,
     RecordedTrace,
@@ -78,12 +78,15 @@ def test_recorded_jsonl_corpus_prefix_determinism() -> None:
 
     # Verify exact FIFO scrollback eviction on libvt (Ghostty prunes by whole page).
     evict = next(t for t in traces if t.name == "scrollback_eviction_order")
-    term = libvt.Terminal(rows=evict.rows, cols=evict.cols, scrollback=evict.scrollback)
+    term = libvt.Terminal(
+        rows=evict.rows, cols=evict.cols, config=Config(scrollback=evict.scrollback)
+    )
     for step in evict.steps:
         if step.kind == "write":
             term.feed(step.data)
-    assert tuple(row.text for row in term.snapshot().history) == ("r2", "r3", "r4")
-    assert term.lines == ("r5", "r6")
+    frame = term.frame
+    assert tuple(row.text for row in frame.history) == ("r2", "r3", "r4")
+    assert frame.lines == ("r5", "r6")
 
 
 def test_jsonl_trace_loader_rejects_malformed_records(tmp_path: pathlib.Path) -> None:
@@ -200,7 +203,7 @@ def test_ghostty_keeps_written_spaces_separate_from_unused_cells() -> None:
 
 @pytest.mark.ghostty
 def test_ghostty_alt_screen_cursor_preservation_matches_profile_option() -> None:
-    """Profile ``alternate_entry_preserves_cursor`` matches Ghostty ``?1049h``."""
+    """Profile ``preserve_alternate_cursor`` matches Ghostty ``?1049h``."""
     library = load_optional_ghostty_vt()
     if library is None:
         pytest.skip("LIBGHOSTTY_VT_PATH is not set")
@@ -209,7 +212,7 @@ def test_ghostty_alt_screen_cursor_preservation_matches_profile_option() -> None
         name="alt_screen_preserve_cursor",
         rows=3,
         cols=10,
-        profile=Profile(screen=ScreenBehavior(alternate_entry_preserves_cursor=True)),
+        profile=Profile(screen=ScreenBehavior(preserve_alternate_cursor=True)),
         steps=(
             TraceStep(kind="write", data=b"MAIN1\r\nMAIN2"),
             TraceStep(kind="checkpoint"),
@@ -221,8 +224,10 @@ def test_ghostty_alt_screen_cursor_preservation_matches_profile_option() -> None
     )
     assert_ghostty_differential_parity(library, trace, chunk_sizes=(None, 1))
 
-    # DEFAULT_PROFILE intentionally homes the alternate screen cursor on ?1049h.
+    # The default profile intentionally homes the alternate screen cursor on ?1049h.
     default_vt = libvt.Terminal(rows=3, cols=10)
     default_vt.feed(b"MAIN1\r\nMAIN2\x1b[?1049hALT1")
-    assert default_vt.lines == ("ALT1", "", "")
-    assert (default_vt.cursor.row, default_vt.cursor.col) == (0, 4)
+    default_frame = default_vt.frame
+    assert default_frame.lines == ("ALT1", "", "")
+    assert default_frame.cursor is not None
+    assert (default_frame.cursor.row, default_frame.cursor.col) == (0, 4)
