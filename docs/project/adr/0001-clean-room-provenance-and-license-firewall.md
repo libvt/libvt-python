@@ -8,17 +8,22 @@ Accepted. 2026-11-21.
 
 ## Context
 
-`libtmux` (`>= 3.11`), `tmuxp` (`>= 3.11`), and Python terminal test suites
-need an in-memory virtual terminal emulator and streaming VT parser without
-copyleft license obligations (`tmux-python/libtmux#886`). Existing pure-Python
-and GTK terminal libraries carry copyleft terms (`pyte` under `LGPL-3.0`,
-`libvte` under `LGPL-3.0`, and `asciinema`'s virtual terminal engine under
-`GPL-3.0-or-later`) and omit contemporary terminal extensions used by `tmux`
-and modern TUIs: DEC mode `?2026` synchronized output, DEC mode `?2027`
-Unicode grapheme clustering, ITU T.416 colon-delimited `SGR` subparameters
-(`4:3`, `38:2::R:G:B`, `58:2::R:G:B`), `OSC 8` hyperlinks, `OSC 133` semantic
-shell prompts, `OSC 7501` program status, Kitty keyboard stacks (`CSI u`), and
-`SIXEL` / Kitty graphics placement and erase tracking.
+Python terminal tests, including those in `libtmux` and `tmuxp`, need a
+streaming parser and an in-memory terminal they can redistribute under
+permissive terms ([libtmux issue 886](https://github.com/tmux-python/libtmux/issues/886)).
+The alternatives considered included the LGPL-3.0 projects `pyte` and
+`libvte`, and asciinema’s GPL-3.0-or-later VT engine.
+
+The tests also need to observe what a terminal does with modern sequences.
+
+- [Redraws](../../topics/publications.rst) use synchronized output (`?2026`).
+  Unicode grapheme mode (`?2027`) governs how characters occupy grid cells.
+- [The parser](../../topics/parsing.rst) preserves colon-delimited SGR
+  subparameters such as `4:3`, `38:2::R:G:B`, and `58:2::R:G:B`.
+- Applications send hyperlinks (`OSC 8`), shell prompts (`OSC 133`),
+  program status (`OSC 7501`), and [keyboard modes](../../topics/input.rst)
+  (`CSI u`). [Graphics](../../topics/graphics.rst) need placement and erase
+  tracking for SIXEL and Kitty images.
 
 Three packaging and runtime constraints govern the package boundary:
 
