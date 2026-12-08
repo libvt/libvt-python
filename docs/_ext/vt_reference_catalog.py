@@ -160,7 +160,12 @@ MODULES = {
     ),
     "backends": Module(
         "Native backends",
-        {"Choose a transport": "probe BackendInfo Feature Backend PosixPty ConPty"},
+        {
+            "Choose a transport": (
+                "probe clean_environment canonical_line BackendInfo Feature Backend "
+                "PosixPty ConPty"
+            )
+        },
     ),
     "contrib.tmux": Module(
         "Address tmux panes and windows",
@@ -184,6 +189,7 @@ MODULES = {
                 "assert_screen assert_box Actual CursorExpectation"
             ),
             "Compare snapshots": "golden Golden diff path_mask",
+            "Drive a scripted guest": "ScriptedTransport",
             "Format a failure": (
                 "vt_screen VtScreenView serialize_vt_snapshot format_screen_box "
                 "format_vt_diff_lines format_flight_recorder"

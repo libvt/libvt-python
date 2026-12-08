@@ -16,7 +16,7 @@ import zlib
 from collections import abc
 from dataclasses import dataclass
 
-from . import _notifications, events, parser
+from . import _clipboard, _notifications, events, parser
 from ._buffers import wire_bytes
 from .config import (
     _DEFAULT_CONFIG,
@@ -775,9 +775,9 @@ class Terminal:
             current = self._pubs.remember(self._frame)
         return changes(baseline, current, revision)
 
-    def open_view(self) -> View:
+    def open_view(self, *, overscan: int = 0) -> View:
         """Create an independent scroll position and renderer baseline."""
-        return View(self, _buffers=self._published_buffers)
+        return View(self, overscan=overscan, _buffers=self._published_buffers)
 
     def _published_buffers(self) -> tuple[Frame, tuple[Row, ...]]:
         with self._pubs.condition:
@@ -1810,17 +1810,7 @@ class Terminal:
             if sel is None:
                 return
             if value == b"?":
-                if policy.clipboard_read == "ask" and self._on_event:
-                    if not self._config.limits._within(
-                        "max_pending_requests", len(self._requests) + 1
-                    ):
-                        self._diag("limit", "outstanding clipboard decisions")
-                        return
-                    request = events.ClipboardRead(
-                        sel, self._request_owner or self._answer
-                    )
-                    self._requests.add(request)
-                    self._emit(request)
+                self._clipboard_read(sel, None)
             elif policy.clipboard_write:
                 try:
                     decoded = base64.b64decode(value)
@@ -1832,6 +1822,10 @@ class Terminal:
                 self._emit(
                     events.ClipboardWrite(sel, decoded.decode("utf-8", "replace"))
                 )
+        elif code == 5522:
+            query = _clipboard.mime_read(data)
+            if query is not None:
+                self._clipboard_read(query.selection, query)
         elif code in (10, 11, 12, 4, 104, 110, 111, 112):
             self._color(code, text, a.terminator)
         elif code in (133, 633):
@@ -1888,20 +1882,100 @@ class Terminal:
             return None
         return (raw or b"c").decode("ascii")
 
-    def _answer(self, request: events.ClipboardRead, text: str | None) -> None:
+    def _clipboard_read(self, selection: str, mime: _clipboard.MimeRead | None) -> None:
+        ask = self._config.policy.clipboard_read == "ask" and self._on_event is not None
+        if mime is None and not ask:
+            return
+        limits = self._config.limits
+        busy = ask and not limits._within(
+            "max_pending_requests", len(self._requests) + 1
+        )
+        if not ask or busy:
+            if mime is not None and self._config.policy.emit_replies:
+                status = b"EBUSY" if busy else b"EPERM"
+                try:
+                    reply = _clipboard.refusal(
+                        mime.request_id, status, limits, len(self._replies)
+                    )
+                except _clipboard.ReplyLimitError as exc:
+                    self._diag("limit", str(exc))
+                else:
+                    self._reply(reply)
+            if busy:
+                self._diag("limit", "outstanding clipboard decisions")
+            return
+        resolve = self._request_owner or self._answer
+        request = events.ClipboardRead(selection, resolve)
+        if mime is not None:
+            request._mime = mime
+            request._reply_mime = resolve
+        self._requests.add(request)
+        self._emit(request)
+
+    def _answer(self, request: events.ClipboardRead, text: _clipboard.Decision) -> None:
         if request not in self._requests:
             msg = "clipboard decision expired"
             raise RequestExpired(msg)
         self._requests.remove(request)
-        self._journal("answer", (request.selection, text))
-        if text is not None:
-            self._reply(
-                b"\x1b]52;"
-                + request.selection.encode()
-                + b";"
-                + base64.b64encode(text.encode())
-                + b"\x1b\\"
+        mime = request._mime
+        if not self._config.policy.emit_replies:
+            text = None
+        elif mime and isinstance(text, _clipboard.MimeAnswer):
+            if mime.mime_types == (".",) and text.name != ".":
+                text = _clipboard.MimeAnswer(".", text.name)
+            elif text.name not in mime.mime_types:
+                text = _clipboard.MimeAnswer("", "")
+        try:
+            raw = (
+                _clipboard.answer(
+                    request.selection,
+                    mime,
+                    text,
+                    self._config.limits,
+                    len(self._replies),
+                )
+                if self._config.policy.emit_replies
+                else b""
             )
+        except _clipboard.ReplyLimitError as exc:
+            self._journal(
+                "clipboard_limit",
+                (
+                    request.protocol,
+                    request.selection,
+                    request.request_id,
+                    request.mime_types,
+                    str(exc),
+                ),
+            )
+            self._diag("limit", str(exc))
+            return
+        if mime is None:
+            self._journal("answer", (request.selection, text))
+        elif isinstance(text, _clipboard.MimeAnswer):
+            self._journal(
+                "mime_answer",
+                (
+                    request.selection,
+                    request.request_id,
+                    request.mime_types,
+                    text.name,
+                    text.value,
+                ),
+            )
+        else:
+            self._journal(
+                "mime_answer",
+                (
+                    request.selection,
+                    request.request_id,
+                    request.mime_types,
+                    "text/plain",
+                    text,
+                ),
+            )
+        if raw:
+            self._reply(raw)
 
     def _status_change(self, key: str, record: ProgramStatus | None) -> None:
         self._flags |= Boundary.STATUS

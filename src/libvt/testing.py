@@ -14,7 +14,7 @@ from collections import abc
 from dataclasses import dataclass
 from itertools import zip_longest
 
-from . import recorder as _recorder
+from . import _scripted, recorder as _recorder
 from ._presentation import ScrubberSpec, _Rule, compile_rules, prepare
 from ._visual_diff import column_lengths, format_vt_diff_lines, golden_column_lengths
 from .errors import ScreenMismatch
@@ -23,6 +23,7 @@ from .style import AnsiColor, Color, Indexed
 from .unicode import graphemes, width
 
 format_flight_recorder = _recorder.format_flight_recorder
+ScriptedTransport = _scripted.ScriptedTransport
 
 type Actual = Region | FrameSource
 type CursorExpectation = tuple[int, int] | types.EllipsisType | None

@@ -369,3 +369,31 @@ Probe both supported transports by name before choosing defaults for a launcher.
    >>> from libvt.backends import ConPty, PosixPty, probe
    >>> [probe(request).name for request in (PosixPty(), ConPty(eof="close_on_exit"))]
    ['posix-pty', 'conpty']
+
+.. example-for:: backends/clean-environment
+
+Copy only the environment you intend to supply to
+:func:`~libvt.session.spawn`. Terminal dimensions and outer pane IDs are
+removed. Locale, executable search paths and application preferences remain.
+
+.. doctest::
+
+   >>> from libvt.backends import clean_environment
+   >>> from libvt.profiles import GHOSTTY
+   >>> outer = {"TMUX_PANE": "%3", "LINES": "40", "NO_COLOR": "1"}
+   >>> child = clean_environment(outer, term=GHOSTTY.identity.term)
+   >>> sorted(child.items())
+   [('NO_COLOR', '1'), ('TERM', 'xterm-ghostty'), ('TERM_PROGRAM', 'libvt')]
+   >>> outer["TMUX_PANE"]
+   '%3'
+
+.. example-for:: backends/canonical-line
+
+Set the byte budget for the guest's cooked line, including Enter. Supply the
+result to :meth:`~libvt.session.Process.send` when the application reads a line.
+
+.. doctest::
+
+   >>> from libvt.backends import canonical_line
+   >>> canonical_line("界", max_bytes=4).hex()
+   'e7958c0d'

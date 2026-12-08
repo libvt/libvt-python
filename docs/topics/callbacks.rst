@@ -62,6 +62,43 @@ session with :exc:`~libvt.errors.BackendError` and the original cause.
 The same failure contract applies to a host theme update and
 :meth:`~libvt.aio.AsyncReadSession.apply_geometry` on an attached stream.
 
+Decide a MIME clipboard read
+----------------------------
+
+OSC 5522 asks for named formats. :attr:`~libvt.events.ClipboardRead.protocol`
+distinguishes it from OSC 52. A missing host handler or the default policy
+returns a permission refusal. Here the application reads the formats and
+denies a primary-selection request without touching the system clipboard.
+
+.. doctest::
+
+   >>> from base64 import b64encode
+   >>> from libvt import Config, Policy, Terminal
+   >>> pending = []
+   >>> term = Terminal(config=Config(policy=Policy(clipboard_read="ask")), on_event=pending.append)
+   >>> formats = b64encode(b"text/html text/plain")
+   >>> term.feed(b"\x1b]5522;type=read:loc=primary:id=note;" + formats + b"\x1b\\")
+   >>> request, = pending
+   >>> request.protocol, request.selection, request.mime_types
+   (5522, 'p', ('text/html', 'text/plain'))
+   >>> request.decline()
+   >>> term.take_replies()
+   b'\x1b]5522;type=read:id=note:status=EPERM\x1b\\'
+
+:meth:`~libvt.events.ClipboardRead.reply` supplies UTF-8 text for a requested
+``text/plain`` and acknowledges an empty string as an empty clipboard.
+For other requested formats, an approval transmits the available matching
+types. Each data packet carries at most 4,096 decoded bytes. The request ID
+appears on every packet. A second decision or one after reset or EOF raises
+:exc:`~libvt.errors.RequestExpired`.
+
+Both read protocols share :attr:`~libvt.config.Limits.max_pending_requests`.
+The complete encoded answer must fit :attr:`~libvt.config.Limits.max_reply_bytes`
+alongside previously queued responses. A large answer produces a diagnostic
+without queueing part of the clipboard. The
+`public clipboard protocol <https://sw.kovidgoyal.net/kitty/clipboard/#reading-data-from-the-system-clipboard>`_
+defines the MIME status records.
+
 Observe reports on a read-only stream
 -------------------------------------
 

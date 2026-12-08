@@ -24,6 +24,7 @@ import time
 import tty
 import typing as t
 
+from ._canonical import CanonicalInput
 from .backends import PosixPty
 from .errors import ClosedSession
 from .frame import CellPixels, Size
@@ -267,6 +268,7 @@ class Channel:
         return channel
 
     def _bind(self, fd: int) -> None:
+        self.admit_input = CanonicalInput(fd).admit
         self.fd = fd
         self.pid = self.process.pid
         self.stopping = False

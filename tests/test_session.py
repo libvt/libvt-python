@@ -2050,3 +2050,32 @@ def test_a_pty_releases_clipboard_requests_it_cannot_deliver(
             assert await child.process.wait() == 0
 
     asyncio.run(check())
+
+
+def test_scripted_process_orders_short_writes_refused_resize_and_late_output() -> None:
+    """A deterministic child controls write credit, window size, exit and EOF."""
+    from libvt.frame import Size
+    from libvt.testing import ScriptedTransport
+
+    peer = ScriptedTransport(write_credit=2, reject_size=Size(4, 12))
+    with peer.open(rows=3, cols=12) as process, process.record() as log:
+        process.send(b"abcdef")
+        assert peer.take_input(2, timeout=2) == b"ab"
+        peer.fail_read(InterruptedError())
+        peer.fail_read(BlockingIOError())
+        peer.feed(b"READY\x1b[6n")
+        ready = process.wait_for("READY", timeout=2)
+        with pytest.raises(OSError, match="resize"):
+            process.resize(rows=4, cols=12)
+        assert process.host_size == ready.size and process.frame is ready
+        with pytest.raises(TimeoutError):
+            process.drain(timeout=0)
+        peer.allow_write()
+        process.drain(timeout=2)
+        assert peer.take_input(10, timeout=2) == b"cdef\x1b[1;6R"
+        peer.exit(23)
+        assert process.wait_exit(timeout=2) == 23 and not process.eof
+        peer.feed(b"\r\nFINAL")
+        peer.finish()
+        assert process.wait_eof(timeout=2).lines == ("READY", "FINAL", "")
+    assert log.replay().frame.lines == ("READY", "FINAL", "")

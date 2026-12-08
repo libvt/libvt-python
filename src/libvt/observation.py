@@ -28,6 +28,7 @@ from .frame import (
     Position,
     Revision,
     Row,
+    Span,
     _SourceScope,
     changes,
 )
@@ -457,22 +458,25 @@ class Expired:
 
 
 class View:
-    """An independent scroll position over the terminal's published content."""
+    """A reader's scroll position, selection and adjacent rows for painting."""
 
     def __init__(
         self,
         source: FrameSource,
         *,
+        overscan: int = 0,
         _buffers: abc.Callable[[], tuple[Frame, tuple[Row, ...]]] | None = None,
     ) -> None:
         self.source = source
         self._view_id = next(_VIEW_IDS)
         self._buffers = _buffers
         self._anchor: Bookmark | None = None
+        self.overscan = overscan
+        self._ends: tuple[Bookmark, bool, Bookmark, bool] | None = None
         self._revision = 0
-        self._cache: collections.OrderedDict[Revision, Frame] = (
-            collections.OrderedDict()
-        )
+        self._cache: collections.OrderedDict[
+            Revision, tuple[Frame, tuple[Span, ...]]
+        ] = collections.OrderedDict()
         self._previous = None
 
     @property
@@ -481,9 +485,9 @@ class View:
         return self._project(self.source.frame)
 
     def _project(self, current: Frame) -> Frame:
-        key = (current.revision, self._anchor)
+        key = (current.revision, self._anchor, self._ends)
         if self._previous == key:
-            return next(reversed(self._cache.values()))
+            return next(reversed(self._cache.values()))[0]
         rows = current.history + current.grid
         start = len(current.history)
         mark = self._anchor
@@ -513,7 +517,23 @@ class View:
             revision=rev,
             _scrolled=current.evicted_total + start,
         )
-        self._cache[rev] = result
+        spans: tuple[Span, ...] = ()
+        bounds = self._selection_bounds(current, rows)
+        if bounds is not None:
+            first, last = bounds
+            spans = tuple(
+                Span(
+                    y - start,
+                    first.col if y == first.row else 0,
+                    last.col if y == last.row else current.cols,
+                )
+                for y in range(
+                    max(first.row, start), min(last.row + 1, start + current.rows)
+                )
+                if (first.col if y == first.row else 0)
+                < (last.col if y == last.row else current.cols)
+            )
+        self._cache[rev] = result, spans
         if len(self._cache) > 64:
             self._cache.popitem(last=False)
         self._previous = key
@@ -546,10 +566,148 @@ class View:
         """Return the viewport to the live publication."""
         self._anchor = None
 
+    @property
+    def overscan(self) -> int:
+        """Maximum rows to sample above and below this view."""
+        return self._overscan
+
+    @overscan.setter
+    def overscan(self, count: int) -> None:
+        self._overscan = _count(count, "overscan")
+
+    @property
+    def overscan_rows(self) -> tuple[tuple[Row, ...], tuple[Row, ...]]:
+        """Return the available rows immediately before and after the viewport."""
+        if not self._overscan:
+            return (), ()
+        current = self.source.frame
+        start = len(self._project(current).history)
+        stop = start + current.rows
+        rows = current.history + current.grid
+        return (
+            tuple(
+                r._at_width(current.cols)
+                for r in rows[max(0, start - self._overscan) : start]
+            ),
+            tuple(
+                r._at_width(current.cols) for r in rows[stop : stop + self._overscan]
+            ),
+        )
+
+    def select(self, start: Position, end: Position) -> None:
+        """Select a half-open viewport range, expanding intersected wide glyphs."""
+        frame = self.frame
+        for y, x in (start, end):
+            if not (0 <= y < frame.rows and 0 <= x <= frame.cols):
+                raise IndexError((y, x))
+        if start == end:
+            self.clear_selection()
+            return
+        first, last = sorted((start, end))
+
+        def endpoint(point: Position, after: bool) -> Bookmark:
+            y, x = point
+            row = frame[y]
+            x -= int(after)
+            if x and row[x].role == "continuation":
+                x -= 1
+            return Bookmark(
+                frame.revision.source,
+                frame.revision.epoch,
+                row.identity,
+                x,
+                frame.buffer_kind,
+                _scope=frame.revision._scope,
+                _origin=row[x]._origin,
+            )
+
+        after_first, after_last = first.col == frame.cols, last.col > 0
+        self._ends = (
+            endpoint(first, after_first),
+            after_first,
+            endpoint(last, after_last),
+            after_last,
+        )
+
+    def clear_selection(self) -> None:
+        """Remove the highlighted range from this view."""
+        self._ends = None
+
+    def _selection_bounds(
+        self, current: Frame, rows: tuple[Row, ...]
+    ) -> tuple[Position, Position] | None:
+        if self._ends is None:
+            return None
+        left, after_left, right, after_right = self._ends
+        if (
+            left._scope is not current.revision._scope
+            or left.epoch != current.revision.epoch
+            or left.buffer != current.buffer_kind
+        ):
+            return None
+        a, b = left._find(rows), right._find(rows)
+        if a is None or b is None:
+            return None
+
+        def boundary(p: Position, after: bool) -> Position:
+            col = p.col + (max(1, rows[p.row][p.col].width) if after else 0)
+            return Position(p.row, min(current.cols, col))
+
+        lo, hi = sorted((boundary(a, after_left), boundary(b, after_right)))
+        return lo, hi
+
+    @property
+    def selection(self) -> tuple[Span, ...]:
+        """Return the visible highlight as half-open physical column spans."""
+        return self._cache[self.frame.revision][1]
+
+    @property
+    def selected_text(self) -> str:
+        """Copy retained selection text across soft wraps and physical line breaks."""
+        current = self.source.frame
+        rows = current.history + current.grid
+        bounds = self._selection_bounds(current, rows)
+        if bounds is None:
+            return ""
+        first, last = bounds
+        parts: list[str] = []
+        for y in range(first.row, last.row + 1):
+            row = rows[y]
+            lo = first.col if y == first.row else 0
+            hi = last.col if y == last.row else min(current.cols, row.text_used)
+            parts.append("".join(c.text for c in row.cells[lo:hi] if c.width))
+            if y < last.row and not row.wrapped:
+                parts.append("\n")
+        return "".join(parts)
+
     def changes_since(self, revision: Revision | None = None) -> Changes:
         """Compare this view with the renderer's previous view revision."""
         f = self.frame
-        return changes(self._cache.get(revision) if revision else None, f, revision)
+        previous = self._cache.get(revision) if revision else None
+        damage = changes(previous[0] if previous else None, f, revision)
+        highlighted = self._cache[f.revision][1]
+        if previous is None or damage.full_repaint or previous[1] == highlighted:
+            return damage
+        old = {s.row: s for s in previous[1]}
+        new = {s.row: s for s in highlighted}
+        dirty = list(damage.spans)
+        for y in old.keys() | new.keys():
+            a, b = old.get(y), new.get(y)
+            if a is None or b is None:
+                dirty.extend(s for s in (a, b) if s is not None)
+            elif a != b:
+                edges = sorted({a.start, a.stop, b.start, b.stop})
+                for lo, hi in itertools.pairwise(edges):
+                    if (a.start <= lo < a.stop) != (b.start <= lo < b.stop):
+                        dirty.append(Span(y, lo, hi))
+        merged: list[Span] = []
+        for item in sorted(dirty):
+            if merged and merged[-1].row == item.row and merged[-1].stop >= item.start:
+                last = merged[-1]
+                merged[-1] = Span(last.row, last.start, max(last.stop, item.stop))
+            else:
+                merged.append(item)
+        return dataclasses.replace(damage, spans=tuple(merged))
 
     def bookmark(self, match: Match) -> Bookmark:
         """Identify the beginning of a still-retained match."""
@@ -572,7 +730,8 @@ class View:
                 _scope=match.revision._scope,
             )
         else:
-            f = self._cache.get(match.revision)
+            previous = self._cache.get(match.revision)
+            f = previous[0] if previous else None
             if f is None and current.revision == match.revision:
                 f = current
             if f is None:

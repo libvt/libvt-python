@@ -11,7 +11,7 @@ import typing as t
 from collections import abc
 
 from . import session
-from ._aio_rows import AsyncRows, Reader, Writer
+from ._aio_rows import AsyncRows, ByteWrite, Reader, Writer
 from ._buffers import wire_bytes
 from ._prepared_stream import AsyncTerminalStream
 from ._pty_session import (
@@ -189,9 +189,9 @@ class _AsyncHandle:
         """Describe renderer damage since the supplied revision."""
         return self._owner.changes_since(revision)
 
-    def open_view(self) -> View:
+    def open_view(self, *, overscan: int = 0) -> View:
         """Create an independent scroll position on this session."""
-        return self._owner.open_view()
+        return self._owner.open_view(overscan=overscan)
 
     def observe(
         self, *, capacity: int = 64, max_bytes: int = 8_388_608
@@ -484,10 +484,14 @@ class _Attached(AsyncRows):
                     if data is None:
                         return
                     assert self.writer is not None
-                    self.writer.write(data)
-                    await self.writer.drain()
-                    self.bytes -= len(data)
-                    self.written += len(data)
+                    transfer = ByteWrite(data)
+                    while transfer.offset < len(data):
+                        transfer.offer(self.writer)
+                        await self.writer.drain()
+                        self.bytes -= transfer.accepted
+                        self.written += transfer.accepted
+                        if not transfer.accepted:
+                            await asyncio.sleep(0)
                 finally:
                     self.queue.task_done()
         except asyncio.CancelledError:
