@@ -2,77 +2,69 @@
 
 # Topics
 
-Guides covering `libvt`'s parser and screen design, immutable snapshots,
-terminal testing systems, tmux screen and attached-client observation, an
-interactive terminal game walkthrough, synchronized redraws and `asyncio`
-adapters, terminal protocols and input encoding, and migrating from `pyte`.
-
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
 
-:::{grid-item-card} Architecture & Grid Storage
-:link: architecture
+:::{grid-item-card} Read a terminal display
+:link: publications
 :link-type: doc
-How the parser, screen, terminal, and I/O adapters divide work, plus viewport, scrollback, and Unicode 17 storage.
+Keep earlier frames, inspect a synchronized repaint and compare revisions.
 :::
 
-:::{grid-item-card} Snapshots
-:link: snapshots
-:link-type: doc
-Immutable {class}`~libvt.snapshot.Snapshot` captures, {attr}`~libvt.terminal.Terminal.committed` vs {meth}`~libvt.terminal.Terminal.snapshot`, {meth}`~libvt.snapshot.Snapshot.viewport` scrollback paging, and {meth}`~libvt.snapshot.Snapshot.to_dict`.
-:::
-
-:::{grid-item-card} Testing Terminal Programs
+:::{grid-item-card} Test a terminal application
 :link: testing
 :link-type: doc
-Three decoupled testing systems built on snapshots: {mod}`libvt.testing`, {mod}`libvt.pytest_plugin` (`libvt[pytest]`), and {mod}`libvt.contrib.syrupy` (`libvt[syrupy]`).
+Assert a screen, store a golden, or reopen a failed test at its assertion.
 :::
 
-:::{grid-item-card} Which screen am I testing?
-:link: tmux-screens
+:::{grid-item-card} Drive a process or pane
+:link: hosting
 :link-type: doc
-Compare a tmux pane with an attached client in copy mode and route a mouse
-click after a resize.
+Deliver input to a native child, attach asyncio streams or capture tmux.
 :::
 
-:::{grid-item-card} Test an Interactive Game
-:link: interactive-game
+:::{grid-item-card} Run a companion program
+:link: companions
 :link-type: doc
-Drive a text adventure on a PTY, verify its window size, and replay the
-winning screen.
-:::
-
-:::{grid-item-card} Synchronized Output & `asyncio`
-:link: sync-and-asyncio
-:link-type: doc
-Holding completed frames during `?2026` redraws, {meth}`~libvt.terminal.Terminal.feed_until`,
-{class}`~libvt.aio.AsyncTerminalStream`, and {func}`~libvt.aio.open_pty`.
-:::
-
-:::{grid-item-card} Protocols & Input Encoding
-:link: protocols-and-input
-:link-type: doc
-Program status (`OSC 7501`), `OSC 133` prompt zones, terminal queries, keyboard/mouse modes, and paste encoding.
-:::
-
-:::{grid-item-card} Migrating from `pyte`
-:link: migrating-from-pyte
-:link-type: doc
-Differences in terminal construction, coordinates, alternate screens, and query replies.
+Launch a window or two-pane host, compare the ESM port, or select the C scanner.
 :::
 
 ::::
 
+The {doc}`object diagrams <object-graph>` trace terminal ownership, display
+publication and the optional adapters. {doc}`integrations` lists the packages
+and programs those adapters use.
+
+## Read or render cells
+
+- {doc}`coordinates` uses {py:meth}`~libvt.frame.Region.find_cells` and physical slices.
+- {doc}`graphics` locates images through {py:meth}`~libvt.graphics.Placement.occupies`.
+- {doc}`buffers` reads both sides of an alternate-screen transition.
+
+## Interpret guest output
+
+- {doc}`parsing` feeds a split control to {py:class}`~libvt.parser.Parser`.
+- {doc}`callbacks` reads notifications and the exact rectangle of an erase.
+- {doc}`shell` locates a blocked Rex task.
+- {doc}`input` and {doc}`guest-profiles` show how modes affect encoded keys and query replies.
+- {doc}`flight-recorder` captures a bounded raw tail for diagnostics.
+
 ```{toctree}
 :hidden:
-:maxdepth: 2
 
-architecture
-snapshots
+object-graph
+integrations
+publications
+coordinates
+graphics
+buffers
+parsing
+callbacks
+shell
+input
+guest-profiles
+flight-recorder
+hosting
 testing
-tmux-screens
-interactive-game
-sync-and-asyncio
-protocols-and-input
-migrating-from-pyte
+companions
 ```

@@ -1,0 +1,244 @@
+"""External callers shipped with the source distribution."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import pathlib
+import runpy
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from libvt import Terminal
+from libvt.contrib import tmux
+from libvt.testing import format_screen_box, serialize_vt_snapshot
+
+_EXAMPLES = pathlib.Path(__file__).resolve().parents[1] / "examples"
+_BEACON = _EXAMPLES / "last_beacon"
+
+
+def test_downloaded_fixture_example_returns_none() -> None:
+    """The player retains its Terminal and the test runner receives None."""
+    script = _EXAMPLES.parent / "docs/examples/testing/pytest_fixtures.py"
+    example = runpy.run_path(str(script))
+    assert example["test_inline_status"](Terminal) is None
+    assert example["demo_term"].frame.lines == ("OK  0 warnings", "ready")
+
+
+def test_bundled_beacon_replays_all_five_original_checkpoints(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The original styled screens match bytewise and tolerate no false success."""
+    script = _BEACON / "tour.py"
+    source = _BEACON / "walkthrough.json"
+    tour = runpy.run_path(str(script))
+    exact = json.loads(source.read_text(encoding="utf-8"))
+    for chunk in (1, 17):
+        frame = tour["replay"](source, chunk)
+        assert frame.size == (10, 45) and 1 in frame.modes
+        assert serialize_vt_snapshot(frame) == exact[-1]["screen"]
+        assert frame.cursor and frame.cursor.position == (9, 2)
+    exact[1]["screen"] = exact[1]["screen"].replace("bold fg=cyan", "bold fg=red", 1)
+    bad = tmp_path / "wrong.json"
+    bad.write_text(json.dumps(exact), encoding="utf-8")
+    with pytest.raises(ValueError, match="checkpoint 'key'"):
+        tour["replay"](bad, 1)
+    for record in (
+        "[]",
+        "{}",
+        "[{}]",
+        '[{"rows":true,"cols":2,"output":"","screen":"","name":"a"}]',
+    ):
+        bad.write_text(record, encoding="utf-8")
+        with pytest.raises(ValueError, match="checkpoint"):
+            tour["replay"](bad, 1)
+    command = subprocess.run(
+        [sys.executable, "-I", str(script), "--replay", "--chunk-size", "0"],
+        capture_output=True,
+        check=False,
+    )
+    assert (
+        command.returncode == 2 and b"--chunk-size must be positive" in command.stderr
+    )
+    failures = [
+        (1, b"lies", "at least 2 rows"),
+        (3, b"\x1b[2;1Hwrong\x1b[3;3H", "Expected"),
+        (3, b"\x1b[2;1H\x1b[1;31mThe beacon is lit!\x1b[3;3H", "wrong style"),
+        (3, b"\x1b[2;1H\x1b[1;32mT\x1b[mhe beacon is lit!\x1b[3;3H", "wrong style"),
+        (3, b"\x1b[2;1H\x1b[1;32mThe beacon is lit!\x1b[3;1H", "cursor moved"),
+    ]
+    for rows, data, error in failures:
+        term = Terminal(rows=rows, cols=24)
+        term.feed(data)
+        with pytest.raises(ValueError, match=error):
+            tour["assert_victory"](term.frame)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Last Beacon uses a native POSIX PTY")
+def test_live_beacon_records_the_bundled_screens(tmp_path: pathlib.Path) -> None:
+    """A new native playthrough reaches each of the original five styled checkpoints."""
+    recorded = tmp_path / "live.json"
+    args = [sys.executable, "-I", "-O", str(_BEACON / "tour.py")]
+    fresh = subprocess.check_output([*args, "--record", str(recorded)], timeout=20)
+    assert b"The beacon is lit!" in fresh
+    assert (
+        subprocess.check_output(
+            [*args, "--replay", str(recorded), "--chunk-size", "1"], timeout=20
+        )
+        == fresh
+    )
+    baseline = json.loads((_BEACON / "walkthrough.json").read_text(encoding="utf-8"))
+    live = json.loads(recorded.read_text(encoding="utf-8"))
+    assert [[step[k] for k in ("name", "rows", "cols", "screen")] for step in live] == [
+        [step[k] for k in ("name", "rows", "cols", "screen")] for step in baseline
+    ]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not shutil.which("tmux"),
+    reason="private native tmux required",
+)
+@pytest.mark.parametrize("flag", ["", "--no-focus-on-click", "--stale-origin"])
+def test_tmux_example_reports_real_app_copy_mode_and_pointer(flag: str) -> None:
+    """The guest checks both button edges after resize, including a stale click."""
+    args = [
+        sys.executable,
+        "-I",
+        "-O",
+        str(_EXAMPLES / "tmux_screens.py"),
+        "--timeout",
+        "30",
+    ]
+    if flag:
+        args.append(flag)
+    result = subprocess.run(args, capture_output=True, timeout=120, check=False)
+    assert b"app pane: ARCHIVE LIVE" in result.stdout, result.stderr.decode(
+        "utf-8", errors="replace"
+    )
+    assert b"attached copy mode: Ledger entry 00" in result.stdout
+    if flag == "--stale-origin":
+        assert result.returncode == 1 and b"release row=2 col=11" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert b"Picker received press, release and key at (2, 3)" in result.stdout
+        assert (b"stayed on archive" in result.stdout) == (
+            flag == "--no-focus-on-click"
+        )
+
+
+def test_physical_boxes_keep_margin_styles_full_width_and_unknown_cursor() -> None:
+    """Captured boxes preserve private mode names, a visible wrap and wide styles."""
+    term = Terminal(rows=2, cols=4)
+    term.feed("\x1b[?1h\x1b[1;31m界ab!".encode())
+    original = term.frame
+    assert format_screen_box(original) == "┌────┐\n│界ab│W\n│!   │\n└────┘"
+    assert serialize_vt_snapshot(original, include_cursor_shape=True) == (
+        "size=4x2 cursor=(1,1,vis=True,shape=BLOCK) alt=False modes=[DECCKM]\n"
+        "┌────┐\n│界ab│W\n│!   │\n└────┘\nstyles:\n"
+        "  r0[0..4]: bold fg=red\n  r1[0..1]: bold fg=red"
+    )
+    crop = original[:, :1]
+    assert serialize_vt_snapshot(crop).startswith("size=1x2 region=True\n┌─┐\n│ │")
+    assert "styles:" not in serialize_vt_snapshot(original, include_styles=False)
+    imported = tmux.decode_capture(["app"], rows=1, cols=4).frame
+    assert imported.cursor is None
+    boxed = serialize_vt_snapshot(imported, include_cursor_shape=True)
+    assert "cursor=unknown" in boxed
+    term.feed(b"\x1b[2J")
+    assert "界ab" in format_screen_box(original)
+
+
+def test_demo_editor_and_platform_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The example's editor accepts split SS3/CSI commands and bracketed paste."""
+    game = runpy.run_path(str(_BEACON / "game.py"))
+    editor = game["Editor"]()
+    commands = [cmd for b in b"\x1bOA\x1b[B" for cmd in editor.feed(bytes([b]))]
+    assert commands == ["north", "south"]
+    assert list(editor.feed(b"\x1b[200~take keyx\x1b[201~\x7f\r\x04")) == [
+        "take key",
+        "quit",
+    ]
+    monkeypatch.setattr(sys, "platform", "win32")
+    with (
+        pytest.raises(NotImplementedError, match="POSIX terminal"),
+        game["raw_terminal"](),
+    ):
+        pass
+
+
+def test_external_prompt_records_its_intentional_failure(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A clean project records a row mismatch and replays its actual bytes."""
+    script = tmp_path / "test_prompt.py"
+    shutil.copyfile(_EXAMPLES / "replay_prompt.py", script)
+    environment = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    args = [
+        sys.executable,
+        "-I",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "libvt.pytest_plugin",
+        str(script),
+        "--vt-replay-dir",
+        str(tmp_path / "failure"),
+    ]
+    failed = subprocess.run(
+        args,
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    assert failed.returncode == 1
+    assert b"row 0, column 4: expected padding, actual ' '" in failed.stdout
+    (recording,) = (tmp_path / "failure").glob("*.vtr")
+    raw = subprocess.check_output(
+        [sys.executable, "-I", "-m", "libvt", "replay", str(recording)], cwd=tmp_path
+    )
+    assert raw.splitlines()[0] == b"   X "
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process liveness check")
+def test_tmux_example_reaps_cancelled_pipe_command(tmp_path: pathlib.Path) -> None:
+    """Cancellation drains both saturated pipes and reaps the example's helper."""
+    command = runpy.run_path(str(_EXAMPLES / "tmux_screens.py"))["_run"]
+    ready = tmp_path / "ready"
+    child = """import os, pathlib, sys, time
+for channel in (sys.stdout.buffer, sys.stderr.buffer):
+    channel.write(b'x' * 270000)
+    channel.flush()
+path = pathlib.Path(sys.argv[1])
+temp = path.with_suffix('.new')
+temp.write_text(str(os.getpid()), encoding='ascii')
+temp.replace(path)
+time.sleep(30)
+"""
+
+    async def cancel() -> None:
+        worker = asyncio.create_task(
+            command(sys.executable, "-c", child, str(ready), env=dict(os.environ))
+        )
+        try:
+            async with asyncio.timeout(5):
+                while not ready.exists():
+                    await asyncio.sleep(0.01)
+            pid = int(ready.read_text(encoding="ascii"))
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+        finally:
+            if not worker.done():
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(cancel())

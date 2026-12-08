@@ -1,25 +1,25 @@
 # /// vt-example
 # id = "aio-stream-transport"
-# title = "AsyncTerminalStream (asyncio)"
+# title = "AsyncWriteSession (asyncio)"
 # category = "Async"
-# modules = ["libvt.aio.core", "libvt.aio.stream"]
-# primary_module = "libvt.aio.stream"
+# modules = ["libvt.aio"]
+# primary_module = "libvt.aio"
 # api_refs = [
-#   "libvt.aio.AsyncTerminalStream",
-#   "libvt.aio.AsyncSession",
-#   "libvt.aio.ReplyWriter",
+#   "libvt.aio.attach",
+#   "libvt.aio.AsyncWriteSession",
+#   "libvt.aio.Writer",
 # ]
-# summary = "Drive AsyncTerminalStream over asyncio StreamReader/ReplyWriter transports."
-# keywords = ["aio", "asyncio", "stream", "AsyncTerminalStream", "AsyncSession", "ReplyWriter"]
+# summary = "Attach an asyncio StreamReader and a reply writer to one session."
+# keywords = ["aio", "asyncio", "stream", "AsyncWriteSession", "AsyncSession", "ReplyWriter"]
 # icon = "asyncio"
 # order = 25
 # rows = 2
 # cols = 24
 # ///
-# @step0: tip="No async stream started yet", caption="AsyncTerminalStream has not pumped bytes yet."
+# @step0: tip="No async stream started yet", caption="AsyncWriteSession has not pumped bytes yet."
 import asyncio
 
-from libvt.aio import AsyncTerminalStream
+from libvt.aio import attach
 
 
 class BufferWriter:
@@ -45,16 +45,14 @@ class BufferWriter:
 async def pump_demo() -> tuple[tuple[str, ...], bytes]:
     reader = asyncio.StreamReader()
     writer = BufferWriter()
-    stream = AsyncTerminalStream(reader, writer, rows=2, cols=24)
-    reader.feed_data(b"\x1b[32mstream ready\x1b[0m\x1b[6n")
-    reader.feed_eof()
-    await stream.pump_once()
-    await stream.drain()
-    snap = stream.terminal.snapshot()
-    await stream.aclose()
-    return (snap.lines, bytes(writer.buf))
+    async with attach(reader, writer, rows=2, cols=24) as stream:
+        reader.feed_data(b"\x1b[32mstream ready\x1b[0m\x1b[6n")
+        reader.feed_eof()
+        await stream.wait_eof(timeout=5)
+        await stream.drain(timeout=5)
+        return stream.frame.lines, bytes(writer.buf)
 
 
 lines_out, replies_out = asyncio.run(pump_demo())
 assert lines_out[0] == "stream ready" and replies_out == b"\x1b[1;13R"
-# @capture: target=None, rows=2, cols=24, view="events", title="AsyncTerminalStream round-trip", items=[{"kind": "ScreenLines", "badge": "STREAM", "detail": lines_out[0], "fields": {"rows": 2, "cols": 24}}, {"kind": "ReplyWriter", "badge": f"{len(replies_out)}B", "detail": repr(replies_out), "fields": {"cursor_report": "row=1, col=13"}}], result={"lines": list(lines_out), "replies": repr(replies_out)}
+# @capture: target=None, rows=2, cols=24, view="events", title="AsyncWriteSession round-trip", items=[{"kind": "ScreenLines", "badge": "STREAM", "detail": lines_out[0], "fields": {"rows": 2, "cols": 24}}, {"kind": "ReplyWriter", "badge": f"{len(replies_out)}B", "detail": repr(replies_out), "fields": {"cursor_report": "row=1, col=13"}}], result={"lines": list(lines_out), "replies": repr(replies_out)}

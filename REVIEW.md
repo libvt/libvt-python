@@ -18,8 +18,8 @@ Judge its fit with the shared values separately from fidelity to this design's p
 
 Before writing a plan, read the [public API](docs/project/public-api.md),
 the documented examples and real callers. Trace the request through
-`Terminal`, `Screen`, `Snapshot`, `RegionView`, `RowView`,
-`Formatter`, `render`, `aio` and `testing` as applicable. Check
+`Session`, `Terminal`, `Frame`, `Region`, `Row`, `Cell`,
+`render`, `aio` and `testing` as applicable. Check
 both the direct entry point and every sibling that exposes the same
 behavior. Record the names of the callers and the shared invariant.
 
@@ -36,16 +36,16 @@ architecture](docs/project/adr/0002-sans-io-layers-profiles-and-closed-events.md
 | Layer | Owns |
 | --- | --- |
 | Parser (`parser`) | Byte grammar, VT500 transitions, decoded control parameters and dispatch to a sink. Parsing is independent of display state and I/O. |
-| Grid (`_grid`, `screen`, `_ucd`) | Stored cells, width and grapheme boundaries, wraps, scrollback, reflow and rectangular views over the grid. |
-| Terminal and presentation (`terminal`, `modes`, `style`, `config`, `profiles`) | Terminal effects, modes, replies, events and committed frames. `Snapshot` exposes captured state. `Formatter` and `render` present it. |
+| Grid (`grid`, `frame`, `unicode`) | Stored cells, width and grapheme boundaries, wraps, scrollback, reflow and rectangular views over the grid. |
+| Terminal and presentation (`terminal`, `modes`, `style`, `config`, `profiles`) | Terminal effects, modes, replies, events and published frames. `Frame` exposes captured state. `_paint` and `render` present it. |
 | Input (`input`) | Encodes host input using the terminal modes. |
-| Transport (`aio`) | Moves bytes, drains replies, and owns stream and POSIX PTY lifetime, cancellation and backpressure. |
+| Transport (`session`, `aio`, `backends`) | Moves bytes, drains replies and owns stream, PTY and ConPTY lifetime, cancellation and backpressure. |
 | tmux integration (`contrib/tmux`) | Capture decoding, pane and window composition, and tmux control-mode state. |
-| Diagnostics and adapters (`testing`, `pytest_plugin`, `contrib/syrupy`) | `testing` compares one frame at a time. The pytest plugin owns fixtures. The Syrupy adapter owns containers and `.ambr` syntax. |
+| Diagnostics and adapters (`testing`, `contrib/pytest`, `contrib/syrupy`) | `testing` compares one frame at a time. The pytest plugin owns fixtures. The Syrupy adapter owns containers and `.ambr` syntax. |
 
 ### Reject these workarounds
 
-- Test-only watermarks or slots on `Screen` or `Snapshot`. Fix the
+- Test-only watermarks or slots on `Terminal` or `Frame`. Fix the
   stored cell or wrap invariant when it is wrong.
 - Rebuilding a viewport by splicing scrollback, guessing wraps or indents,
   or applying prose whitespace rules to a cell grid. Let callers set

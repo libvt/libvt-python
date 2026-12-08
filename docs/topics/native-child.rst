@@ -1,0 +1,189 @@
+Drive a native child
+====================
+
+Start with :func:`~libvt.session.spawn` when the child needs a terminal.
+The :doc:`interactive process recipe </examples/subprocesses-async/subprocess-pty>`
+shows the bytes, screen and cursor at each step.
+
+Send a line and read its acknowledgement
+----------------------------------------
+
+>>> import sys
+>>> from libvt import spawn
+>>> program = "print('READY'); s = input(); print('ACK:' + s[::-1])"
+>>> with spawn([sys.executable, "-u", "-c", program], rows=4, cols=20) as child:
+...     ready = child.wait_for("READY", timeout=30)
+...     child.send_line("pine")
+...     child.drain(timeout=30)
+...     ack = child.wait_for("ACK:enip", timeout=30)
+...     code = child.wait_exit(timeout=30)
+...     final = child.wait_eof(timeout=30)
+>>> code, "ACK:enip" in ack.lines, "ACK:enip" in final.lines
+(0, True, True)
+
+:meth:`~libvt.session.Process.drain` confirms native acceptance of queued input.
+The child's ACK establishes which text reached the application.
+:meth:`~libvt.session.Process.send_line` accepts one logical line. An embedded
+CR or LF raises :exc:`~libvt.errors.UnsafePasteError`, including with
+``sanitize=True``. For multiline text use :meth:`~libvt.session.Process.paste`
+when the peer has enabled bracketed paste. Without brackets, the default
+is to reject line breaks. Pass ``allow_unbracketed_newlines=True`` only
+when the application should receive each line as input.
+:meth:`~libvt.session.Process.wait_exit` observes the direct child.
+:meth:`~libvt.session.Process.wait_eof` returns the final display after output ends.
+
+Release the terminal channel
+----------------------------
+
+:meth:`~libvt.session.Session.wait_closed` returns a :class:`~libvt.session.Capture`
+after the reader has processed final output and released the terminal channel.
+The capture and its :class:`~libvt.frame.Frame` remain usable after the context
+exits. On Linux, releasing the last PTY master can send SIGHUP to a live
+controlling process. To inspect final output while that process finishes other
+work, use :meth:`~libvt.session.Process.wait_eof` first and
+:meth:`~libvt.session.Process.wait_exit` for its status.
+
+Use :func:`~libvt.session.spawn` in a ``with`` block to release the process
+on return or exception. Creating the context starts nothing. If you enter it
+manually, retain the context until you exit it. An abandoned context with an
+open native process issues :exc:`ResourceWarning` and reaps its direct child
+when collected or during ordinary interpreter shutdown.
+
+Read a one-shot timeout
+-----------------------
+
+:func:`~libvt.session.run` and :func:`~libvt.aio.run` share one monotonic
+budget across native input, direct-child exit and output completion. Catch
+:exc:`~libvt.errors.RunTimeout` after cleanup to inspect the exact command,
+the requested seconds and the direct child's final status. Its
+:attr:`~libvt.errors.RunTimeout.capture` retains the last published
+:class:`~libvt.frame.Frame` and bounded transport bytes.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Phase
+     - What was still pending
+   * - ``drain``
+     - Native acceptance of submitted input.
+   * - ``exit``
+     - The direct child's status. Cleanup can terminate that child.
+   * - ``eof``
+     - Natural output EOF. A descendant can retain the terminal after direct exit.
+   * - ``close``
+     - Stream shutdown, including the explicit Windows close-on-exit policy.
+
+:attr:`~libvt.session.Capture.end_reason` tells which side initiated closure.
+On Windows the released console can deliver an output-pipe EOF during local
+cleanup. In that case ``end_reason`` is ``"closed"`` and
+:attr:`~libvt.session.Capture.eof` is true. Use
+:attr:`~libvt.errors.RunTimeout.returncode` for the direct child and
+:attr:`~libvt.errors.RunTimeout.command` for its immutable launch arguments.
+Repeated :meth:`~libvt.session.Process.kill` and
+:meth:`~libvt.session.Process.terminate` preserve an already exited child's
+status. Both raise :exc:`~libvt.errors.ClosedSession` after closing the handle.
+
+When the exit status is unavailable
+-----------------------------------
+
+On POSIX, a parent that ignores ``SIGCHLD`` can discard its child's exit
+status. Another reaper can also consume it. In either case,
+:meth:`~libvt.session.Process.wait_exit` raises :exc:`~libvt.errors.BackendError`
+with ``operation="wait_exit"`` and a native ``ChildProcessError`` (``ECHILD``).
+The process’s :attr:`~libvt.session.Process.returncode` stays ``None``.
+Use :meth:`~libvt.session.Process.wait_eof` or :meth:`~libvt.session.Session.wait_closed`
+to collect the final display and captured bytes. The same separation applies
+to :meth:`~libvt.aio.AsyncProcess.wait_exit`.
+
+Choose what to retain
+---------------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Need
+     - Setting or result
+   * - Read an exit status and the latest screen with no raw tail
+     - Supply ``raw_limit=0``. :class:`~libvt.session.Capture` still counts all output.
+   * - Send more than the interactive queue can hold
+     - :func:`~libvt.session.run` streams input in chunks. :class:`~libvt.session.InputDelivery` reports requested and accepted bytes.
+   * - Check a nonzero exit
+     - :meth:`~libvt.session.Completed.check_returncode` raises :exc:`~libvt.errors.ProcessFailed` with the result.
+   * - Read keys before Enter
+     - Configure :class:`~libvt.backends.PosixPty` with ``mode="cbreak"``. Use :class:`~libvt.backends.ConPty` for a Windows child.
+
+On Linux a descendant retaining the PTY slave can write after its parent exits.
+FreeBSD can revoke the controlling terminal at leader exit. Its line discipline
+can also emit BEL while accepting cooked input. The raw capture includes those bytes.
+
+Read the native pixel dimensions
+--------------------------------
+
+Supply a :class:`~libvt.frame.CellPixels` to :func:`~libvt.session.spawn`
+when the frontend knows the cell width and height. On a POSIX PTY, the
+child can read both the rows and columns and the total pixel dimensions
+with ``TIOCGWINSZ``. Each native pixel extent tops out at 65,535.
+:meth:`~libvt.session.Process.resize` preserves omitted metrics. Passing
+``cell_pixels=None`` clears them and publishes an unknown cell size.
+
+:func:`~libvt.aio.open_pty` uses the historical 8 by 16 cell size by
+default. Set ``cell_pixels`` to your renderer's metrics or pass ``None``
+for an unknown size. A guest that enables ``?2048`` receives an in-band
+size report after an accepted resize.
+
+Adopt a POSIX child already attached to a PTY
+---------------------------------------------
+
+When your launcher already holds a PTY master and an
+:class:`asyncio.subprocess.Process`, pass both to :class:`~libvt.aio.PtySession`.
+Entering the session starts reading into the supplied
+:class:`~libvt.terminal.Terminal`. Close your copy of the slave so the
+master can report EOF when the child exits.
+
+.. doctest::
+   :skipif: __import__("os").name != "posix"
+
+   >>> import asyncio, os, sys
+   >>> from libvt import Terminal
+   >>> from libvt.aio import PtySession
+   >>> async def read_existing():
+   ...     master, slave = os.openpty()
+   ...     try:
+   ...         child = await asyncio.create_subprocess_exec(
+   ...             sys.executable, "-c", "print('ready')",
+   ...             stdin=slave, stdout=slave, stderr=slave,
+   ...         )
+   ...     except BaseException:
+   ...         os.close(master)
+   ...         raise
+   ...     finally:
+   ...         os.close(slave)
+   ...     async with PtySession(master_fd=master, process=child, terminal=Terminal()) as session:
+   ...         frame = await session.wait_for("ready", timeout=30)
+   ...         return frame.lines[0], await child.wait()
+   >>> asyncio.run(read_existing())
+   ('ready', 0)
+
+A successful construction transfers the master and direct child. To register a
+waiter before the first read, prepare the session and schedule
+:meth:`~libvt.aio.PtySession.wait_for` before calling :meth:`~libvt.aio.PtySession.start`.
+The first input operation also starts a prepared session.
+With a zero write high-water mark, :meth:`~libvt.aio.PtySession.drain` waits
+for the master to accept every queued byte. If closing abandons an unwritten
+suffix, the pending drain raises :exc:`OSError` with ``errno.ECANCELED``.
+A fully accepted write can finish draining during close even when the child
+has yet to read the input.
+:meth:`~libvt.aio.PtySession.aclose` reaps the child, drains buffered terminal
+output and closes the master once. A cancelled caller waits for the same cleanup
+as a second concurrent closer. The original terminal keeps its final published
+:class:`~libvt.frame.Frame`.
+If a waiter closes the last slave while handling a buffered frame,
+:attr:`~libvt.aio.PtySession.eof` reflects the peer EOF. A slave kept open by
+the caller remains usable after local close.
+
+Closing with ignored child signals on macOS
+--------------------------------------------
+
+On macOS, if the host ignores ``SIGCHLD`` while another child is alive,
+:meth:`~libvt.session.Process.close` can wait for that other child to exit.
+Keep the default signal disposition when using concurrent native children.

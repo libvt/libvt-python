@@ -122,14 +122,13 @@ exclude = [
 [tool.hatch.build.targets.sdist]
 include = [
   "src/libvt", "tests", "handbook", "companions", "/examples", "CHANGES", "MIGRATION",
-  "README.md", "LICENSE", "docs/__init__.py", "docs/conf.py", "docs/index.md",
-  "CONSTITUTION.md", "docs/project/constitution.md", "tests/fixtures/pty_process_group.py",
+  "README.md", "LICENSE", "conftest.py", "docs/__init__.py", "docs/conf.py", "docs/index.md",
+  "CONSTITUTION.md", "docs/project/*.md", "docs/redirects.txt", "tests/fixtures/pty_process_group.py",
   "docs/quickstart.md", "docs/player.rst", "docs/migration.rst", "docs/manifest.json", "docs/_ext",
   "docs/_intersphinx", "scripts/*.py",
   "docs/examples/**/*.py", "docs/examples/**/*.json", "docs/topics/index.md", "docs/topics/*.rst",
-  "docs/api/index.md", "docs/api/*.rst", "docs/history.md", "docs/project/index.md",
-  "docs/project/adr/index.md", "docs/project/adr/0001-clean-room-provenance-and-license-firewall.md",
-  "docs/project/adr/published-frames.md", "docs/_templates", "docs/_static/brand",
+  "docs/topics/migrating-from-pyte.md", "docs/api/index.md", "docs/api/*.rst", "docs/history.md",
+  "docs/project/adr/*.md", "docs/_templates", "docs/_static/brand",
   "docs/_static/img", "docs/_static/css", "docs/_static/js", "docs/_static/typefaces",
   "tests/test_docs_vt_player.py",
   "tests/test_docs_vt_examples.py", "tests/test_docs_api_reference.py",
@@ -161,7 +160,7 @@ sphinx-ux-autodoc-layout = false
 sphinx-ux-badges = false
 
 [tool.ty.src]
-include = ["src", "tests", "companions", "conftest.py"]
+include = ["src", "tests", "companions", "examples", "handbook/conf.py", "docs/conf.py", "conftest.py"]
 
 [tool.ty.environment]
 python-version = "3.12"
@@ -272,10 +271,11 @@ convention = "numpy"
 "scripts/bench_vt.py" = ["T201"]
 
 [tool.pytest.ini_options]
-addopts = ["--tb=short", "--strict-markers"]
-testpaths = ["tests"]
+addopts = ["--tb=short", "--strict-markers", "-p", "no:sphinx", "-m", "not slow"]
+testpaths = ["tests", "README.md", "docs"]
 xfail_strict = true
 markers = [
+  "slow: builds docs or packages, or tests examples and plugins in fresh processes",
   "documentation: executable documentation",
   "ghostty: differential tests against compiled libghostty-vt 1.0 shared library",
   "integration: native integration",

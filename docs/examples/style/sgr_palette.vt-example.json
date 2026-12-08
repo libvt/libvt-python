@@ -11,9 +11,9 @@
   "api_refs": [
     "libvt.style.Style",
     "libvt.style.AnsiColor",
-    "libvt.style.IndexedColor",
-    "libvt.style.RgbColor",
-    "libvt.style.UnderlineStyle"
+    "libvt.style.Indexed",
+    "libvt.config.RGB",
+    "libvt.style.Style.underline"
   ],
   "summary": "Pure-data JSON spec rendered live for RGB, 256-color, and underline SGR.",
   "keywords": ["style", "sgr", "rgb", "indexed", "256", "underline", "bold", "italic", "json"],

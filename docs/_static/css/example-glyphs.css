@@ -1,0 +1,20 @@
+@font-face {
+  font-family: "Droid Sans Fallback";
+  src: url("../typefaces/droid-sans-fallback-examples.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+3099, U+30D8-30D9, U+4E2D, U+65E5, U+672C, U+6797, U+6D77, U+7537, U+754C, U+8A9E;
+}
+
+@font-face {
+  font-family: "Droid Sans Fallback Mono";
+  src: url("../typefaces/droid-sans-fallback-examples.woff2") format("woff2");
+  font-display: swap;
+  /* Two IBM Plex Mono cells measure 1.2 em. */
+  size-adjust: 120%;
+  unicode-range: U+3099, U+30D8-30D9, U+4E2D, U+65E5, U+672C, U+6797, U+6D77, U+7537, U+754C, U+8A9E;
+}
+
+html body {
+  --font-stack: "Droid Sans Fallback", "IBM Plex Sans", "IBM Plex Sans Fallback", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-stack--monospace: "Droid Sans Fallback Mono", "IBM Plex Mono", "IBM Plex Mono Fallback", SFMono-Regular, Menlo, Consolas, monospace;
+}

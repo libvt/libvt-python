@@ -223,6 +223,7 @@ def test_default_scrubber_resolves_once_and_preserves_an_opaque_matcher() -> Non
     assert folder.calls == 1
 
 
+@pytest.mark.slow  # Compare snapshots across pytest sessions.
 def test_installed_golden_marks_the_entire_changed_glyph(
     tmp_path: pathlib.Path,
 ) -> None:

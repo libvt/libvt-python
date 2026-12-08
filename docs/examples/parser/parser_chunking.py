@@ -7,8 +7,8 @@
 # api_refs = [
 #   "libvt.parser.Parser",
 #   "libvt.parser.Print",
-#   "libvt.parser.CsiDispatch",
-#   "libvt.parser.OscDispatch",
+#   "libvt.parser.Csi",
+#   "libvt.parser.Osc",
 # ]
 # summary = "Parse VT byte streams incrementally across split UTF-8 and CSI chunks."
 # keywords = ["parser", "vt500", "csi", "osc", "sans-io", "streaming", "chunk"]
@@ -29,12 +29,12 @@
 # params = { chunk_size = 0 }
 # ///
 # @step0: tip="No Parser constructed yet", caption="No sans-I/O Parser instance has processed bytes yet."
-from libvt.parser import CsiDispatch, OscDispatch, Parser, Print
+from libvt.parser import Csi, Osc, Parser, Print
 
 chunk_size = 1  # @param:chunk_size
 wire = b"\x1b]2;hi\x07\x1b[1;32m\xe2\x9c\x93 ok\x1b[0m"
 
-# @step: tip="Feed stream in configured chunks", caption="Emits identical Print, CsiDispatch, and OscDispatch actions regardless of chunk splits.", call="parser.feed(chunk)", returns="list[Action]"
+# @step: tip="Feed stream in configured chunks", caption="Both schedules decode the same text and controls. A feed boundary can split a Print action.", call="parser.feed(chunk)", returns="list[Action]"
 parser = Parser()
 actions = []
 if chunk_size <= 0:
@@ -45,11 +45,11 @@ else:
 summary = [
     (
         type(a).__name__,
-        getattr(a, "char", getattr(a, "final", getattr(a, "data", ""))),
+        getattr(a, "text", getattr(a, "final", getattr(a, "data", ""))),
     )
     for a in actions
 ]
-has_osc = any(isinstance(a, OscDispatch) for a in actions)
-csi_count = sum(1 for a in actions if isinstance(a, CsiDispatch))
-prints = sum(1 for a in actions if isinstance(a, Print))
-# @capture: view="bytes", title="Decoded sans-I/O Parser actions", trace=wire, chunks=[{"label": f"wire (chunk_size={chunk_size})", "bytes": wire}], tokens=[[type(a).__name__, getattr(a, "final", getattr(a, "char", "-")), repr(a)] for a in actions], result={"action_count": len(actions), "has_osc": has_osc, "csi_count": csi_count, "prints": prints}
+has_osc = any(isinstance(a, Osc) for a in actions)
+csi_count = sum(1 for a in actions if isinstance(a, Csi))
+printed = [a.text for a in actions if isinstance(a, Print)]
+# @capture: view="bytes", title="Decoded sans-I/O Parser actions", trace=wire, chunks=[{"label": f"wire (chunk_size={chunk_size})", "bytes": wire}], tokens=[[type(a).__name__, getattr(a, "final", getattr(a, "text", "-")), repr(a)] for a in actions], result={"action_count": len(actions), "has_osc": has_osc, "csi_count": csi_count, "prints": len(printed), "text": "".join(printed)}

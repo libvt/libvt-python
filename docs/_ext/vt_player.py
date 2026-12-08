@@ -1377,7 +1377,12 @@ def _link_call_signature(
     symbols = hints.get("symbols", {})
     var_types = hints.get("var_types", {})
 
-    def _visit(node: ast.AST) -> None:
+    def _visit(node: ast.AST, *, callee: bool = False) -> None:
+        if isinstance(node, ast.Call):
+            _visit(node.func, callee=True)
+            for argument in [*node.args, *node.keywords]:
+                _visit(argument)
+            return
         if isinstance(node, ast.Attribute):
             _visit(node.value)
             attr_bytes = node.attr.encode("utf-8")
@@ -1404,6 +1409,8 @@ def _link_call_signature(
             end = node.end_col_offset
             if end is not None and raw[start:end].decode("utf-8", "ignore") == node.id:
                 known = node.id in symbols or node.id in var_types
+                if not known and not callee:
+                    return
                 cands = symbols.get(node.id) or var_types.get(node.id) or [node.id]
                 res = _resolve_py_target(
                     cands,

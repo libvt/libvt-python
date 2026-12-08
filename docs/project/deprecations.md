@@ -1,13 +1,9 @@
 # Deprecations
 
-Active deprecations with timeline and migration paths.
-
-## Active Deprecations
-
-No active deprecations at this time.
+The current release has no active deprecations.
 
 See [history](../history.md) for past changes and the
-[migration guide](../migration.md) for upgrading between versions.
+[migration guide](../migration.rst) for upgrading between versions.
 
 ## Deprecation Policy
 

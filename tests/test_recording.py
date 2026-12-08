@@ -315,6 +315,7 @@ def test_resume_pen_margins_and_hidden_working_state() -> None:
     )
 
 
+@pytest.mark.slow  # Run a failing suite and read its saved artifacts.
 def test_pytest_failure_replays_its_assertion_before_worker_and_child_cleanup(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -504,6 +505,7 @@ def test_many(vt_factory):
             assert t.frame.text == "BASE" and t.working_frame().text == "BUSY"
 
 
+@pytest.mark.slow  # Run a failing suite and read its saved artifacts.
 def test_pytest_can_inspect_an_assertion_when_exact_capture_is_unavailable(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -699,6 +701,7 @@ def test_failed_artifact_install_retains_the_previous_file(
     assert list(tmp_path.iterdir()) == [path]
 
 
+@pytest.mark.slow  # Run a failing suite and read its saved artifacts.
 def test_pytest_write_error_preserves_other_owners_and_their_host_decisions(
     tmp_path: pathlib.Path,
 ) -> None:

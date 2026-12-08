@@ -2,6 +2,9 @@
 
 # ADR 0008: Mode-aware input encoding, Kitty keyboard stacks, and paste safety
 
+This historical record describes the original API. See the
+{doc}`migration guide </migration>` for current names and behavior.
+
 ## Status
 
 Accepted. 2026-11-21.

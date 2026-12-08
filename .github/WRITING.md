@@ -50,7 +50,7 @@ what actually happens rather than that something is "supported".
 ## Who you are writing for
 
 The default reader writes Python and feeds terminal byte streams into
-libvt's high-level API — `Terminal`, `Screen`, `Snapshot`, `Cell`, and
+libvt's high-level API — `Session`, `Terminal`, `Frame`, `Row`, `Cell`, and
 `assert_screen()`. They are comfortable in Python and terminal output
 concepts, without needing to know libvt's internals: packed 64-bit row
 arrays, CSI subparameter bitmasks, or incremental UTF-8 decoder state.
@@ -260,13 +260,10 @@ rather than guessing the form. `just build-docs` catches a broken
 cross-reference; the doctests do not, so build the docs before you
 commit.
 
-`docs/topics/sync-and-asyncio.md` is the worked example: a concrete
-contract up front (`term.committed` retains the previous frame while
-`term.snapshot()` exposes live changes), independent self-contained
-doctests, separate headings for waiting, write queues, resizing, and
-cleanup, explicit platform and thread-ownership boundaries, and `{class}`
-/ `{meth}` / `{func}` cross-references on first mention. Read it before
-reshaping another page.
+`docs/topics/publications.rst` is a worked example. It states the
+observation contract up front, shows a synchronized repaint in an
+independent doctest and links each operation to its API entry. Read it
+before reshaping another page.
 
 ## The changelog
 

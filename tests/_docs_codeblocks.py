@@ -1,9 +1,8 @@
 """Collect and execute Markdown code blocks and literalincludes in pytest.
 
-This repo-local helper powers documentation verification for ``README.md``,
-``docs/**/*.md``, and ``MIGRATION``. It lives under ``tests/`` so it is shipped
-in sdists for downstream test runs while staying excluded from built wheels and
-``pytest11`` entry points.
+This repo-local helper checks the fences in ``README.md`` and the Markdown pages
+that the published ``docs/`` site builds. It lives under ``tests/`` so it ships in
+sdists while staying out of built wheels and ``pytest11`` entry points.
 """
 
 from __future__ import annotations
@@ -42,6 +41,21 @@ _PACKAGE_SPEC_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9._-]+)(?:\[(?P<extras>[A-Za-z0-9._,-]+)\])?"
     r"(?:[<>=!~].*)?$"
 )
+_INSTALL_PREFIXES = (
+    ("uv", "add"),
+    ("pip", "install"),
+    ("uv", "pip", "install"),
+    ("python", "-m", "pip", "install"),
+)
+_CONTRIBUTOR_COMMANDS = frozenset(
+    {
+        "uv sync --group dev",
+        "uv run pytest",
+        "uv build",
+        "uv run sphinx-build -W -b dirhtml docs docs/_build/dirhtml",
+        "python -m http.server --directory docs/_build/dirhtml",
+    }
+)
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
 PYTHON_LANGUAGES = frozenset({"python", "py", "python3"})
@@ -49,8 +63,22 @@ SHELL_LANGUAGES = frozenset(
     {"console", "bash", "sh", "shell", "zsh", "powershell", "cmd"}
 )
 
-_EXCLUDED_PARTS = frozenset({"_build", "AGENTS.md", "CLAUDE.md"})
-_EXCLUDED_REL_PATHS = frozenset({"docs/project/adr/_template.md"})
+# Markdown pages that docs/conf.py publishes (its ``include_patterns``).
+# Generated ``docs/examples/**`` pages and unpublished pages stay unchecked.
+_LIVE_DOCS = frozenset(
+    {
+        "docs/index.md",
+        "docs/quickstart.md",
+        "docs/history.md",
+        "docs/topics/index.md",
+        "docs/topics/migrating-from-pyte.md",
+        "docs/api/index.md",
+        "docs/project/*.md",
+        "docs/project/adr/00*.md",
+        "docs/project/adr/index.md",
+        "docs/project/adr/published-frames.md",
+    }
+)
 _OPTIONAL_BENCHMARK_DEPS = ("click", "pydantic", "rich", "typer")
 _READONLY_BENCHMARK_SUBCOMMANDS = frozenset(
     {"list-commands", "list-commits", "show-config"}
@@ -155,19 +183,15 @@ class CodeBlockError(AssertionError):
 
 
 def is_checked_markdown(file_path: pathlib.Path, repo_root: pathlib.Path) -> bool:
-    """Return ``True`` when *file_path* is ``README.md`` or a checked ``docs/`` page."""
-    if file_path.suffix.lower() != ".md":
-        return False
+    """Return ``True`` when *file_path* is ``README.md`` or a published docs page."""
     try:
-        rel = file_path.resolve().relative_to(repo_root.resolve())
+        rel = file_path.resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
         return False
-    if any(part in _EXCLUDED_PARTS for part in rel.parts):
-        return False
-    rel_posix = rel.as_posix()
-    if rel_posix in _EXCLUDED_REL_PATHS:
-        return False
-    return rel_posix == "README.md" or (len(rel.parts) >= 2 and rel.parts[0] == "docs")
+    if rel == "README.md" or rel in _LIVE_DOCS:
+        return True
+    path = pathlib.PurePosixPath("/") / rel
+    return any(path.match("/" + pattern) for pattern in _LIVE_DOCS if "*" in pattern)
 
 
 def _strip_doctest_hide(match: re.Match[str]) -> str:
@@ -830,20 +854,28 @@ def _known_extras(repo_root: pathlib.Path) -> frozenset[str]:
     return frozenset({"pytest", "syrupy"})
 
 
+def _install_specs(tokens: list[str]) -> list[str] | None:
+    """Return the package specs of an install command, or ``None`` for others."""
+    for prefix in _INSTALL_PREFIXES:
+        if len(tokens) > len(prefix) and tuple(tokens[: len(prefix)]) == prefix:
+            return [tok for tok in tokens[len(prefix) :] if not tok.startswith("-")]
+    return None
+
+
 def _validate_package_install(
     tokens: list[str],
     location: str,
     repo_root: pathlib.Path,
 ) -> None:
-    """Validate ``uv add`` / ``pip install`` package specs syntactically."""
-    specs = [tok for tok in tokens[2:] if not tok.startswith("-")]
+    """Validate install specs: ``libvt`` from an index or ``.`` from a checkout."""
+    specs = _install_specs(tokens)
     if not specs:
         msg = f"{location}: install command specifies no package"
         raise CodeBlockError(msg)
     known = _known_extras(repo_root)
     for spec in specs:
         match = _PACKAGE_SPEC_RE.match(spec)
-        if match is None or match.group("name") != "libvt":
+        if match is None or match.group("name") not in {"libvt", "."}:
             msg = f"{location}: unexpected install package spec {spec!r}"
             raise CodeBlockError(msg)
         extras = match.group("extras")
@@ -913,8 +945,6 @@ def _is_safe_pytest_target_command(args: list[str]) -> bool:
 def _classify_single_command(
     cmd: ConsoleCommand,
     block: MarkdownBlock,
-    *,
-    block_has_fire_pytest: bool,
 ) -> ConsoleClassification:
     """Classify one logical command inside a ``console`` block."""
     location = f"{block.rel_path}:{block.start_line}"
@@ -963,10 +993,8 @@ def _classify_single_command(
     tokens = stages[0]
     norm = _strip_uv_run(tokens)
 
-    # 1. Package install snippets (uv add / pip install).
-    if (len(tokens) >= 3 and tokens[0] == "uv" and tokens[1] == "add") or (
-        len(tokens) >= 3 and tokens[0] == "pip" and tokens[1] == "install"
-    ):
+    # 1. Package install snippets (uv add, pip install, from an index or checkout).
+    if _install_specs(tokens) is not None:
         return ConsoleClassification(
             ConsoleKind.NON_RUNNABLE,
             "package-install",
@@ -989,6 +1017,18 @@ def _classify_single_command(
             ConsoleKind.NON_RUNNABLE,
             "release-git",
             "release git command template (mutates repository/remotes)",
+        )
+
+    # 2b. Contributor build, test and serve commands on the project page. A bare
+    # ``pytest`` here would re-enter this collector, so it is never run.
+    if (
+        block.rel_path == "docs/project/index.md"
+        and cmd.command in _CONTRIBUTOR_COMMANDS
+    ):
+        return ConsoleClassification(
+            ConsoleKind.NON_RUNNABLE,
+            "contributor-workflow",
+            "contributor install, test, build and serve command",
         )
 
     # 3. Optional external native library (LIBGHOSTTY_VT_PATH=... pytest -m ghostty).
@@ -1067,19 +1107,6 @@ def _classify_single_command(
             "runnable pytest invocation",
         )
 
-    # 7. FIRE evidence discovery following `pytest --basetemp fire-evidence-01`.
-    if (
-        block_has_fire_pytest
-        and tokens[0] == "rg"
-        and "fire.json" in tokens
-        and "fire-evidence-01" in tokens
-    ):
-        return ConsoleClassification(
-            ConsoleKind.RUN,
-            "fire-evidence-check",
-            "verify fire.json artifacts produced by prior pytest command",
-        )
-
     return ConsoleClassification(
         ConsoleKind.UNCLASSIFIED,
         "unclassified",
@@ -1112,18 +1139,7 @@ def classify_console_block(
             )
         ]
 
-    has_fire_pytest = any(
-        "tests/test_fire.py" in cmd.command and "fire-evidence-01" in cmd.command
-        for cmd in commands
-    )
-    classifications = [
-        _classify_single_command(
-            cmd,
-            block,
-            block_has_fire_pytest=has_fire_pytest,
-        )
-        for cmd in commands
-    ]
+    classifications = [_classify_single_command(cmd, block) for cmd in commands]
     return commands, classifications
 
 
@@ -1457,9 +1473,9 @@ def _run_pytest_command(
         if replay_dir is None or not replay_dir.is_dir():
             msg = f"{location}: replay demo produced no replay directory"
             raise CodeBlockError(msg)
-        artifacts = sorted(replay_dir.rglob("*.json"))
+        artifacts = sorted(replay_dir.rglob("*.vtr"))
         if not artifacts:
-            msg = f"{location}: replay demo produced no JSON artifact"
+            msg = f"{location}: replay demo produced no recording"
             raise CodeBlockError(msg)
         replay = _run_subprocess(
             [sys.executable, "-m", "libvt", "replay", str(artifacts[0])],
@@ -1486,46 +1502,6 @@ def _run_pytest_command(
         )
         raise CodeBlockError(msg)
     _assert_expected_output(cmd.expected_output, result.stdout, location, cmd.command)
-
-
-def _run_fire_evidence_command(
-    cmd: ConsoleCommand,
-    tokens: list[str],
-    sandbox_dir: pathlib.Path,
-    env: dict[str, str],
-    location: str,
-) -> None:
-    """Verify ``fire.json`` artifacts generated by the preceding FIRE pytest run."""
-    evidence_dir = _safe_sandbox_path(sandbox_dir, "fire-evidence-01", location)
-    rg_bin = shutil.which("rg")
-    if rg_bin is not None:
-        result = _run_subprocess(
-            [rg_bin, *tokens[1:]],
-            cwd=sandbox_dir,
-            env=env,
-            timeout=30.0,
-        )
-        if result.returncode != 0 or not result.stdout.strip():
-            msg = (
-                f"{location}: rg found no fire.json reports "
-                f"(exit {result.returncode})\n{result.stdout}{result.stderr}"
-            )
-            raise CodeBlockError(msg)
-        normalized = "\n".join(
-            sorted(pathlib.Path(line).as_posix() for line in result.stdout.splitlines())
-        )
-        _assert_expected_output(cmd.expected_output, normalized, location, cmd.command)
-    else:
-        reports = list(evidence_dir.rglob("fire.json"))
-        if not reports:
-            msg = f"{location}: no fire.json reports in {evidence_dir}"
-            raise CodeBlockError(msg)
-        if cmd.expected_output:
-            resolved_sandbox = sandbox_dir.resolve()
-            actual = "\n".join(
-                sorted(p.relative_to(resolved_sandbox).as_posix() for p in reports)
-            )
-            _assert_expected_output(cmd.expected_output, actual, location, cmd.command)
 
 
 def run_console_codeblock(block: MarkdownBlock, repo_root: pathlib.Path) -> None:
@@ -1566,8 +1542,6 @@ def run_console_codeblock(block: MarkdownBlock, repo_root: pathlib.Path) -> None
                 )
             elif classification.category == "pytest-command":
                 _run_pytest_command(cmd, norm, repo_root, sandbox_dir, env, location)
-            elif classification.category == "fire-evidence-check":
-                _run_fire_evidence_command(cmd, tokens, sandbox_dir, env, location)
 
 
 def run_literalinclude_check(block: MarkdownBlock, repo_root: pathlib.Path) -> None:
@@ -1639,40 +1613,6 @@ def run_literalinclude_check(block: MarkdownBlock, repo_root: pathlib.Path) -> N
     if end_idx <= start_idx:
         msg = f"{location}: literalinclude slice is empty in {target.name}"
         raise CodeBlockError(msg)
-
-
-def classify_migration_blocks(
-    repo_root: pathlib.Path,
-) -> list[tuple[MarkdownBlock, str]]:
-    """Classify every ``python`` fence in ``MIGRATION`` as historical or fail.
-
-    Parameters
-    ----------
-    repo_root : pathlib.Path
-        Repository root containing ``MIGRATION``.
-
-    Returns
-    -------
-    list[tuple[MarkdownBlock, str]]
-        Pairs of ``(block, classification)`` for every ``python`` fence found.
-    """
-    migration = repo_root / "MIGRATION"
-    blocks = parse_markdown_blocks(migration, repo_root)
-    classified: list[tuple[MarkdownBlock, str]] = []
-    for block in blocks:
-        if block.language not in PYTHON_LANGUAGES:
-            continue
-        lines = [ln.strip() for ln in block.body.splitlines() if ln.strip()]
-        has_before = any(ln.startswith("# Before") for ln in lines)
-        has_after = any(ln.startswith("# After") for ln in lines)
-        if not (has_before and has_after):
-            msg = (
-                f"Unclassified python block in {block.rel_path}:{block.start_line}: "
-                "expected historical '# Before' / '# After' migration block"
-            )
-            raise CodeBlockError(msg)
-        classified.append((block, "historical-migration-diff"))
-    return classified
 
 
 class _MarkdownCodeBlockItem(pytest.Item):

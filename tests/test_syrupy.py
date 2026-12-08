@@ -209,6 +209,7 @@ def test_configure_pathlike_and_unhashable_scrubbers() -> None:
 
 @pytest.mark.integration
 @pytest.mark.skipif(os.name != "posix", reason="requires a POSIX terminal")
+@pytest.mark.slow  # Load plugins in fresh pytest sessions.
 def test_default_failure_output_keeps_column_summary_and_pty_colors(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -397,6 +398,7 @@ def test_saved_nested_frame_preserves_unicode_row_width(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("modules", [False, True], ids=["entry-points", "modules"])
+@pytest.mark.slow  # Load plugins in fresh pytest sessions.
 def test_syrupy_snapshot_marker_updates_terminal_only_fixture(
     modules: bool, tmp_path: pathlib.Path
 ) -> None:
@@ -465,6 +467,7 @@ def test_syrupy_snapshot_marker_updates_terminal_only_fixture(
 
 
 @pytest.mark.integration
+@pytest.mark.slow  # Load plugins in fresh pytest sessions.
 def test_vt_snapshot_fixture_loads_only_when_syrupy_is_installed(
     tmp_path: pathlib.Path,
 ) -> None:
