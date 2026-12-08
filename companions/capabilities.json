@@ -1,0 +1,77 @@
+{
+  "schema": "libvt-capabilities/1",
+  "language": "JavaScript",
+  "module": "companions/port.mjs",
+  "profile": "published-frame/portable-v1",
+  "fixture_defaults": {
+    "encoding": "UTF-8",
+    "observation": "after the last input chunk",
+    "coordinates": "zero-based display cells",
+    "width": "ASCII 1, CJK Unified Ideographs 2, U+0300–U+036F 0",
+    "style": "plain initially; first-row bold columns count leading cells",
+    "schedules": [
+      "as specified",
+      "whole input",
+      "one byte per feed"
+    ]
+  },
+  "claims": [
+    {
+      "id": "streaming-utf8",
+      "fixtures": [
+        "tests/styled-wide-cursor-reply-v1.json",
+        "companions/fixtures/streamed-wide-reply.json",
+        "companions/fixtures/wide-margin-and-mark.json"
+      ]
+    },
+    {
+      "id": "wide-cell-continuation",
+      "fixtures": [
+        "tests/styled-wide-cursor-reply-v1.json",
+        "companions/fixtures/position-and-wide.json",
+        "companions/fixtures/half-wide-pen.json",
+        "companions/fixtures/wide-margin-and-mark.json"
+      ]
+    },
+    {
+      "id": "sgr-bold",
+      "fixtures": [
+        "tests/styled-wide-cursor-reply-v1.json",
+        "companions/fixtures/half-wide-pen.json"
+      ]
+    },
+    {
+      "id": "cursor-position",
+      "fixtures": [
+        "companions/fixtures/position-and-wide.json",
+        "companions/fixtures/erase-left.json"
+      ]
+    },
+    {
+      "id": "cursor-position-report",
+      "fixtures": [
+        "tests/styled-wide-cursor-reply-v1.json",
+        "companions/fixtures/streamed-wide-reply.json",
+        "companions/fixtures/cr-lf-scroll.json"
+      ]
+    },
+    {
+      "id": "combining-diacritic-and-wrap",
+      "fixtures": [
+        "companions/fixtures/wide-margin-and-mark.json"
+      ]
+    },
+    {
+      "id": "erase-left-of-cursor",
+      "fixtures": [
+        "companions/fixtures/erase-left.json"
+      ]
+    },
+    {
+      "id": "carriage-return-line-feed-scroll",
+      "fixtures": [
+        "companions/fixtures/cr-lf-scroll.json"
+      ]
+    }
+  ]
+}

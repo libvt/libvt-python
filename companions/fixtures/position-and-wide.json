@@ -1,0 +1,29 @@
+{
+  "id": "position-and-wide/v1",
+  "size": {
+    "rows": 2,
+    "cols": 7
+  },
+  "input_hex": [
+    "61621b5b323b",
+    "3348",
+    "e6b5",
+    "b75a1b5b366e"
+  ],
+  "expect": {
+    "lines": [
+      "ab",
+      "  海Z"
+    ],
+    "widths": [
+      1,
+      1
+    ],
+    "cursor": [
+      1,
+      5
+    ],
+    "bold_columns": [],
+    "reply_hex": "1b5b323b3652"
+  }
+}

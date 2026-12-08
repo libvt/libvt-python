@@ -1,0 +1,32 @@
+{
+  "id": "cr-lf-scroll/v1",
+  "size": {
+    "rows": 2,
+    "cols": 5
+  },
+  "input_hex": [
+    "6162630d",
+    "580a",
+    "59",
+    "0d0a5a1b5b366e"
+  ],
+  "expect": {
+    "lines": [
+      " Y",
+      "Z"
+    ],
+    "widths": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "cursor": [
+      1,
+      1
+    ],
+    "bold_columns": [],
+    "reply_hex": "1b5b323b3252"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "id": "wide-margin-and-mark/v1",
+  "size": {
+    "rows": 2,
+    "cols": 4
+  },
+  "input_hex": [
+    "61",
+    "62",
+    "63",
+    "e7",
+    "95",
+    "8c",
+    "78",
+    "79",
+    "cc",
+    "81",
+    "1b",
+    "5b",
+    "36",
+    "6e"
+  ],
+  "expect": {
+    "lines": [
+      "abc",
+      "界xý"
+    ],
+    "widths": [
+      1,
+      1,
+      1,
+      0
+    ],
+    "cursor": [
+      1,
+      3
+    ],
+    "bold_columns": [],
+    "reply_hex": "1b5b323b3452"
+  }
+}
