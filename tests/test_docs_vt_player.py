@@ -1469,3 +1469,231 @@ def test_png_graphics_decoder_and_schema_v1() -> None:
     bad_payload["steps"][-1]["view"]["graphics"][0]["imageDataUri"] = 123
     with pytest.raises(ValueError, match="imageDataUri"):
         validate_example_payload_dict(bad_payload)
+
+
+def test_graphics_ssr_csr_split_z_and_legend_toggle() -> None:
+    """Verify SSR/CSR ``vt-gfx-img``, split-Z layers, and legend mode toggle."""
+    from docs._ext.vt_player import _render_step_view_html, _render_terminal_grid_html
+    from docs._ext.vt_player_schema import (
+        DemoStep,
+        GraphicsBox,
+        RenderedCell,
+        TerminalFrame,
+    )
+
+    sample_uri = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII="
+    )
+    row = tuple(RenderedCell(text="A", style_css="", classes=()) for _ in range(8))
+    frame = TerminalFrame(
+        step=1,
+        rows=2,
+        cols=8,
+        cursor_row=0,
+        cursor_col=0,
+        cursor_visible=False,
+        sync_active=False,
+        inspect_cells=(),
+        grid=(row, row),
+        lines=("AAAAAAAA", "AAAAAAAA"),
+        graphics=(
+            GraphicsBox(
+                placement_id=1,
+                protocol="kitty",
+                row=0,
+                col=0,
+                rows=2,
+                cols=4,
+                label="#1 KITTY",
+                z_index=-1,
+                width_px=1,
+                height_px=1,
+                image_data_uri=sample_uri,
+            ),
+            GraphicsBox(
+                placement_id=2,
+                protocol="sixel",
+                row=0,
+                col=4,
+                rows=1,
+                cols=4,
+                label="#2 SIXEL",
+                z_index=2,
+                width_px=1,
+                height_px=1,
+                image_data_uri=sample_uri,
+            ),
+        ),
+    )
+
+    grid_html = _render_terminal_grid_html(frame)
+    under_pos = grid_html.find('<div class="vt-gfx-layer vt-gfx-layer--under"')
+    row_pos = grid_html.find('<div class="vt-term__row">')
+    over_pos = grid_html.find('<div class="vt-gfx-layer" aria-hidden="true">')
+    assert 0 < under_pos < row_pos < over_pos
+    assert 'data-gfx-protocol="kitty"' in grid_html
+    assert 'data-gfx-z-index="-1"' in grid_html
+    assert (
+        f'<img class="vt-gfx-img" src="{sample_uri}" alt="" decoding="async">'
+        in grid_html
+    )
+    assert 'data-gfx-idx="0"' in grid_html
+    assert 'data-gfx-idx="1"' in grid_html
+    assert (
+        'data-gfx-mode-btn="pixels" aria-pressed="false">Pixels</button>' in grid_html
+    )
+    assert 'data-gfx-mode-btn="both" aria-pressed="true">Both</button>' in grid_html
+    assert (
+        'data-gfx-mode-btn="bounds" aria-pressed="false">Bounds</button>' in grid_html
+    )
+
+    step_obj = DemoStep(
+        index=1,
+        lines=(1, 1),
+        call="term.feed(...)",
+        return_type="None",
+        short_tip="Graphics",
+        caption="Graphics step",
+        result_json="{}",
+        vt_trace=(),
+        frame=frame,
+        view_dict={"kind": "terminal"},
+    )
+    step_html = _render_step_view_html(step_obj, opening=1)
+    assert 'data-gfx-mode="both"' in step_html
+
+    # Real graphics-placements SSR HTML renders PNG <img> tags + legend toggle
+    gfx_html = render_player_html(_compile_default("graphics-placements").example)
+    assert '<img class="vt-gfx-img" src="data:image/png;base64,iVBORw0KGgo' in gfx_html
+    assert 'data-gfx-mode="both"' in gfx_html
+    assert "vt-gfx-modes__btn" in gfx_html
+
+    # Verify CSR parity in vt-player.js & responsive styles in CSS
+    static_dir = _REPO_ROOT / "docs" / "_static"
+    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
+    assert 'img.className = "vt-gfx-img";' in js_text
+    assert 'img.decoding = "async";' in js_text
+    assert "vt-gfx-layer--under" in js_text
+    assert 'overLayer.className = "vt-gfx-layer";' in js_text
+    assert "data-gfx-mode-btn" in js_text
+    assert "setGfxHighlight" in js_text
+    assert "is-gfx-hovered" in js_text
+    assert "bindGfxContainer(framesWrap, exSignal);" in js_text
+    assert "bindGfxContainer(asideFrame, asideSig);" in js_text
+
+    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
+    assert ".vt-gfx-layer--under {" in player_css
+    assert "z-index: 2;" in player_css
+    assert "max-width: 100cqi;" in player_css
+    assert "overflow-wrap: anywhere;" in player_css
+    assert ":has(.vt-gfx-img)" in player_css
+    assert "image-rendering: pixelated;" in player_css
+    assert "image-rendering: crisp-edges;" in player_css
+    assert "object-fit: fill;" in player_css
+    assert '.vt-term__frame[data-gfx-mode="pixels"]' in player_css
+    assert '.vt-term__frame[data-gfx-mode="bounds"]' in player_css
+    assert ".vt-gfx-box[data-gfx-active]" in player_css
+    assert "min-height: 2.5rem;" in player_css
+    assert "html.no-js .vt-player .vt-gfx-modes" in player_css
+
+    examples_css = (static_dir / "css" / "vt-examples.css").read_text(encoding="utf-8")
+    assert ".vt-recipe-aside__stage .vt-gfx-legend" in examples_css
+
+
+def test_graphics_crop_mask_subcell_and_z_order() -> None:
+    """Verify source crop, cell visible_mask erasure, subcell offsets, and z_index."""
+    import base64
+
+    from docs._ext.vt_player import _render_terminal_grid_html
+    from docs._ext.vt_player_graphics import (
+        CapturedWire,
+        capture_graphics_wires,
+        normalize_graphics,
+        render_wire_png_data_uri,
+    )
+    from docs._ext.vt_player_schema import RenderedCell, TerminalFrame
+
+    # 1. Source crop + partial cell visible_mask erasure
+    # 4x2 f=32 RGBA grid: top-left(red), top-right(green),
+    # bottom-left(blue), bottom-right(yellow) per 2x1 cells in 2x2 grid
+    px = bytearray()
+    colors = [
+        (255, 0, 0, 255),
+        (255, 0, 0, 255),
+        (0, 255, 0, 255),
+        (0, 255, 0, 255),
+        (0, 0, 255, 255),
+        (0, 0, 255, 255),
+        (255, 255, 0, 255),
+        (255, 255, 0, 255),
+    ]
+    for r, g, b, a in colors:
+        px.extend((r, g, b, a))
+    wire = CapturedWire(
+        protocol="kitty",
+        width_px=4,
+        height_px=2,
+        wire=base64.b64encode(bytes(px)).decode("ascii"),
+        wire_format=32,
+    )
+    # Crop 2x2 region starting at x=2, y=0 (right half) and mask row=0 visible,
+    # row=1 occluded -> mask bits: (row=0,col=0)=1, (row=1,col=0)=0 -> 0b01
+    uri, cw, ch = render_wire_png_data_uri(
+        wire,
+        source_x=2,
+        source_y=0,
+        source_width=2,
+        source_height=2,
+        rows=2,
+        cols=1,
+        visible_mask=0b01,
+    )
+    assert (cw, ch) == (2, 2)
+    dw, dh, rgba = _decode_png_rgba_for_test(uri)
+    assert (dw, dh) == (2, 2)
+    # Row 0 kept green, row 1 masked to transparent
+    assert tuple(rgba[0:4]) == (0, 255, 0, 255)
+    assert tuple(rgba[8:12]) == (0, 0, 0, 0)
+
+    # 2. Live Terminal capture resolves I= external id, subcell offset, and z_index
+    import libvt
+
+    with capture_graphics_wires() as reg:
+        term = libvt.Terminal(rows=4, cols=10)
+        raw_px = bytes([250, 10, 20] * 4)  # 2x2 RGB
+        b64 = base64.b64encode(raw_px).decode("ascii")
+        # Upload i=7 (2x2), then place with a=p,i=7,X=4,Y=8,z=-3 (8x16 cell -> 50%)
+        seq = (
+            f"\x1b_Ga=t,f=24,s=2,v=2,i=7;{b64}\x1b\\"
+            "\x1b_Ga=p,i=7,c=1,r=1,X=4,Y=8,z=-3\x1b\\"
+        ).encode("ascii")
+        term.feed(seq)
+        boxes = normalize_graphics(term.snapshot().placements, tap_registry=reg)
+
+    assert len(boxes) == 1
+    box = boxes[0]
+    assert box.z_index == -3
+    assert box.offset_x_pct == pytest.approx(50.0)
+    assert box.offset_y_pct == pytest.approx(50.0)
+    assert box.image_data_uri.startswith("data:image/png;base64,iVBORw0KGgo")
+
+    # 3. SSR splits layers cleanly and carries transform for subcell offset
+    row = tuple(RenderedCell(text=" ", style_css="", classes=()) for _ in range(4))
+    frame = TerminalFrame(
+        step=1,
+        rows=2,
+        cols=4,
+        cursor_row=0,
+        cursor_col=0,
+        cursor_visible=False,
+        sync_active=False,
+        inspect_cells=(),
+        grid=(row, row),
+        lines=("    ", "    "),
+        graphics=(box,),
+    )
+    html_out = _render_terminal_grid_html(frame)
+    assert "vt-gfx-layer--under" in html_out
+    assert "transform:translate(50.0000%,50.0000%)" in html_out
+    assert ";z-index:-3" in html_out

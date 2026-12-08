@@ -117,7 +117,8 @@ html.no-js .vt-player [data-vt-random],
 html.no-js .vt-player .vt-picker__caret,
 html.no-js .vt-player .vt-code__step,
 html.no-js .vt-player .vt-code__step-group,
-html.no-js .vt-player .vt-controls {
+html.no-js .vt-player .vt-controls,
+html.no-js .vt-player .vt-gfx-modes {
   display: none;
 }
 
@@ -145,7 +146,8 @@ html.no-js .vt-player .vt-inspector__item {
   .vt-player .vt-picker__caret,
   .vt-player .vt-code__step,
   .vt-player .vt-code__step-group,
-  .vt-player .vt-controls {
+  .vt-player .vt-controls,
+  .vt-player .vt-gfx-modes {
     display: none;
   }
 
@@ -1093,6 +1095,7 @@ html.no-js .vt-player .vt-inspector__item {
 
 .vt-term__cells {
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   width: calc(var(--vt-cols, 34) * 1ch);
@@ -1101,7 +1104,12 @@ html.no-js .vt-player .vt-inspector__item {
 .vt-gfx-layer {
   position: absolute;
   inset: 0;
+  z-index: 2;
   pointer-events: none;
+}
+
+.vt-gfx-layer--under {
+  z-index: 0;
 }
 
 .vt-gfx-box {
@@ -1114,6 +1122,7 @@ html.no-js .vt-player .vt-inspector__item {
   border-radius: 0.25rem;
   background: rgba(56, 189, 248, 0.14);
   overflow: hidden;
+  transition: border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
 }
 
 .vt-gfx-box--sixel {
@@ -1121,7 +1130,25 @@ html.no-js .vt-player .vt-inspector__item {
   background: rgba(192, 132, 252, 0.14);
 }
 
+.vt-gfx-box:has(.vt-gfx-img) {
+  background: transparent;
+}
+
+.vt-gfx-img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
 .vt-gfx-box__tag {
+  position: relative;
+  z-index: 1;
   flex-shrink: 1;
   min-width: 0;
   max-width: 100%;
@@ -1138,10 +1165,52 @@ html.no-js .vt-player .vt-inspector__item {
   white-space: nowrap;
 }
 
+.vt-term__frame[data-gfx-mode="pixels"] .vt-gfx-box:has(.vt-gfx-img):not([data-gfx-active]) {
+  border-color: transparent;
+  background: transparent;
+  border-radius: 0;
+}
+
+.vt-term__frame[data-gfx-mode="pixels"] .vt-gfx-box:has(.vt-gfx-img):not([data-gfx-active]) .vt-gfx-box__tag {
+  display: none;
+}
+
+.vt-term__frame[data-gfx-mode="bounds"] .vt-gfx-img {
+  display: none;
+}
+
+.vt-term__frame[data-gfx-mode="bounds"] .vt-gfx-box {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.vt-term__frame[data-gfx-mode="bounds"] .vt-gfx-box--sixel {
+  background: rgba(192, 132, 252, 0.14);
+}
+
+.vt-term__frame[data-gfx-has-active] .vt-gfx-box:not([data-gfx-active]) {
+  opacity: 0.48;
+}
+
+.vt-gfx-box[data-gfx-active] {
+  z-index: 10 !important;
+  border-style: dashed;
+  border-color: #7dd3fc;
+  box-shadow: 0 0 0 1px #38bdf8, inset 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+.vt-gfx-box--sixel[data-gfx-active] {
+  border-color: #d8b4fe;
+  box-shadow: 0 0 0 1px #c084fc, inset 0 0 0 1px rgba(192, 132, 252, 0.35);
+}
+
 .vt-gfx-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.65rem;
+  max-width: 100cqi;
+  min-width: 0;
   margin-top: 0.5rem;
   padding-top: 0.4rem;
   border-top: 1px solid var(--vt-term-border);
@@ -1151,13 +1220,53 @@ html.no-js .vt-player .vt-inspector__item {
   color: var(--vt-term-muted);
 }
 
+.vt-gfx-legend__items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.55rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .vt-gfx-legend__item {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+  min-width: 0;
+  padding: 0.14rem 0.35rem;
+  border-radius: var(--vt-radius-sm, 0.25rem);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.vt-gfx-legend__text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.vt-gfx-legend__item:hover,
+.vt-gfx-legend__item.is-gfx-hovered,
+.vt-gfx-legend__item[data-gfx-active] {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--vt-term-fg);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.42);
+}
+
+.vt-gfx-legend__item--sixel:hover,
+.vt-gfx-legend__item--sixel.is-gfx-hovered,
+.vt-gfx-legend__item--sixel[data-gfx-active] {
+  background: rgba(192, 132, 252, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(192, 132, 252, 0.45);
+}
+
+.vt-gfx-legend__item:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 1px;
 }
 
 .vt-gfx-legend__swatch {
+  flex: none;
   width: 0.55rem;
   height: 0.55rem;
   border: 1px dashed #38bdf8;
@@ -1168,6 +1277,49 @@ html.no-js .vt-player .vt-inspector__item {
 .vt-gfx-legend__item--sixel .vt-gfx-legend__swatch {
   border-color: #c084fc;
   background: rgba(192, 132, 252, 0.2);
+}
+
+.vt-gfx-modes {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0.1rem;
+  border: 1px solid var(--vt-term-border);
+  border-radius: var(--vt-radius-sm, 0.25rem);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.vt-gfx-modes__btn {
+  border: 0;
+  border-radius: 0.18rem;
+  padding: 0.16rem 0.42rem;
+  background: transparent;
+  color: var(--vt-term-muted);
+  font-family: var(--vt-mono);
+  font-size: 0.625rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.vt-gfx-modes__btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--vt-term-fg);
+}
+
+.vt-gfx-modes__btn[aria-pressed="true"] {
+  background: rgba(56, 189, 248, 0.2);
+  color: #e0f2fe;
+  font-weight: 600;
+}
+
+.vt-gfx-modes__btn:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid #38bdf8;
+  outline-offset: 1px;
 }
 
 /* Non-terminal polymorphic views (diff / bytes / events) rendered in dark bezel */
@@ -1353,6 +1505,8 @@ html.no-js .vt-player .vt-inspector__item {
 }
 
 .vt-term__row {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: repeat(var(--vt-cols, 34), 1ch);
   width: calc(var(--vt-cols, 34) * 1ch);
@@ -2183,6 +2337,13 @@ a.vt-cell.is-link:focus-visible {
   .vt-picker__trigger {
     height: 2.5rem;
     min-height: 2.5rem;
+  }
+
+  .vt-gfx-modes__btn,
+  .vt-gfx-legend__item {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    padding: 0.25rem 0.55rem;
   }
 }
 

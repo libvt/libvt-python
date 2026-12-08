@@ -148,7 +148,8 @@
     return el;
   }
 
-  function buildTerminalGridDom(view, styles, links) {
+  function buildTerminalGridDom(view, styles, links, gfxMode) {
+    var activeMode = gfxMode || "both";
     var gridEl = document.createElement("div");
     gridEl.className = "vt-term__grid";
     gridEl.style.setProperty("--vt-cols", String(view.cols));
@@ -163,6 +164,7 @@
     var curCol =
       view.cursorVisible && Array.isArray(view.cursor) ? view.cursor[1] : -1;
 
+    var rowsFrag = document.createDocumentFragment();
     var gridRows = Array.isArray(view.grid) ? view.grid : [];
     for (var r = 0; r < view.rows; r += 1) {
       var rowEl = document.createElement("div");
@@ -220,19 +222,22 @@
         rowEl.appendChild(createCellNode(" ", "", padCls, null));
         col += 1;
       }
-      cellsEl.appendChild(rowEl);
+      rowsFrag.appendChild(rowEl);
     }
 
     var legendEl = null;
+    var underLayer = null;
+    var overLayer = null;
     if (Array.isArray(view.graphics) && view.graphics.length > 0) {
-      var layer = document.createElement("div");
-      layer.className = "vt-gfx-layer";
-      layer.setAttribute("aria-hidden", "true");
+      var underEntries = [];
+      var overEntries = [];
       legendEl = document.createElement("div");
       legendEl.className = "vt-gfx-legend";
+      var legendItemsWrap = document.createElement("div");
+      legendItemsWrap.className = "vt-gfx-legend__items";
       var totalR = Math.max(1, view.rows);
       var totalC = Math.max(1, view.cols);
-      view.graphics.forEach(function (gfx) {
+      view.graphics.forEach(function (gfx, idx) {
         var proto = String(gfx.protocol || "kitty");
         var protoUpper = proto.toUpperCase();
         var gid = gfx.id !== undefined ? gfx.id : gfx.placement_id || 0;
@@ -248,13 +253,34 @@
           "," +
           gfx.col +
           ")";
+        var zIdx = Number(gfx.zIndex || 0);
         var box = document.createElement("div");
         box.className = "vt-gfx-box vt-gfx-box--" + proto;
+        box.dataset.gfxIdx = String(idx);
+        box.dataset.gfxProtocol = proto;
+        box.dataset.gfxZIndex = String(zIdx);
+        if (gfx.widthPx) box.dataset.gfxWidthPx = String(gfx.widthPx);
+        if (gfx.heightPx) box.dataset.gfxHeightPx = String(gfx.heightPx);
         box.setAttribute("title", summary);
         box.style.left = ((gfx.col / totalC) * 100).toFixed(4) + "%";
         box.style.top = ((gfx.row / totalR) * 100).toFixed(4) + "%";
         box.style.width = ((gfx.cols / totalC) * 100).toFixed(4) + "%";
         box.style.height = ((gfx.rows / totalR) * 100).toFixed(4) + "%";
+        if (zIdx) box.style.zIndex = String(zIdx);
+        if (gfx.imageDataUri) {
+          var img = document.createElement("img");
+          img.className = "vt-gfx-img";
+          img.src = String(gfx.imageDataUri);
+          img.alt = "";
+          img.decoding = "async";
+          var offX = Number(gfx.offsetXPct || 0);
+          var offY = Number(gfx.offsetYPct || 0);
+          if (offX || offY) {
+            img.style.transform =
+              "translate(" + offX.toFixed(4) + "%," + offY.toFixed(4) + "%)";
+          }
+          box.appendChild(img);
+        }
         var gCols = Number(gfx.cols || 0);
         var idMatch = /^(#\d+)\b/.exec(String(labelText).trim());
         var boxTagText =
@@ -265,10 +291,14 @@
           tag.textContent = boxTagText;
           box.appendChild(tag);
         }
-        layer.appendChild(box);
+        var entry = { z: zIdx, idx: idx, node: box };
+        if (zIdx < 0) underEntries.push(entry);
+        else overEntries.push(entry);
 
         var item = document.createElement("span");
         item.className = "vt-gfx-legend__item vt-gfx-legend__item--" + proto;
+        item.dataset.gfxIdx = String(idx);
+        item.tabIndex = 0;
         var swatch = document.createElement("span");
         swatch.className = "vt-gfx-legend__swatch";
         swatch.setAttribute("aria-hidden", "true");
@@ -277,10 +307,53 @@
         txt.textContent = summary;
         item.appendChild(swatch);
         item.appendChild(txt);
-        legendEl.appendChild(item);
+        legendItemsWrap.appendChild(item);
       });
-      cellsEl.appendChild(layer);
+      var byZ = function (a, b) {
+        return a.z - b.z || a.idx - b.idx;
+      };
+      if (underEntries.length > 0) {
+        underEntries.sort(byZ);
+        underLayer = document.createElement("div");
+        underLayer.className = "vt-gfx-layer vt-gfx-layer--under";
+        underLayer.setAttribute("aria-hidden", "true");
+        underEntries.forEach(function (e) {
+          underLayer.appendChild(e.node);
+        });
+      }
+      if (overEntries.length > 0) {
+        overEntries.sort(byZ);
+        overLayer = document.createElement("div");
+        overLayer.className = "vt-gfx-layer";
+        overLayer.setAttribute("aria-hidden", "true");
+        overEntries.forEach(function (e) {
+          overLayer.appendChild(e.node);
+        });
+      }
+      legendEl.appendChild(legendItemsWrap);
+      var modesEl = document.createElement("div");
+      modesEl.className = "vt-gfx-modes";
+      modesEl.setAttribute("role", "group");
+      modesEl.setAttribute("aria-label", "Graphics overlay mode");
+      [
+        ["pixels", "Pixels"],
+        ["both", "Both"],
+        ["bounds", "Bounds"],
+      ].forEach(function (pair) {
+        var mBtn = document.createElement("button");
+        mBtn.type = "button";
+        mBtn.className = "vt-gfx-modes__btn";
+        mBtn.dataset.gfxModeBtn = pair[0];
+        mBtn.setAttribute("aria-pressed", pair[0] === activeMode ? "true" : "false");
+        mBtn.textContent = pair[1];
+        modesEl.appendChild(mBtn);
+      });
+      legendEl.appendChild(modesEl);
     }
+
+    if (underLayer) cellsEl.appendChild(underLayer);
+    cellsEl.appendChild(rowsFrag);
+    if (overLayer) cellsEl.appendChild(overLayer);
 
     gridEl.appendChild(cellsEl);
     var frag = document.createDocumentFragment();
@@ -289,7 +362,7 @@
     return frag;
   }
 
-  function buildStepFrameDom(st, total, example) {
+  function buildStepFrameDom(st, total, example, gfxMode) {
     var view = st.view || {};
     var kind = String(view.kind || "terminal");
     var frameEl = document.createElement("div");
@@ -446,8 +519,16 @@
     } else {
       frameEl.dataset.viewLabel = "Terminal " + rows + "\u00d7" + cols;
       frameEl.setAttribute("aria-label", view.aria || "Terminal");
+      if (Array.isArray(view.graphics) && view.graphics.length > 0) {
+        frameEl.setAttribute("data-gfx-mode", gfxMode || "both");
+      }
       frameEl.appendChild(
-        buildTerminalGridDom(view, example.styles || [], example.links || []),
+        buildTerminalGridDom(
+          view,
+          example.styles || [],
+          example.links || [],
+          gfxMode,
+        ),
       );
     }
     return frameEl;
@@ -607,7 +688,103 @@
       step: total,
       overview: total >= 2,
       playing: false,
+      gfxMode: "both",
     };
+
+    function applyGfxModeToFrame(frameEl, mode) {
+      if (!frameEl) return;
+      if (frameEl.hasAttribute("data-gfx-mode") || frameEl.querySelector(".vt-gfx-legend")) {
+        frameEl.setAttribute("data-gfx-mode", mode);
+      }
+      frameEl.querySelectorAll("[data-gfx-mode-btn]").forEach(function (btn) {
+        btn.setAttribute(
+          "aria-pressed",
+          btn.dataset.gfxModeBtn === mode ? "true" : "false",
+        );
+      });
+    }
+
+    function setGfxMode(mode) {
+      if (mode !== "pixels" && mode !== "both" && mode !== "bounds") return;
+      state.gfxMode = mode;
+      frames.forEach(function (frameEl) {
+        applyGfxModeToFrame(frameEl, mode);
+      });
+      if (asideFrame) {
+        applyGfxModeToFrame(asideFrame.querySelector(".vt-term__frame"), mode);
+      }
+    }
+
+    function setGfxHighlight(frameEl, activeIdx) {
+      if (!frameEl) return;
+      var hasActive =
+        activeIdx !== null && activeIdx !== undefined && activeIdx !== "";
+      frameEl.toggleAttribute("data-gfx-has-active", hasActive);
+      frameEl.querySelectorAll("[data-gfx-idx]").forEach(function (el) {
+        var match = hasActive && el.dataset.gfxIdx === String(activeIdx);
+        el.toggleAttribute("data-gfx-active", match);
+        el.classList.toggle("is-gfx-hovered", match);
+      });
+    }
+
+    function bindGfxContainer(containerEl, containerSig) {
+      if (!containerEl) return;
+      containerEl.addEventListener(
+        "click",
+        function (event) {
+          var modeBtn = event.target.closest("[data-gfx-mode-btn]");
+          if (modeBtn) {
+            setGfxMode(modeBtn.dataset.gfxModeBtn);
+            return;
+          }
+          var item = event.target.closest(".vt-gfx-legend__item[data-gfx-idx]");
+          if (item && !canHover) {
+            var frameEl = item.closest(".vt-term__frame");
+            var already = item.hasAttribute("data-gfx-active");
+            setGfxHighlight(frameEl, already ? null : item.dataset.gfxIdx);
+          }
+        },
+        { signal: containerSig },
+      );
+      containerEl.addEventListener(
+        "mouseover",
+        function (event) {
+          var item = event.target.closest(".vt-gfx-legend__item[data-gfx-idx]");
+          if (!item) return;
+          setGfxHighlight(item.closest(".vt-term__frame"), item.dataset.gfxIdx);
+        },
+        { signal: containerSig },
+      );
+      containerEl.addEventListener(
+        "mouseout",
+        function (event) {
+          var item = event.target.closest(".vt-gfx-legend__item[data-gfx-idx]");
+          if (!item) return;
+          if (event.relatedTarget && item.contains(event.relatedTarget)) return;
+          setGfxHighlight(item.closest(".vt-term__frame"), null);
+        },
+        { signal: containerSig },
+      );
+      containerEl.addEventListener(
+        "focusin",
+        function (event) {
+          var item = event.target.closest(".vt-gfx-legend__item[data-gfx-idx]");
+          if (!item) return;
+          setGfxHighlight(item.closest(".vt-term__frame"), item.dataset.gfxIdx);
+        },
+        { signal: containerSig },
+      );
+      containerEl.addEventListener(
+        "focusout",
+        function (event) {
+          var item = event.target.closest(".vt-gfx-legend__item[data-gfx-idx]");
+          if (!item) return;
+          if (event.relatedTarget && item.contains(event.relatedTarget)) return;
+          setGfxHighlight(item.closest(".vt-term__frame"), null);
+        },
+        { signal: containerSig },
+      );
+    }
 
     function syncRecipeAside(stepIdx) {
       if (!asideFrame) return;
@@ -620,6 +797,7 @@
       var kind = targetEl.dataset.viewKind || "terminal";
       var clone = targetEl.cloneNode(true);
       clone.removeAttribute("data-off");
+      applyGfxModeToFrame(clone, state.gfxMode);
       asideFrame.replaceChildren(clone);
       if (asideStep) {
         asideStep.textContent = "Step " + clamped + "/" + total;
@@ -735,6 +913,7 @@
       asidePrev = document.querySelector("[data-vt-recipe-aside-prev]");
       asideNext = document.querySelector("[data-vt-recipe-aside-next]");
       asideTip = document.querySelector("[data-vt-recipe-aside-tip]");
+      bindGfxContainer(asideFrame, asideSig);
 
       if (asidePrev) {
         asidePrev.addEventListener(
@@ -1363,6 +1542,7 @@
           { signal: exSignal },
         );
       });
+      bindGfxContainer(framesWrap, exSignal);
     }
 
     function appendSigRuns(parentEl, runs, fallbackText) {
@@ -1514,7 +1694,9 @@
       if (framesWrap) {
         framesWrap.innerHTML = "";
         exSteps.forEach(function (st) {
-          framesWrap.appendChild(buildStepFrameDom(st, exTotal, example));
+          framesWrap.appendChild(
+            buildStepFrameDom(st, exTotal, example, state.gfxMode),
+          );
         });
       }
 

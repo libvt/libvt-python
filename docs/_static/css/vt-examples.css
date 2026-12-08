@@ -349,6 +349,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
 .vt-recipe-aside__stage {
   --vt-term-bg: #111317;
   --vt-term-screen-bg: #111317;
+  --vt-term-chrome-bg: #171a20;
   --vt-term-border: #252932;
   --vt-term-fg: #e6e8ec;
   --vt-term-muted: #8b929e;
@@ -403,6 +404,26 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
   font-size: 0.65625rem;
 }
 
+.vt-recipe-aside__stage .vt-gfx-legend {
+  gap: 0.25rem 0.45rem;
+  margin-top: 0.38rem;
+  padding-top: 0.32rem;
+  font-size: 0.59375rem;
+}
+
+.vt-recipe-aside__stage .vt-gfx-legend__items {
+  gap: 0.2rem 0.4rem;
+}
+
+.vt-recipe-aside__stage .vt-gfx-modes {
+  margin-inline-start: 0;
+}
+
+.vt-recipe-aside__stage .vt-gfx-modes__btn {
+  padding: 0.12rem 0.32rem;
+  font-size: 0.5625rem;
+}
+
 @media (width > 82em) {
   .toc-drawer:has(.vt-recipe-aside) {
     display: flex;
@@ -422,7 +443,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
     margin-top: auto;
     margin-right: 1.25rem;
     z-index: 2;
-    max-height: min(17rem, 42dvh);
+    max-height: min(19rem, 46dvh);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -431,7 +452,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
   .vt-recipe-aside__stage {
     flex: 1 1 auto;
     min-height: 0;
-    max-height: 11.5rem;
+    max-height: 13.5rem;
     overflow: auto;
   }
 }
@@ -501,11 +522,19 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
     width: 2.35rem;
     height: 2.35rem;
   }
+
+  .vt-recipe-aside__stage .vt-gfx-modes__btn,
+  .vt-recipe-aside__stage .vt-gfx-legend__item {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    padding: 0.25rem 0.5rem;
+  }
 }
 
 body[data-theme="dark"] .vt-recipe-aside__stage {
   --vt-term-bg: #0d0f12;
   --vt-term-screen-bg: #0d0f12;
+  --vt-term-chrome-bg: #14171c;
   --vt-term-border: var(--color-background-border, #252932);
   border-color: var(--vt-term-border);
 }
@@ -514,6 +543,7 @@ body[data-theme="dark"] .vt-recipe-aside__stage {
   body:not([data-theme="light"]) .vt-recipe-aside__stage {
     --vt-term-bg: #0d0f12;
     --vt-term-screen-bg: #0d0f12;
+    --vt-term-chrome-bg: #14171c;
     --vt-term-border: var(--color-background-border, #252932);
     border-color: var(--vt-term-border);
   }

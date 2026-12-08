@@ -183,14 +183,16 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
             col += cell.span
         rows_html.append(f'<div class="vt-term__row">{"".join(cells_html)}</div>')
 
-    gfx_html = ""
+    under_html = ""
+    over_html = ""
     legend_html = ""
     if frame.graphics:
-        boxes: list[str] = []
+        under_items: list[tuple[int, int, str]] = []
+        over_items: list[tuple[int, int, str]] = []
         legend_items: list[str] = []
         total_r = max(1, frame.rows)
         total_c = max(1, frame.cols)
-        for gfx in frame.graphics:
+        for idx, gfx in enumerate(frame.graphics):
             left_pct = (gfx.col / total_c) * 100.0
             top_pct = (gfx.row / total_r) * 100.0
             width_pct = (gfx.cols / total_c) * 100.0
@@ -209,35 +211,88 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
                 box_tag_text = id_match.group(1) if id_match else f"#{gfx.placement_id}"
             else:
                 box_tag_text = ""
+            img_src = html.escape(gfx.image_data_uri, quote=True)
+            img_offset_style = ""
+            if gfx.offset_x_pct or gfx.offset_y_pct:
+                img_offset_style = (
+                    f' style="transform:translate('
+                    f'{gfx.offset_x_pct:.4f}%,{gfx.offset_y_pct:.4f}%)"'
+                )
+            img_html = (
+                f'<img class="vt-gfx-img" src="{img_src}" alt=""'
+                f' decoding="async"{img_offset_style}>'
+                if gfx.image_data_uri
+                else ""
+            )
             tag_html = (
                 f'<span class="vt-gfx-box__tag">{html.escape(box_tag_text)}</span>'
                 if box_tag_text
                 else ""
             )
-            boxes.append(
+            z_style = f";z-index:{gfx.z_index}" if gfx.z_index else ""
+            w_attr = f' data-gfx-width-px="{gfx.width_px}"' if gfx.width_px else ""
+            h_attr = f' data-gfx-height-px="{gfx.height_px}"' if gfx.height_px else ""
+            box_html = (
                 f'<div class="vt-gfx-box vt-gfx-box--{gfx.protocol}"'
+                f' data-gfx-idx="{idx}"'
+                f' data-gfx-protocol="{gfx.protocol}"'
+                f' data-gfx-z-index="{gfx.z_index}"'
+                f"{w_attr}{h_attr}"
                 f' title="{title_attr}"'
                 f' style="left:{left_pct:.4f}%;top:{top_pct:.4f}%;'
-                f'width:{width_pct:.4f}%;height:{height_pct:.4f}%">'
-                f"{tag_html}</div>"
+                f'width:{width_pct:.4f}%;height:{height_pct:.4f}%{z_style}">'
+                f"{img_html}{tag_html}</div>"
             )
+            if gfx.z_index < 0:
+                under_items.append((gfx.z_index, idx, box_html))
+            else:
+                over_items.append((gfx.z_index, idx, box_html))
             legend_items.append(
                 f'<span class="vt-gfx-legend__item'
-                f' vt-gfx-legend__item--{gfx.protocol}">'
+                f' vt-gfx-legend__item--{gfx.protocol}"'
+                f' data-gfx-idx="{idx}" tabindex="0">'
                 '<span class="vt-gfx-legend__swatch" aria-hidden="true"></span>'
                 '<span class="vt-gfx-legend__text">'
                 f"{tag} \u00b7 {gfx.rows}\u00d7{gfx.cols} @({gfx.row},{gfx.col})"
                 "</span></span>"
             )
-        gfx_html = (
-            f'<div class="vt-gfx-layer" aria-hidden="true">{"".join(boxes)}</div>'
+        if under_items:
+            under_items.sort(key=lambda item: (item[0], item[1]))
+            under_html = (
+                '<div class="vt-gfx-layer vt-gfx-layer--under" aria-hidden="true">'
+                f"{''.join(item[2] for item in under_items)}</div>"
+            )
+        if over_items:
+            over_items.sort(key=lambda item: (item[0], item[1]))
+            over_html = (
+                '<div class="vt-gfx-layer" aria-hidden="true">'
+                f"{''.join(item[2] for item in over_items)}</div>"
+            )
+        mode_buttons = "".join(
+            f'<button type="button" class="vt-gfx-modes__btn"'
+            f' data-gfx-mode-btn="{mode_key}"'
+            f' aria-pressed="{"true" if mode_key == "both" else "false"}">'
+            f"{mode_label}</button>"
+            for mode_key, mode_label in (
+                ("pixels", "Pixels"),
+                ("both", "Both"),
+                ("bounds", "Bounds"),
+            )
         )
-        legend_html = f'<div class="vt-gfx-legend">{"".join(legend_items)}</div>'
+        modes_html = (
+            '<div class="vt-gfx-modes" role="group" aria-label="Graphics overlay mode">'
+            f"{mode_buttons}</div>"
+        )
+        legend_html = (
+            '<div class="vt-gfx-legend">'
+            f'<div class="vt-gfx-legend__items">{"".join(legend_items)}</div>'
+            f"{modes_html}</div>"
+        )
 
     return (
         f'<div class="vt-term__grid" style="--vt-cols:{frame.cols};'
         f'--vt-rows:{frame.rows}">'
-        f'<div class="vt-term__cells">{"".join(rows_html)}{gfx_html}</div>'
+        f'<div class="vt-term__cells">{under_html}{"".join(rows_html)}{over_html}</div>'
         "</div>"
         f"{legend_html}"
     )
@@ -343,6 +398,9 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
         view_label = f"Terminal {frame.rows}\u00d7{frame.cols}"
 
     role_desc = ' aria-roledescription="terminal output"' if kind == "terminal" else ""
+    gfx_mode_attr = (
+        ' data-gfx-mode="both"' if kind == "terminal" and frame.graphics else ""
+    )
     return (
         f'<div class="vt-term__frame" data-vt-frame="{frame.step}"'
         f' data-view-kind="{html.escape(kind, quote=True)}"'
@@ -350,6 +408,7 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
         f' data-size="{frame.rows}x{frame.cols}"'
         f' data-cursor="({frame.cursor_row}, {frame.cursor_col})"'
         f' data-sync="{sync_flag}"'
+        f"{gfx_mode_attr}"
         f' style="--vt-cols:{frame.cols};--vt-rows:{frame.rows}"'
         f' role="region"{role_desc} aria-label="{html.escape(aria_text, quote=True)}"'
         f"{off_attr}>"
