@@ -1697,3 +1697,14 @@ def test_graphics_crop_mask_subcell_and_z_order() -> None:
     assert "vt-gfx-layer--under" in html_out
     assert "transform:translate(50.0000%,50.0000%)" in html_out
     assert ";z-index:-3" in html_out
+    assert "data-gfx-probe" in html_out
+    assert 'data-gfx-row="0"' in html_out
+
+    from pathlib import Path
+
+    static_dir = Path(__file__).resolve().parent.parent / "docs" / "_static"
+    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
+    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
+    assert "ResizeObserver" not in js_text
+    assert "gfxPixelCache" in js_text
+    assert ".vt-gfx-probe {" in player_css

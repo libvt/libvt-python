@@ -259,6 +259,10 @@
         box.dataset.gfxIdx = String(idx);
         box.dataset.gfxProtocol = proto;
         box.dataset.gfxZIndex = String(zIdx);
+        box.dataset.gfxRow = String(gfx.row || 0);
+        box.dataset.gfxCol = String(gfx.col || 0);
+        box.dataset.gfxRows = String(gfx.rows || 1);
+        box.dataset.gfxCols = String(gfx.cols || 1);
         if (gfx.widthPx) box.dataset.gfxWidthPx = String(gfx.widthPx);
         if (gfx.heightPx) box.dataset.gfxHeightPx = String(gfx.heightPx);
         box.setAttribute("title", summary);
@@ -349,6 +353,20 @@
         modesEl.appendChild(mBtn);
       });
       legendEl.appendChild(modesEl);
+      var probeEl = document.createElement("div");
+      probeEl.className = "vt-gfx-probe";
+      probeEl.dataset.gfxProbe = "";
+      probeEl.hidden = true;
+      var probeSwatch = document.createElement("span");
+      probeSwatch.className = "vt-gfx-probe__swatch";
+      probeSwatch.dataset.gfxProbeSwatch = "";
+      probeSwatch.setAttribute("aria-hidden", "true");
+      var probeText = document.createElement("span");
+      probeText.className = "vt-gfx-probe__text";
+      probeText.dataset.gfxProbeText = "";
+      probeEl.appendChild(probeSwatch);
+      probeEl.appendChild(probeText);
+      legendEl.appendChild(probeEl);
     }
 
     if (underLayer) cellsEl.appendChild(underLayer);
@@ -715,6 +733,128 @@
       }
     }
 
+    var gfxPixelCache = new WeakMap();
+
+    function hex2(n) {
+      return n.toString(16).padStart(2, "0");
+    }
+
+    function updateGfxProbe(frameEl, info) {
+      if (!frameEl) return;
+      var probeEl = frameEl.querySelector("[data-gfx-probe]");
+      if (!probeEl) return;
+      if (!info) {
+        probeEl.hidden = true;
+        return;
+      }
+      var swatch = probeEl.querySelector("[data-gfx-probe-swatch]");
+      var textEl = probeEl.querySelector("[data-gfx-probe-text]");
+      if (swatch) {
+        if (info.swatchCss) {
+          swatch.style.backgroundColor = info.swatchCss;
+          swatch.hidden = false;
+        } else {
+          swatch.style.backgroundColor = "";
+          swatch.hidden = true;
+        }
+      }
+      if (textEl) textEl.textContent = info.text;
+      probeEl.hidden = false;
+    }
+
+    function readBoxPixelCache(img, box) {
+      var natW = img.naturalWidth || Number(box.dataset.gfxWidthPx || 0);
+      var natH = img.naturalHeight || Number(box.dataset.gfxHeightPx || 0);
+      if (natW <= 0 || natH <= 0) return null;
+      var cached = gfxPixelCache.get(img);
+      if (cached) return cached;
+      try {
+        var canvas = document.createElement("canvas");
+        canvas.width = natW;
+        canvas.height = natH;
+        var ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return null;
+        ctx.drawImage(img, 0, 0, natW, natH);
+        var imgData = ctx.getImageData(0, 0, natW, natH);
+        cached = { w: natW, h: natH, data: imgData.data };
+        gfxPixelCache.set(img, cached);
+        return cached;
+      } catch (_err) {
+        return null;
+      }
+    }
+
+    function sampleGfxBox(box, clientX, clientY) {
+      var img = box.querySelector(".vt-gfx-img");
+      var zIdx = Number(box.dataset.gfxZIndex || 0);
+      var bRow = Number(box.dataset.gfxRow || 0);
+      var bCol = Number(box.dataset.gfxCol || 0);
+      var bRows = Math.max(1, Number(box.dataset.gfxRows || 1));
+      var bCols = Math.max(1, Number(box.dataset.gfxCols || 1));
+      var boxRect = box.getBoundingClientRect();
+      var relY = boxRect.height > 0 ? (clientY - boxRect.top) / boxRect.height : 0;
+      var relX = boxRect.width > 0 ? (clientX - boxRect.left) / boxRect.width : 0;
+      var cellR = bRow + Math.max(0, Math.min(bRows - 1, Math.floor(relY * bRows)));
+      var cellC = bCol + Math.max(0, Math.min(bCols - 1, Math.floor(relX * bCols)));
+      if (!img || !img.complete) {
+        return {
+          swatchCss: "",
+          text: "cell (" + cellR + "," + cellC + ") · z=" + zIdx,
+        };
+      }
+      var rect = img.getBoundingClientRect();
+      var cached = readBoxPixelCache(img, box);
+      if (!cached || rect.width <= 0 || rect.height <= 0) {
+        return {
+          swatchCss: "",
+          text:
+            (box.dataset.gfxWidthPx || "?") +
+            "×" +
+            (box.dataset.gfxHeightPx || "?") +
+            "px · cell (" +
+            cellR +
+            "," +
+            cellC +
+            ") · z=" +
+            zIdx,
+        };
+      }
+      var nx = (clientX - rect.left) / rect.width;
+      var ny = (clientY - rect.top) / rect.height;
+      var px = Math.max(0, Math.min(cached.w - 1, Math.floor(nx * cached.w)));
+      var py = Math.max(0, Math.min(cached.h - 1, Math.floor(ny * cached.h)));
+      var off = (py * cached.w + px) * 4;
+      var r = cached.data[off];
+      var g = cached.data[off + 1];
+      var b = cached.data[off + 2];
+      var a = cached.data[off + 3];
+      var hex = "#" + hex2(r) + hex2(g) + hex2(b);
+      var alphaTxt = a < 255 ? " a=" + Math.round((a / 255) * 100) + "%" : "";
+      var swatchCss =
+        a > 0 ? "rgba(" + r + "," + g + "," + b + "," + (a / 255).toFixed(2) + ")" : "";
+      return {
+        swatchCss: swatchCss,
+        text:
+          "px (" +
+          px +
+          "," +
+          py +
+          ")/" +
+          cached.w +
+          "×" +
+          cached.h +
+          " · cell (" +
+          cellR +
+          "," +
+          cellC +
+          ") · " +
+          hex +
+          alphaTxt +
+          " · z=" +
+          zIdx,
+      };
+    }
+
     function setGfxHighlight(frameEl, activeIdx) {
       if (!frameEl) return;
       var hasActive =
@@ -725,6 +865,7 @@
         el.toggleAttribute("data-gfx-active", match);
         el.classList.toggle("is-gfx-hovered", match);
       });
+      if (!hasActive) updateGfxProbe(frameEl, null);
     }
 
     function bindGfxContainer(containerEl, containerSig) {
@@ -742,16 +883,57 @@
             var frameEl = item.closest(".vt-term__frame");
             var already = item.hasAttribute("data-gfx-active");
             setGfxHighlight(frameEl, already ? null : item.dataset.gfxIdx);
+            return;
+          }
+          var box = event.target.closest(".vt-gfx-box[data-gfx-idx]");
+          if (box && !canHover) {
+            var bFrame = box.closest(".vt-term__frame");
+            var boxAlready = box.hasAttribute("data-gfx-active");
+            if (boxAlready) {
+              setGfxHighlight(bFrame, null);
+              return;
+            }
+            setGfxHighlight(bFrame, box.dataset.gfxIdx);
+            updateGfxProbe(bFrame, sampleGfxBox(box, event.clientX, event.clientY));
           }
         },
         { signal: containerSig },
       );
       containerEl.addEventListener(
+        "pointermove",
+        function (event) {
+          var box = event.target.closest(".vt-gfx-box[data-gfx-idx]");
+          if (!box) return;
+          var frameEl = box.closest(".vt-term__frame");
+          setGfxHighlight(frameEl, box.dataset.gfxIdx);
+          updateGfxProbe(frameEl, sampleGfxBox(box, event.clientX, event.clientY));
+        },
+        { signal: containerSig },
+      );
+      containerEl.addEventListener(
+        "pointerleave",
+        function (event) {
+          var box = event.target.closest(".vt-gfx-box[data-gfx-idx]");
+          if (!box) return;
+          if (event.relatedTarget && box.contains(event.relatedTarget)) return;
+          setGfxHighlight(box.closest(".vt-term__frame"), null);
+        },
+        { signal: containerSig, capture: true },
+      );
+      containerEl.addEventListener(
         "mouseover",
         function (event) {
           var item = event.target.closest(".vt-gfx-legend__item[data-gfx-idx]");
-          if (!item) return;
-          setGfxHighlight(item.closest(".vt-term__frame"), item.dataset.gfxIdx);
+          if (item) {
+            setGfxHighlight(item.closest(".vt-term__frame"), item.dataset.gfxIdx);
+            return;
+          }
+          var box = event.target.closest(".vt-gfx-box[data-gfx-idx]");
+          if (box) {
+            var frameEl = box.closest(".vt-term__frame");
+            setGfxHighlight(frameEl, box.dataset.gfxIdx);
+            updateGfxProbe(frameEl, sampleGfxBox(box, event.clientX, event.clientY));
+          }
         },
         { signal: containerSig },
       );
@@ -759,9 +941,16 @@
         "mouseout",
         function (event) {
           var item = event.target.closest(".vt-gfx-legend__item[data-gfx-idx]");
-          if (!item) return;
-          if (event.relatedTarget && item.contains(event.relatedTarget)) return;
-          setGfxHighlight(item.closest(".vt-term__frame"), null);
+          if (item) {
+            if (event.relatedTarget && item.contains(event.relatedTarget)) return;
+            setGfxHighlight(item.closest(".vt-term__frame"), null);
+            return;
+          }
+          var box = event.target.closest(".vt-gfx-box[data-gfx-idx]");
+          if (box) {
+            if (event.relatedTarget && box.contains(event.relatedTarget)) return;
+            setGfxHighlight(box.closest(".vt-term__frame"), null);
+          }
         },
         { signal: containerSig },
       );

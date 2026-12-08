@@ -237,6 +237,10 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
                 f' data-gfx-idx="{idx}"'
                 f' data-gfx-protocol="{gfx.protocol}"'
                 f' data-gfx-z-index="{gfx.z_index}"'
+                f' data-gfx-row="{gfx.row}"'
+                f' data-gfx-col="{gfx.col}"'
+                f' data-gfx-rows="{gfx.rows}"'
+                f' data-gfx-cols="{gfx.cols}"'
                 f"{w_attr}{h_attr}"
                 f' title="{title_attr}"'
                 f' style="left:{left_pct:.4f}%;top:{top_pct:.4f}%;'
@@ -286,7 +290,12 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
         legend_html = (
             '<div class="vt-gfx-legend">'
             f'<div class="vt-gfx-legend__items">{"".join(legend_items)}</div>'
-            f"{modes_html}</div>"
+            f"{modes_html}"
+            '<div class="vt-gfx-probe" data-gfx-probe hidden>'
+            '<span class="vt-gfx-probe__swatch" data-gfx-probe-swatch'
+            ' aria-hidden="true"></span>'
+            '<span class="vt-gfx-probe__text" data-gfx-probe-text></span>'
+            "</div></div>"
         )
 
     return (
