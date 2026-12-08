@@ -53,3 +53,31 @@ final publication. After a hard {py:meth}`~libvt.terminal.Terminal.reset` opens
 a new input epoch, call {py:meth}`~libvt.terminal.Terminal.observe` again to
 follow it. Keep each renderer's {py:class}`~libvt.frame.Revision` with its view.
 A new view reports a full repaint for the old view's revision.
+
+## Scroll and select text
+
+Open a {py:class}`~libvt.observation.View` per renderer. Its
+{py:attr}`~libvt.observation.View.overscan_rows` returns rows above and below
+its viewport, bounded by retained content.
+
+```{doctest}
+>>> from libvt import Terminal
+>>> from libvt.frame import Position
+>>> term = Terminal(rows=2, cols=5)
+>>> term.feed_text("old\r\nA界B\r\nlast\r\nnext")
+>>> reader = term.open_view(overscan=1)
+>>> reader.scroll(1)
+>>> before, after = reader.overscan_rows
+>>> [r.text for r in before], reader.frame.lines, [r.text for r in after]
+(['old'], ('A界B', 'last'), ['next'])
+>>> reader.select(Position(0, 2), Position(0, 4))
+>>> reader.selected_text
+'界B'
+```
+
+{py:meth}`~libvt.observation.View.select` uses half-open display-column
+coordinates. Intersecting either half of a wide glyph selects the whole glyph.
+{py:attr}`~libvt.observation.View.selection` supplies the visible spans.
+{py:meth}`~libvt.observation.View.changes_since` includes changes to the
+highlight since the renderer's last draw. A {doc}`held redraw <buffers>` keeps
+the selection on the published content.

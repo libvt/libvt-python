@@ -1287,7 +1287,12 @@ class Recording:
                     text, str
                 ):
                     request = next(
-                        (r for r in t._requests if r.selection == selection), None
+                        (
+                            r
+                            for r in t._requests
+                            if r.protocol == 52 and r.selection == selection
+                        ),
+                        None,
                     )
                     if request is None:
                         msg = "missing clipboard decision"
@@ -1296,6 +1301,47 @@ class Recording:
                         request.decline()
                     else:
                         request.reply(text)
+                case (("mime_answer" | "clipboard_limit"), tuple(fields)):
+                    format_name = "text/plain"
+                    if op == "mime_answer" and len(fields) == 5:
+                        protocol = 5522
+                        selection, ident, mimes, format_name, decision = fields
+                    elif op == "clipboard_limit" and len(fields) == 5:
+                        protocol, selection, ident, mimes, decision = fields
+                    else:
+                        msg = "malformed clipboard decision"
+                        raise IncompleteRecording(msg)
+                    request = next(
+                        (
+                            r
+                            for r in t._requests
+                            if r.protocol == protocol
+                            and r.selection == selection
+                            and r.request_id == ident
+                            and r.mime_types == mimes
+                        ),
+                        None,
+                    )
+                    if (
+                        request is None
+                        or not isinstance(format_name, str)
+                        or (
+                            decision is not None
+                            and not isinstance(decision, (str, bytes))
+                        )
+                    ):
+                        msg = "missing or invalid clipboard decision"
+                        raise IncompleteRecording(msg)
+                    if op == "clipboard_limit":
+                        if decision not in ("reply byte budget", "clipboard transfer"):
+                            msg = "invalid clipboard limit"
+                            raise IncompleteRecording(msg)
+                        t._requests.remove(request)
+                        t._diag("limit", decision)
+                    elif decision is None:
+                        request.decline()
+                    else:
+                        request.reply(decision, mime=format_name)
                 case _:
                     msg = "unknown or malformed recording action"
                     raise IncompleteRecording(msg)

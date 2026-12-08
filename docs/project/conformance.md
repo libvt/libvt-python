@@ -17,6 +17,7 @@ clipboard access stays disabled. See {doc}`/topics/hosting`.
 | `?2026` | {doc}`Synchronized publications </topics/publications>` | `tests/test_publication.py` |
 | `?2004` and keyboard protocols | {doc}`Paste and mode-aware input </topics/input>` | `tests/test_input_modes.py` |
 | `OSC 52` | {doc}`Clipboard decisions </topics/callbacks>` | `tests/test_protocol.py` |
+| `OSC 5522` | {doc}`MIME clipboard requests </topics/callbacks>` | `tests/test_clipboard_mime.py` |
 | `OSC 7501` | {doc}`Program status and semantic prompts </topics/shell>` | `tests/test_status.py` |
 | SIXEL and `APC G` | {doc}`Image placement and limits </topics/graphics>` | `tests/test_graphics.py` |
 
