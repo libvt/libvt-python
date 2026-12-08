@@ -1268,7 +1268,7 @@ class Terminal:
                 return
         if screen.erase_severs_history_wrap:
             g._end_incoming(0)
-        g.lines = [g.blank(self._pen) for _ in range(g.size.rows)]
+        g.lines[:] = [g.blank(self._pen) for _ in range(g.size.rows)]
         g.clear_viewport_placements()
         self._notify_erase(Rect(0, 0, *g.size), events.EraseCause.ED)
 

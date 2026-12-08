@@ -32,18 +32,22 @@ $ uv pip install .
 $ python -m pip install .
 ```
 
-## Read a published frame
+## Keep a cell after a redraw
 
 ```python
-import libvt as vt
+from libvt import Terminal
 
-term = vt.Terminal(rows=2, cols=8)
+term = Terminal(rows=2, cols=8)
 term.feed_text("\x1b[1;32m界!\x1b[m")
-frame = term.frame
-assert frame.lines == ("界!", "")
-assert frame[0, 0].style.bold and frame[0, 0].width == 2
-assert frame.cursor and frame.cursor.position == (0, 3)
+saved = term.frame
+term.feed(b"\r\x1b[2Kdone")
+
+assert (saved[0, 0].text, saved[0, 0].width, saved[0, 0].style.bold) == ("界", 2, True)
+assert term.frame.lines == ("done", "")
 ```
+
+The {doc}`retained-frame example <topics/packed-cells>` follows a linked
+wide glyph through scrollback eviction and a resize.
 
 ## Documentation
 

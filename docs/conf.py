@@ -1,4 +1,4 @@
-"""Build the Published Frame handbook and executable recipes using the project theme."""
+"""Build the libvt documentation and executable recipes using the project theme."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ conf = merge_sphinx_config(
     ],
     remove_extensions=[] if site_url else ["sphinx_gp_opengraph", "sphinx_gp_sitemap"],
     theme_options={"footer_icons": []},
-    html_title="libvt · Published Frame",
+    html_title="libvt",
     html_favicon="_static/brand/favicon.ico",
     html_css_files=[
         "css/libvt.css",

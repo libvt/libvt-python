@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import enum
 import itertools
@@ -276,25 +277,40 @@ class Row:
         out = []
         start = 0
         used = self.used
+        cells = self.cells
         while start < used:
-            first = self.cells[start]
+            first = cells[start]
             stop = start + 1
             while stop < used and (
-                self.cells[stop].style,
-                self.cells[stop].hyperlink,
+                cells[stop].style,
+                cells[stop].hyperlink,
             ) == (first.style, first.hyperlink):
                 stop += 1
             out.append(
                 Run(
                     start,
                     stop,
-                    "".join(c.text for c in self.cells[start:stop]),
+                    "".join(c.text for c in cells[start:stop]),
                     first.style,
                     first.hyperlink,
                 )
             )
             start = stop
         return tuple(out)
+
+    def _head_text(self, columns: int) -> str:
+        """Return the text of the first ``columns`` columns, unwritten ones included."""
+        return "".join(text for _, _, text in self._glyphs(columns))
+
+    def _glyphs(self, stop: int) -> t.Iterator[tuple[int, int, str]]:
+        """Yield the column, width and text of each glyph, including blank gaps."""
+        for col, cell in enumerate(self.cells[:stop]):
+            if cell.width:
+                yield col, cell.width, cell.text
+
+    def _origin_reader(self) -> abc.Callable[[int], int]:
+        """Read the glyph origin of a matched column in this row."""
+        return lambda column: self.cells[column]._origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -515,12 +531,7 @@ class Region:
     def logical_text(self) -> str:
         """Join soft wraps at visible margins and preserve interior display gaps."""
         return "\n".join(
-            "".join(
-                cell.text
-                for row, stop in parts
-                for cell in row.cells[:stop]
-                if cell.role != "spacer"
-            )
+            "".join(row._head_text(stop) for row, stop in parts)
             for parts in self._logical_lines()
         ).rstrip("\n")
 
@@ -619,36 +630,64 @@ class Region:
         if not text:
             msg = "empty search"
             raise ValueError(msg)
-        pieces = []
-        boundaries = {0}
-        columns: list[Span] = []
+        # Keep offsets in the joined text. A hit on an ASCII row already names
+        # its columns. Only rows with more complex glyphs need a column map.
+        pieces: list[str] = []
+        starts: list[int] = []
+        lines: list[tuple[str, int]] = []
         sections = [0]
-        i = 0
+        offset = 0
         for parts in self._logical_lines():
             for index, (row, stop) in enumerate(parts):
-                for j, cell in enumerate(row.cells[:stop]):
-                    if not cell.width:
-                        continue
-                    pieces.append(cell.text)
-                    columns.extend([Span(i, j, j + cell.width)] * len(cell.text))
-                    boundaries.add(len(columns))
+                line = row._head_text(stop)
+                starts.append(offset)
+                lines.append((line, stop))
+                pieces.append(line)
+                offset += len(line)
                 if index + 1 == len(parts):
                     pieces.append("\n")
-                    columns.append(Span(i, stop, stop))
-                    boundaries.add(len(columns))
+                    offset += 1
                 elif not across_wraps:
-                    sections.append(len(columns))
-                i += 1
-        sections.append(len(columns))
+                    sections.append(offset)
         joined = "".join(pieces).rstrip("\n")
+        if text not in joined:
+            return ()
+        sections.append(len(joined))
+        mapped: dict[int, list[Span]] = {}
+
+        def span_at(point: int) -> Span:
+            y = bisect.bisect_right(starts, point) - 1
+            pos = point - starts[y]
+            line, limit = lines[y]
+            if pos == len(line):
+                return Span(y, limit, limit)
+            if line.isascii() and len(line) == limit:
+                return Span(y, pos, pos + 1)
+            if y not in mapped:
+                spans: list[Span] = []
+                for col, width, glyph in self.grid[y]._glyphs(limit):
+                    spans.extend([Span(y, col, col + width)] * len(glyph))
+                mapped[y] = spans
+            return mapped[y][pos]
+
+        def boundary(point: int) -> bool:
+            return (
+                point == 0
+                or point == len(joined)
+                or span_at(point - 1) != span_at(point)
+            )
+
+        current: Row | None = None
+        origin_at: abc.Callable[[int], int] | None = None
         out = []
         for start, stop in itertools.pairwise(sections):
             for n in _occurrences(joined, text, start, stop):
                 end = n + len(text)
-                if n not in boundaries or end not in boundaries:
+                if not boundary(n) or not boundary(end):
                     continue
                 found: list[Span] = []
-                for span in columns[n:end]:
+                for point in range(n, end):
+                    span = span_at(point)
                     if (
                         found
                         and found[-1].row == span.row
@@ -662,7 +701,12 @@ class Region:
                         found.append(span)
                 first = next((s for s in found if s.start < s.stop), found[0])
                 row = self.grid[first.row]
-                origin = row[first.start]._origin if first.start < first.stop else 0
+                origin = 0
+                if first.start < first.stop:
+                    if current is not row or origin_at is None:
+                        current = row
+                        origin_at = row._origin_reader()
+                    origin = origin_at(first.start)
                 anchor = row.identity, row.columns.start + first.start
                 out.append(
                     Match(

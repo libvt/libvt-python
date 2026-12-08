@@ -315,7 +315,7 @@ def _paint(
                 msg = "invalid capture-pane line flags"
                 raise ValueError(msg)
             mask = frozenset(prefix.decode().strip("-"))
-        g.lines = [g.blank()]
+        g.lines[:] = [g.blank()]
         g.goto(0, 0)
         for a in term._parser.feed(raw):
             if isinstance(a, parser.Print):

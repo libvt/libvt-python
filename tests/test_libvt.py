@@ -43,6 +43,7 @@ def _hinted_exports(module: types.ModuleType) -> dict[str, str]:
 
 def test_lazy_exports_match_their_type_hints() -> None:
     """The root package loads each name on first use and hints the same names."""
+    assert libvt.__version__ == importlib.metadata.version("libvt")
     assert libvt.__version__.startswith("0.0.")
     assert _hinted_exports(libvt) == libvt._exports
     assert set(libvt.__all__) == {*libvt._exports, "__version__"}

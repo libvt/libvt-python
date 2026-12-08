@@ -62,7 +62,7 @@ class _WaitError(VtError):
         self.eof = bool(capture and capture.eof)
         # The retained frame is complete; an exception headline fits one line.
         rows = (
-            "".join(c.text[:120] for c in row.cells[:120]).rstrip()
+            "".join(text[:120] for _, _, text in row._glyphs(120)).rstrip()
             for row in frame.grid[:3]
         )
         excerpt = repr("\n".join(rows).rstrip("\n")[:160])

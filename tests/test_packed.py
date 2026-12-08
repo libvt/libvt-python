@@ -1,0 +1,165 @@
+"""The live viewport and compressed archive preserve published display values."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import pickle
+from pathlib import Path
+
+import pytest
+
+from libvt import Config, Terminal
+from libvt._packed import PackedRow
+from libvt.config import Limits
+from libvt.frame import Row
+from libvt.recording import Checkpoint
+
+
+@pytest.mark.parametrize("row_type", [Row, PackedRow])
+def test_search_skips_the_text_of_a_zero_width_continuation(
+    row_type: type[Row],
+) -> None:
+    """The default space of a hand-built continuation owns no text column."""
+    from libvt.frame import Cell, Region, Span
+
+    row = row_type(
+        (
+            Cell("界", 2, "wide", written=True),
+            Cell(width=0, role="continuation", written=True),
+            Cell("x", written=True),
+        )
+    )
+    view = Region(grid=(row,), cols=3)
+    assert view.find("x")[0].spans == (Span(0, 2, 3),)
+    assert view.find("界x")[0].spans == (Span(0, 0, 3),)
+    assert view.logical_text == "界x"
+
+
+def test_timeout_excerpt_leaves_room_after_a_long_grapheme() -> None:
+    """Bound a single cluster before taking the excerpt of a whole screen."""
+    from libvt.errors import WaitTimeout
+
+    term = Terminal(
+        rows=2, cols=6, config=Config(limits=Limits(max_grapheme_codepoints=200))
+    )
+    term.feed_text("e" + "\u0301" * 170 + "XYZ")
+    error = WaitTimeout("wait", term.frame)
+    assert "e" + "\u0301" * 119 + "XYZ" in str(error)
+    assert error.frame[0, 0].text == "e" + "\u0301" * 170
+
+
+def test_finding_many_glyphs_reads_an_archived_row_in_bulk() -> None:
+    """Reading another hit must not inflate the whole scrollback row again."""
+    import zlib
+    from unittest.mock import patch
+
+    from libvt.frame import Region
+
+    term = Terminal(rows=1, cols=256)
+    term.feed_text("界" + "x" * 254)
+    row = PackedRow(term.frame[0].cells).archived()
+    assert row._columns.compressed
+    region = Region(grid=(row,), cols=len(row))
+    with patch.object(zlib, "decompress", wraps=zlib.decompress) as inflate:
+        matches = region.find("x")
+    assert len(matches) == 254
+    assert matches[0]._origin == row[2]._origin
+    assert matches[-1]._origin == row[-1]._origin
+    # Read text, map glyph widths, then look up origins in the same row.
+    assert inflate.call_count <= 3
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["active", "saved-cursor"])
+def test_fork_keeps_one_charge_for_an_open_link(*, saved: bool) -> None:
+    """The two letters share a link, even when a fork separates the writes."""
+    config = Config(limits=Limits(max_scrollback_bytes=75))
+    term = Terminal(rows=1, cols=2, config=config)
+    term.feed(b"\x1b]8;;https://example.test/\x07A")
+    if saved:
+        term.feed(b"\x1b7\x1b]8;;\x07")
+    for source in (term, term.fork(), term.checkpoint().restore()):
+        if saved:
+            source.feed(b"\x1b8")
+        source.feed(b"B\x1b]8;;\x07\r\nC")
+        assert tuple(row.text for row in source.frame.history) == ("AB",)
+        assert source.frame.lines == ("C",)
+
+
+def test_linked_wide_frame_outlives_repaint_archival_and_eviction() -> None:
+    """Only a changed row is frozen again, including across a held redraw."""
+    term = Terminal(rows=2, cols=32, config=Config(scrollback=2))
+    term.feed_text(
+        "\x1b]8;id=note;https://example.org/\x1b\\\x1b[1;32mé界\x1b[m\x1b]8;;\x1b\\"
+    )
+    saved = term.frame
+    before, blank = saved.grid
+    assert isinstance(before, PackedRow)
+    assert tuple(before) == before.cells
+    assert before.cells[0].text == "é" and before.cells[1].width == 2
+    assert before[1].hyperlink is not None and before[1].hyperlink.id == "note"
+    assert before[2].role == "continuation" and before[1].style.bold
+    term.feed(b"\x1b[?2026h\r\x1b[Knew")
+    assert term.frame is saved and term.working_frame().lines[0] == "new"
+    term.feed(b"\x1b[?2026l")
+    assert term.frame.grid[0] is not before and term.frame.grid[1] is blank
+    for _ in range(6):
+        term.feed(b"\r\nabcdefghijklmnopqrstuvwx")
+    archived = term.frame.history
+    assert len(archived) == 2
+    for row in archived:
+        assert isinstance(row, PackedRow) and row._columns.compressed
+        assert len(row._columns.data) < 16 * len(row)
+        assert not row._columns.extras and row.text == "abcdefghijklmnopqrstuvwx"
+    term.resize(rows=4, cols=9)
+    assert saved.lines == ("é界", "")
+    assert saved[0, 1:3].display_text == "界"
+    materialized = Row(before.cells, before.wrapped, before.identity)
+    assert before == materialized and materialized == before
+    assert hash(before) == hash(materialized)
+    assert dataclasses.replace(before, wrapped=True).cells == materialized.cells
+
+
+def test_saved_history_and_partial_input_resume_after_packed_resize(
+    tmp_path: Path,
+) -> None:
+    """A stored checkpoint keeps all retained rows, links and a partial scalar."""
+    term = Terminal(
+        rows=2,
+        cols=12,
+        config=Config(scrollback=3, limits=Limits(max_continuation_bytes=16)),
+    )
+    term.feed_text(
+        "\x1b]8;;https://example.org/\x1b\\one\x1b]8;;\x1b\\\r\ntwo\r\nthree\r\nfour"
+    )
+    prior = term.frame
+    term.feed(b"\r\n\xe7\x95")
+    target = tmp_path / "packed.vtcp"
+    term.checkpoint().save(target)
+    resumed = Terminal.resume(
+        Checkpoint.load(target, limits=Limits(max_continuation_bytes=16))
+    )
+    for owner in (term, resumed):
+        owner.feed(b"\x8c")
+        owner.resize(rows=3, cols=8)
+    assert resumed.frame.grid == term.frame.grid
+    assert resumed.frame.history == term.frame.history
+    assert resumed.frame.cursor == term.frame.cursor
+    assert any(c.text == "界" and c.width == 2 for row in resumed.frame for c in row)
+    assert prior.history[0][0].hyperlink and prior.history[0][0].text == "o"
+
+
+def test_copied_frame_keeps_archived_rows_and_collapsed_glyphs() -> None:
+    """Copy and pickle a frame without keeping the original storage alive."""
+    term = Terminal(rows=2, cols=2, config=Config(scrollback=2))
+    term.feed_text("\x1b[32m界\r\nA")
+    term.resize(rows=2, cols=1)
+    term.feed(b"\r\nB")
+    frame = term.frame
+    row = frame.history[-1]
+    assert row._reflow_glyph == "界"
+    assert copy.copy(row) == copy.deepcopy(row) == row
+    restored = pickle.loads(pickle.dumps(frame))
+    assert restored == frame
+    assert restored.history[-1]._reflow_glyph == "界"
+    assert restored.history[-1]._retained_bytes == row._retained_bytes

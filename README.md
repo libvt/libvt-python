@@ -5,7 +5,8 @@ Use Python 3.12 or newer. Install from a checkout with `python -m pip install .`
 
 A terminal publishes immutable frames. Read a row with `frame[row]` and a
 cell with `frame[row, col]`. Positions start at zero. A wide character
-occupies two columns.
+occupies two columns. The [retained-frame example](docs/topics/packed-cells.rst)
+follows a linked glyph through scrollback eviction and resize.
 
 ~~~python
 import libvt as vt

@@ -234,7 +234,7 @@ class _PaneTerminal(Terminal):
 
     @staticmethod
     def _restore_grid(grid: Grid, frame: Frame) -> None:
-        grid.lines = list(frame.grid)
+        grid.lines[:] = frame.grid
         grid.restore_history(frame.history)
         grid.scrolled_total = frame.scrolled_total
         grid.zones = frame.prompt_zones

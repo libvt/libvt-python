@@ -28,6 +28,7 @@ from . import (
     status,
     style,
 )
+from ._packed import Viewport
 from .config import _DEFAULT_CONFIG, Limits, _count
 from .errors import CheckpointError, IncompleteRecording, ScreenMismatch
 from .grid import Grid
@@ -269,7 +270,7 @@ def _restore_origins(grid: Grid, term: Terminal) -> None:
             grid=tuple(map(restored, current.grid)),
             history=tuple(map(restored, current.history)),
         )
-    grid.lines = list(map(restored, grid.lines))
+    grid.lines[:] = list(map(restored, grid.lines))
     grid.restore_history(tuple(map(restored, grid.history)))
 
 
@@ -330,6 +331,7 @@ def _encode(value: object) -> bytes:
             attrs = vars(o).copy()
             if isinstance(o, Grid):
                 attrs.pop("_history_snapshot", None)
+                attrs["lines"] = list(o.lines)
             if isinstance(o, parser.Parser):
                 attrs.pop("_native_scan", None)
                 attrs["decoder"] = o.decoder.getstate()
@@ -577,6 +579,9 @@ def _decode_table(raw: bytes, limits: Limits) -> object:
                 decoder.setstate(pending)
                 attrs["decoder"] = decoder
             v.__dict__.update(attrs)
+            if isinstance(v, Grid):
+                v.lines = Viewport(v.lines)
+                v.restore_history(tuple(v.history))
             if isinstance(v, parser.Parser):
                 if not hasattr(v, "_tmux_prefix"):
                     v._tmux_prefix = -1
