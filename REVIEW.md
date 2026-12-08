@@ -12,6 +12,10 @@ changing source. [Contribution commands](.github/CONTRIBUTING.md) ·
 
 ## 1. Layer and API fit
 
+Use the [project constitution](CONSTITUTION.md) to assess a design tradeoff.
+Record how the change affects a caller, with a runnable example or counterexample.
+Judge its fit with the shared values separately from fidelity to this design's packet.
+
 Before writing a plan, read the [public API](docs/project/public-api.md),
 the documented examples and real callers. Trace the request through
 `Terminal`, `Screen`, `Snapshot`, `RegionView`, `RowView`,
@@ -57,6 +61,23 @@ architecture](docs/project/adr/0002-sans-io-layers-profiles-and-closed-events.md
   on `Profile` when evidence shows a genuine host difference.
 - Dual shims that keep the same public flaw at two entry points. Route
   through the shared owner and test the callers that depend on it.
+
+### Review the interface and its implementation
+
+Give a second reader a concrete task and the built page, CLI or companion.
+Have them follow the task and try it once with the disputed decoration,
+copy or helper removed. Record the route or symbol, what changed for the
+reader or caller, and the smallest fix. Use the
+[interface guidance](.github/WRITING.md#interface-copy-and-controls)
+when judging labels, status, motion and grouping.
+
+For a wrapper, option or abstraction, identify a caller and the behavior
+the extra layer owns. Exercise the simpler alternative against the same
+caller. Keep routing, resource ownership, compatibility and protocol
+invariants when they do real work. Explain such a constraint once at its
+owner. Delete comments that only read the next line aloud.
+An enum or terminal transcript can legitimately contain words such as
+`ACTIVE`. Inspect where a string appears before treating it as UI copy.
 
 ## 2. Terminal specification and reference parity
 

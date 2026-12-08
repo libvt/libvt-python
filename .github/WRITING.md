@@ -736,6 +736,22 @@ serve as evidence in benchmark results, release notes, stack traces, or
 lockfiles — that evidence is immune to the brittle-references rule
 above.
 
+### Interface copy and controls
+
+Read the screen with a task in hand. Keep labels that help the reader
+choose a destination, operate a control, distinguish two states or recover
+from an error. Remove a heading's decorative prefix, a hint that repeats
+a button, build trivia on a task page and slogans. Use plain text for
+actions. Emoji and terminal colors belong in the output when they are
+part of the example.
+
+Use the project's existing theme. Give motion, gradients, blur, borders
+and shadows a visible job. Check what changes when the effect is removed.
+On an index, a card should lead somewhere distinct. A second card around
+the first adds another boundary to read. For a status badge, show the
+event or data that changes it. A playback position, synchronized redraw
+and connection failure can each change what a reader does.
+
 ### Durable source links
 
 Link to a pinned revision, never to trunk. A pinned permalink is not a
