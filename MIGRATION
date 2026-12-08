@@ -14,6 +14,151 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### Published frames and process sessions (#242)
+
+#### Read one display
+
+Read {attr}`~libvt.terminal.Terminal.frame` once and retain that object
+while comparing cells. It replaces `term.committed`. A saved frame, its
+rows and its cells stay immutable as the terminal changes. Use
+`term.frame[row, col]` for a cell and `term.frame[top:bottom, left:right]`
+for a rectangular {class}`~libvt.frame.Region`. Coordinates count display
+columns from zero. Use `frame.viewport(offset)` to read earlier rows.
+
+During `?2026`, passing a terminal or session to
+{func}`~libvt.testing.assert_screen`, {func}`~libvt.testing.assert_box` or a
+serializer selects the last publication. Pass `term.working_frame()` where
+a call to `term.snapshot()` deliberately inspected unfinished output.
+Choose `buffer="primary"` or `buffer="alternate"` to inspect a specific
+working buffer. Resizing updates both buffers so that switching back keeps
+the new dimensions.
+
+`row.text` omits trailing erased cells. An erased half of a wide glyph can
+retain a background. Use `row.display_text` for the padded width and inspect
+`row[col].style` to check the paint. `row[col].written` distinguishes a
+typed space from the blank inserted by `ICH`. Row equality includes that
+distinction. Setting or deleting a field raises `FrozenInstanceError`.
+For unknown attributes Python 3.12, Python 3.13 and PyPy can raise
+`TypeError`. Inspect attributes with `getattr(value, name, default)`.
+
+Reflow into one column displays a styled space for a wide glyph.
+Widening restores the glyph until that cell is overwritten or evicted.
+At the right margin, wrapping a wide glyph preserves a preceding wide
+glyph that ends in the same column. Editing the following row with `ICH`
+or `DCH` keeps the existing soft wrap. When a crop leaves one column of
+a wide glyph, `frame.to_vt()` can keep its unwritten background at that
+width. Recreating the remaining attributes needs a second column.
+
+String waits and `frame.find(text)` require a nonempty string and match
+whole graphemes. Include spaces left by cursor movement. Soft wraps join
+at visible margins. Use `frame.find_cells(text)` to search one physical
+row at a time.
+
+Import {class}`~libvt.frame.Cell` from `libvt.frame`,
+{class}`~libvt.style.Appearance` from `libvt.style` and
+{class}`~libvt.events.Event` from `libvt.events`. The exception hierarchy
+starts at {exc}`~libvt.errors.VtError`. Use {class}`~libvt.style.RGB`
+and {class}`~libvt.style.UnderlineStyle` for direct colors and underline
+kinds. Use `sgr(style, csi.params.groups)` from `libvt.style` to apply a
+parsed rendition.
+
+#### Configure the emulator and its host
+
+Pass `config=Config(profile=profile, policy=policy, limits=limits)` to
+{class}`~libvt.terminal.Terminal`. Move the scrollback row count to
+`Config(scrollback=...)`. Wire callbacks go to `on_event`. Replace
+`term.drain_replies()` with `term.take_replies()` when driving the
+terminal yourself. Sessions with writers deliver replies in order.
+
+Cursor, device, capability and color queries can disclose the configured
+emulator state to the guest. Clipboard access, title reporting and
+passthrough start disabled. `Policy(allow_color_queries=False)` suppresses
+direct color queries. A guest can still subscribe to color-scheme changes
+with `?2031`. Use `Policy(emit_replies=False)` to suppress all device
+replies. Strict mode raises {exc}`~libvt.errors.ProtocolError` for unknown
+controls. A denied, recognized query can remain silent.
+
+Replace `allow_clipboard_write` with `Policy(clipboard_write=True)`
+to receive {class}`~libvt.events.ClipboardWrite` events. To disable Rex
+status queries while retaining cursor replies, replace
+`allow_program_status_query=False` with
+`Profile(queries=QueryBehavior(status_queries=False))`. Import
+`QueryBehavior` from {mod}`libvt.config`.
+
+With `Policy(allow_passthrough=True)`, the host receives a
+{class}`~libvt.events.Passthrough` event. The enclosed bytes used to
+paint the local screen as well. They now reach only the callback.
+A denied envelope yields neither text nor an event.
+
+For cell-based pixel mouse input, pass `cell_pixels=CellPixels(8, 16)` to
+keep the earlier dimensions, or supply the actual size. The default for a
+terminal, spawned child or attached stream is unknown. Pixel reports return
+zero in that case. Pixel mouse input needs a size or explicit event pixels.
+{func}`~libvt.aio.open_pty` keeps its 8-by-16 default. Pass `None` for
+unknown geometry.
+
+#### Drive a child
+
+Use `with spawn(command) as child:` for `open_terminal` and `run(command)`
+for `run_terminal`. Both functions are available from `libvt`. Use
+{mod}`libvt.aio` for asynchronous callers. Keep `child.frame` after a wait
+or retain the frame the wait returns. Open `child.observe()` before sending
+input when an acknowledgment can disappear in the next redraw.
+
+Send bytes with `send`, a logical event with `send_event` and one command
+with `send_line`. A line containing `CR` or `LF` raises
+{exc}`~libvt.errors.UnsafePasteError`, including with `sanitize=True`.
+For trusted multiline input use
+`child.send_event(Paste(text, allow_unbracketed_newlines=True))`.
+The default rejects an unbracketed line break. Sanitizing a paste strips
+forbidden controls and unapproved line breaks while preserving printable
+characters, including the visible characters of nested paste terminators.
+
+Use `wait_exit` for direct-child status, `wait_eof` for the end of output
+and `wait_closed` for transport cleanup. Timeout exceptions keep the phase,
+frame and available capture when copied or pickled. A pickled condition
+keeps a string. A callable condition becomes `None` so the receiving
+process can read the failure without importing the test. On macOS, closing a
+process can block while another child lives if the host ignores `SIGCHLD`.
+See the {doc}`native process guide <topics/native-child>`.
+
+#### Keep profile behavior across a wrap
+
+The tmux profile counts a pending wrap as one column past the margin for
+cursor reports. Entering the alternate buffer preserves that state.
+Inserting or deleting characters there leaves the row intact. Backward
+tab and cursor restore clear the pending wrap. The Ghostty profile keeps
+the archived wrap across a column-mode change.
+
+#### Keep pane evidence separate from host input
+
+Import {mod}`libvt.contrib.tmux` for capture, composition and control
+operations. A saved capture records `modify_other_keys` when tmux reports
+it. Missing mode information stays unknown. Window borders use the
+client theme when available and distinguish an unset color from an
+explicit white foreground. Compare hyperlinks by URI across a pane and
+an attached client. Each pane keeps its own `OSC 8` identifiers.
+
+#### Update assertions and stored snapshots
+
+Replace `assert_screen_box` with {func}`~libvt.testing.assert_box` and
+include soft-wrap markers in the expected box. Use
+`assert term.frame == vt_snapshot` to compare the published cells. Direct
+frame comparisons use a `libvt-frame 1` header. Use
+{func}`~libvt.testing.vt_screen` for an explicit `size=` box. Regenerate
+changed and nested Amber files with `pytest --snapshot-update`, inspect
+the row, style and cursor changes and run `pytest` again.
+
+Import fixture types from {mod}`libvt.contrib.pytest` and scanner selection
+from {mod}`libvt.contrib.accelerator`. The `libvt.pytest_plugin` and
+`libvt.accelerator.select` import paths still work.
+
+Keep recordings private. A scrubber changes the displayed expectation.
+The journal keeps original bytes, initial state and host permissions.
+A recording covers one `with` block. Mark a transient frame before an
+ordinary assertion if you need to replay it after subsequent output.
+See {doc}`failure replay <topics/failure-replay>`.
+
 ## libvt 0.0.1a6 (2026-12-05)
 
 ### Alternate-screen entry with the tmux profile (#119)

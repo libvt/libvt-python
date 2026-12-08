@@ -6,7 +6,167 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Breaking changes
+
+#### Read a published frame (#242)
+
+{attr}`~libvt.terminal.Terminal.frame` holds the latest complete display.
+It replaces `Terminal.committed` and the mutable screen views. During
+synchronized output, {meth}`~libvt.terminal.Terminal.working_frame`
+captures an unfinished redraw. Screen assertions and serializers read the
+published frame unless you pass a working frame explicitly.
+
+```python
+# Before
+saved = term.committed
+in_progress = term.snapshot()
+
+# After
+saved = term.frame
+in_progress = term.working_frame()
+```
+
+Use {class}`~libvt.config.Config` for a profile, permissions, history and
+resource limits. {meth}`~libvt.terminal.Terminal.resize` resizes both
+buffers. A saved frame retains its original geometry. Erasing a wide glyph
+can leave a colored blank at the row's edge. It contributes to the painted
+width and drops out of the written text. An inserted blank and a typed
+space compare differently. Reflow through a one-column primary buffer
+preserves wide glyphs for a later resize. At that width,
+{meth}`~libvt.frame.Frame.to_vt` preserves the background of an unwritten
+half glyph. Its other attributes need a second column.
+
+Replacing a row publishes its new identity even if the cells look the
+same. {meth}`~libvt.frame.Frame.row_changes_since` reports the replacement
+on that frame. Moving the cursor later leaves the row clean.
+
+#### Drive a process through its session (#242)
+
+{func}`~libvt.session.spawn` and {func}`~libvt.session.run` replace the
+`libvt.contrib.subprocess` entry points. A process exposes its frame, input,
+observer, capture and waits. Import exceptions from {mod}`libvt.errors`.
+The {doc}`migration guide <migration>` maps reads, events and replies.
+
+```python
+# Before
+with open_terminal(command) as child:
+    child.send_line("go")
+
+# After
+with spawn(command) as child:
+    child.send_line("go")
+```
+
+{meth}`~libvt.session.Process.send_line` rejects embedded line breaks even
+with `sanitize=True`. Unbracketed multiline paste requires explicit consent.
+A terminal with unknown pixel geometry reports zero for pixel dimensions.
+Supply {class}`~libvt.frame.CellPixels` for cell-to-pixel mouse conversion.
+
+#### Compare a saved display (#242)
+
+{func}`~libvt.testing.assert_box` checks a literal rectangle and its wrap
+markers. {fixture}`vt_snapshot` stores a versioned frame header, physical
+cell widths, colors and cursor state. Review new Amber baselines, including
+snapshots nested in containers. {func}`~libvt.testing.vt_screen` selects
+the boxed presentation for callers that need it.
+
+```python
+# Before
+assert_screen_box(term, box)
+
+# After
+assert_box(term.frame, box)
+```
+
+### What's new
+
+#### Retained displays and independent readers (#242)
+
+Keep a {class}`~libvt.frame.Frame`, row or rectangular crop across later
+writes, scrolls and resizes. {meth}`~libvt.frame.Frame.viewport` pages
+through retained history. String waits and {meth}`~libvt.frame.Region.find`
+match complete graphemes across soft wraps, including spaces left by cursor
+motion. Use {meth}`~libvt.frame.Region.find_cells` to locate glyphs within
+a physical row. A bookmark follows its
+grapheme through reflow. HTML and VT exports use the captured palette,
+links, wrap boundaries and Unicode widths.
+
+A renderer passes its last revision to
+{meth}`~libvt.terminal.Terminal.changes_since`. A replica can apply
+{meth}`~libvt.frame.Frame.row_changes_since`. Subscribe with
+{meth}`~libvt.terminal.Terminal.observe` before an action to catch short
+redraws. A reader that exceeds its count or byte budget receives
+{exc}`~libvt.errors.ObservationGap`.
+
+#### Native children and attached streams (#242)
+
+{mod}`libvt.aio` provides asynchronous process and stream sessions. Attach
+a reader with an optional writer, or adopt a POSIX PTY. Sessions preserve
+accepted input counts, report process exit separately from output EOF
+and retain a bounded raw tail. A drain timeout leaves reading active.
+{exc}`~libvt.errors.RunTimeout` carries the command, deadline, capture and
+available child status after cleanup.
+
+#### Checkpoints and failure replay (#242)
+
+{meth}`~libvt.terminal.Terminal.checkpoint` saves the decoder, buffers,
+held output and queued replies. {meth}`~libvt.terminal.Terminal.record`
+captures a bounded interval, including external decisions and named
+publications. Restoring applies the recipient's limits and gives the
+new terminal its own revision and hold tokens.
+
+Use `pytest --vt-replay-dir=failures` to retain a failed screen assertion.
+`python -m libvt replay FILE` verifies the observed frame or crop, including
+a scrolled page from an independent view. The command also reads earlier pytest JSON artifacts.
+{func}`~libvt.testing.golden` compares styled displays and
+{func}`~libvt.testing.diff` shows their differences.
+
+#### Terminal protocols and host decisions (#242)
+
+{meth}`~libvt.parser.Parser.feed_wire_to` dispatches control fields to a
+sink. The parser exposes its phase and incomplete UTF-8 state. The
+sequence explainer identifies byte ranges, grouped parameters and
+keyboard, shell, graphics and clipboard commands.
+
+{class}`~libvt.config.Profile` combines terminal identity, Unicode,
+input, screen and query behavior. {class}`~libvt.config.Policy` controls
+automatic replies, host permissions and strict diagnostics. A guest can
+query emulated device state by default. Clipboard access, title reports
+and passthrough require permission. Use `Policy(emit_replies=False)` for
+passive observation.
+
+{class}`~libvt.events.Erased` reports the affected rectangle and buffer.
+A frame retains prompt zones, command metadata, Rex program status and
+image placements. Relative images follow their parent through reflow
+and disappear with their last eligible parent. The host can observe
+bounded notifications, resolve
+clipboard reads and follow palette changes. See the
+{doc}`callback guide <topics/callbacks>` and {doc}`graphics guide <topics/graphics>`.
+
+#### tmux captures and live panes (#242)
+
+{mod}`libvt.contrib.tmux` decodes saved captures and follows a live pane
+through output, layout and process changes. A capture identifies missing
+metadata. Window composition uses the pane layout, focus and border theme.
+A wrapped wide glyph leaves the divider at its display column in searches.
+Links retain the pane's own identifiers. A control client can attach to a
+specific session and distinguish command replies from pane output.
+
+#### Portable examples (#242)
+
+The source distribution includes a shared capability registry, wire
+fixtures, Python and JavaScript readers, a printable-run scanner, a
+renderer, a multiplexer and a recorded game. See the
+{doc}`companion programs <topics/companions>`.
+
 ### Documentation
+
+#### Examples next to the API (#242)
+
+The {doc}`quickstart <quickstart>` drives a child, keeps a frame and
+checks a styled glyph. The {doc}`API reference <api/index>` links
+signatures to runnable examples. The gallery includes downloads, recorded
+results and a tmux pane and window comparison.
 
 #### Redesigned docs player with Kitty and SIXEL graphics (#241)
 
