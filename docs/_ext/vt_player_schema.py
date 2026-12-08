@@ -50,8 +50,8 @@ _ANSI_16_CSS: tuple[str, ...] = (
     "#f8fafc",
 )
 _CUBE_STEPS: tuple[int, ...] = (0, 95, 135, 175, 215, 255)
-_DEFAULT_FG = "#e6edf3"
-_DEFAULT_BG = "#11161f"
+_DEFAULT_FG = "#e6e8ec"
+_DEFAULT_BG = "#111317"
 
 
 def _svg(paths: str) -> str:
@@ -150,10 +150,16 @@ class GraphicsBox:
     rows: int
     cols: int
     label: str = ""
+    z_index: int = 0
+    width_px: int = 0
+    height_px: int = 0
+    offset_x_pct: float = 0.0
+    offset_y_pct: float = 0.0
+    image_data_uri: str = ""
 
     def to_dict(self) -> dict[str, object]:
         """Serialize as a Schema v1 ``GraphicsBox`` dictionary."""
-        return {
+        out: dict[str, object] = {
             "id": self.placement_id,
             "protocol": self.protocol,
             "row": self.row,
@@ -162,6 +168,19 @@ class GraphicsBox:
             "cols": self.cols,
             "label": self.label,
         }
+        if self.z_index:
+            out["zIndex"] = self.z_index
+        if self.width_px:
+            out["widthPx"] = self.width_px
+        if self.height_px:
+            out["heightPx"] = self.height_px
+        if self.offset_x_pct:
+            out["offsetXPct"] = self.offset_x_pct
+        if self.offset_y_pct:
+            out["offsetYPct"] = self.offset_y_pct
+        if self.image_data_uri:
+            out["imageDataUri"] = self.image_data_uri
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +304,7 @@ def cell_style_css(style: Style) -> tuple[str, tuple[str, ...]]:
         ul_color = color_to_css(style.underline_color)
         if ul_color is not None:
             decls.append(f"text-decoration-color:{ul_color}")
+            decls.append(f"--vt-ul-color:{ul_color}")
     return ";".join(decls), tuple(classes)
 
 
@@ -589,6 +609,25 @@ def _check_view_dict(
                 gfx.get("protocol") in ("sixel", "kitty"),
                 f"{prefix}.view.graphics invalid protocol",
             )
+            if "imageDataUri" in gfx:
+                _require(
+                    isinstance(gfx["imageDataUri"], str),
+                    f"{prefix}.view.graphics imageDataUri must be str",
+                )
+            for int_key in ("zIndex", "widthPx", "heightPx"):
+                if int_key in gfx:
+                    val = gfx[int_key]
+                    _require(
+                        isinstance(val, int) and not isinstance(val, bool),
+                        f"{prefix}.view.graphics {int_key} must be int",
+                    )
+            for num_key in ("offsetXPct", "offsetYPct"):
+                if num_key in gfx:
+                    val = gfx[num_key]
+                    _require(
+                        isinstance(val, (int, float)) and not isinstance(val, bool),
+                        f"{prefix}.view.graphics {num_key} must be number",
+                    )
     elif kind == "diff":
         _require(isinstance(view.get("beforeLabel"), str), f"{prefix} diff beforeLabel")
         _require(isinstance(view.get("afterLabel"), str), f"{prefix} diff afterLabel")
@@ -819,6 +858,12 @@ def _build_pydantic_models() -> tuple[t.Any, t.Any, t.Any] | None:
         rows: int
         cols: int
         label: str = ""
+        zIndex: int = 0  # noqa: N815
+        widthPx: int = 0  # noqa: N815
+        heightPx: int = 0  # noqa: N815
+        offsetXPct: float = 0.0  # noqa: N815
+        offsetYPct: float = 0.0  # noqa: N815
+        imageDataUri: str = ""  # noqa: N815
 
     class TerminalViewModel(pydantic.BaseModel):
         model_config = cfg

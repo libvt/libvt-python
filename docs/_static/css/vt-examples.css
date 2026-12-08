@@ -202,7 +202,13 @@
 }
 
 .vt-dir-filter__input:focus {
-  outline: 2px solid color-mix(in srgb, var(--color-brand-primary, #2757dd) 30%, transparent);
+  outline: none;
+  border-color: var(--color-brand-primary, #2757dd);
+}
+
+.vt-dir-filter__input:focus-visible {
+  outline: 2px solid var(--color-brand-primary, #2757dd);
+  outline-offset: 1px;
   border-color: var(--color-brand-primary, #2757dd);
 }
 
@@ -255,11 +261,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.32rem;
-  height: 1.32rem;
+  width: 1.625rem;
+  height: 1.625rem;
   padding: 0;
   border: 1px solid var(--color-background-border, #cbd5e1);
-  border-radius: 0.32rem;
+  border-radius: 0.25rem;
   background: var(--color-background-primary, #ffffff);
   color: var(--color-foreground-primary, #0f172a);
   font-size: 0.9rem;
@@ -270,6 +276,11 @@
 .vt-recipe-aside__btn:hover:not(:disabled) {
   border-color: var(--color-brand-primary, #2757dd);
   color: var(--color-brand-primary, #2757dd);
+}
+
+.vt-recipe-aside__btn:focus-visible {
+  outline: 2px solid var(--color-brand-primary, #2757dd);
+  outline-offset: 2px;
 }
 
 .vt-recipe-aside__btn:disabled {
@@ -336,32 +347,81 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
 }
 
 .vt-recipe-aside__stage {
-  border-radius: 0.42rem;
-  border: 1px solid #263143;
-  background: #11161f;
-  color: #e6edf3;
+  --vt-term-bg: #111317;
+  --vt-term-screen-bg: #111317;
+  --vt-term-chrome-bg: #171a20;
+  --vt-term-border: #252932;
+  --vt-term-fg: #e6e8ec;
+  --vt-term-muted: #8b929e;
+  --vt-term-inspect: #d99b26;
+  --vt-radius-sm: 0.25rem;
+  --vt-mono: var(--font-stack--monospace, "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+  container-type: inline-size;
+  padding: 0.45rem 0.5rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--vt-term-border);
+  background: var(--vt-term-bg);
+  color: var(--vt-term-fg);
+  font-family: var(--vt-mono);
+  line-height: 1.42;
   overflow: auto;
   max-height: 15.5rem;
 }
 
+.vt-recipe-aside__stage *,
+.vt-recipe-aside__stage *::before,
+.vt-recipe-aside__stage *::after {
+  box-sizing: border-box;
+}
+
 .vt-recipe-aside__stage .vt-term__frame {
-  padding: 0.45rem 0.5rem;
+  --vt-term-min-fs: 0.5625rem;
+  --vt-term-max-fs: clamp(0.75rem, calc(1.05rem - var(--vt-cols, 34) * 0.012rem), 0.9375rem);
+  padding: 0;
+  font-size: clamp(
+    var(--vt-term-min-fs),
+    calc(100cqi / max(14, var(--vt-cols, 34) * 0.63)),
+    var(--vt-term-max-fs)
+  );
 }
 
 .vt-recipe-aside__stage .vt-term__grid {
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
-  font-size: 0.5625rem;
-  line-height: 1.32;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: 1.42;
 }
 
 .vt-recipe-aside__stage .vt-cell {
-  height: 1.32em;
+  height: 1.42em;
 }
 
 .vt-recipe-aside__stage .vt-diff,
 .vt-recipe-aside__stage .vt-bytes,
 .vt-recipe-aside__stage .vt-events {
   font-size: 0.65625rem;
+}
+
+.vt-recipe-aside__stage .vt-gfx-legend {
+  gap: 0.25rem 0.45rem;
+  margin-top: 0.38rem;
+  padding-top: 0.32rem;
+  font-size: 0.59375rem;
+}
+
+.vt-recipe-aside__stage .vt-gfx-legend__items {
+  gap: 0.2rem 0.4rem;
+}
+
+.vt-recipe-aside__stage .vt-gfx-modes {
+  margin-inline-start: 0;
+}
+
+.vt-recipe-aside__stage .vt-gfx-modes__btn {
+  padding: 0.12rem 0.32rem;
+  font-size: 0.5625rem;
 }
 
 @media (width > 82em) {
@@ -383,7 +443,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
     margin-top: auto;
     margin-right: 1.25rem;
     z-index: 2;
-    max-height: min(17rem, 42dvh);
+    max-height: min(19rem, 46dvh);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -392,7 +452,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
   .vt-recipe-aside__stage {
     flex: 1 1 auto;
     min-height: 0;
-    max-height: 11.5rem;
+    max-height: 13.5rem;
     overflow: auto;
   }
 }
@@ -451,7 +511,7 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
   }
 }
 
-@media (max-width: 48rem) {
+@container vt-player (max-width: 28rem) {
   .vt-recipe-header__mod {
     display: none;
   }
@@ -459,17 +519,32 @@ body[data-theme="dark"] .vt-recipe-aside__badge--sync {
 
 @media (pointer: coarse) {
   .vt-recipe-aside__btn {
-    width: 1.85rem;
-    height: 1.85rem;
+    width: 2.35rem;
+    height: 2.35rem;
+  }
+
+  .vt-recipe-aside__stage .vt-gfx-modes__btn,
+  .vt-recipe-aside__stage .vt-gfx-legend__item {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    padding: 0.25rem 0.5rem;
   }
 }
 
 body[data-theme="dark"] .vt-recipe-aside__stage {
-  border-color: #303c50;
+  --vt-term-bg: #0d0f12;
+  --vt-term-screen-bg: #0d0f12;
+  --vt-term-chrome-bg: #14171c;
+  --vt-term-border: var(--color-background-border, #252932);
+  border-color: var(--vt-term-border);
 }
 
 @media (prefers-color-scheme: dark) {
   body:not([data-theme="light"]) .vt-recipe-aside__stage {
-    border-color: #303c50;
+    --vt-term-bg: #0d0f12;
+    --vt-term-screen-bg: #0d0f12;
+    --vt-term-chrome-bg: #14171c;
+    --vt-term-border: var(--color-background-border, #252932);
+    border-color: var(--vt-term-border);
   }
 }

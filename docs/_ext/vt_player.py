@@ -38,7 +38,7 @@ from docs._ext.vt_player_runner import (
     compile_all,
     compile_variant,
     discover_example_specs,
-    highlight_python_inline,
+    highlight_json_inline,
     highlight_python_lines,
     variant_requirements_met,
     write_static_store,
@@ -118,8 +118,21 @@ _ICON_FORWARD = (
     '<path d="M12 3.5v9M4 3.5 10 8l-6 4.5z"/></svg>'
 )
 _ICON_FULLSCREEN = (
-    f'<svg class="vt-icon" width="15" height="15" stroke-width="1.5" {_SVG_ATTRS}>'
+    f'<svg class="vt-icon vt-icon--expand" width="15" height="15" stroke-width="1.5" '
+    f"{_SVG_ATTRS}>"
     '<path d="M6 2.5H2.5V6M10 2.5h3.5V6M6 13.5H2.5V10M10 13.5h3.5V10"/></svg>'
+)
+_ICON_COMPRESS = (
+    f'<svg class="vt-icon vt-icon--compress" width="15" height="15" stroke-width="1.5" '
+    f"{_SVG_ATTRS}>"
+    '<path d="M2.5 6H6V2.5M13.5 6H10V2.5M2.5 10H6v3.5M13.5 10H10v3.5"/></svg>'
+)
+_ICON_SHUFFLE = (
+    f'<svg class="vt-icon" width="14" height="14" stroke-width="1.5" {_SVG_ATTRS}>'
+    '<path d="M2 4.5h2.4c1 0 1.7.5 2.4 1.5l2.4 3.5c.7 1 1.4 1.5 2.4 1.5H14"/>'
+    '<path d="M11.8 9l2.2 2-2.2 2"/>'
+    '<path d="M2 11.5h2.4c1 0 1.7-.5 2.4-1.5l.6-.9m1.8-2.7c.7-1 1.4-1.4 2.4-1.4H14"/>'
+    '<path d="M11.8 3l2.2 2-2.2 2"/></svg>'
 )
 
 
@@ -170,32 +183,127 @@ def _render_terminal_grid_html(frame: TerminalFrame) -> str:
             col += cell.span
         rows_html.append(f'<div class="vt-term__row">{"".join(cells_html)}</div>')
 
-    gfx_html = ""
+    under_html = ""
+    over_html = ""
+    legend_html = ""
     if frame.graphics:
-        boxes: list[str] = []
+        under_items: list[tuple[int, int, str]] = []
+        over_items: list[tuple[int, int, str]] = []
+        legend_items: list[str] = []
         total_r = max(1, frame.rows)
         total_c = max(1, frame.cols)
-        for gfx in frame.graphics:
+        for idx, gfx in enumerate(frame.graphics):
             left_pct = (gfx.col / total_c) * 100.0
             top_pct = (gfx.row / total_r) * 100.0
             width_pct = (gfx.cols / total_c) * 100.0
             height_pct = (gfx.rows / total_r) * 100.0
-            tag = html.escape(gfx.label or gfx.protocol.upper())
-            boxes.append(
-                f'<div class="vt-gfx-box vt-gfx-box--{gfx.protocol}"'
-                f' style="left:{left_pct:.4f}%;top:{top_pct:.4f}%;'
-                f'width:{width_pct:.4f}%;height:{height_pct:.4f}%">'
-                f'<span class="vt-gfx-box__tag">{tag}</span></div>'
+            proto_upper = gfx.protocol.upper()
+            tag_raw = gfx.label or f"#{gfx.placement_id} {proto_upper}"
+            tag = html.escape(tag_raw)
+            title_attr = html.escape(
+                f"{tag_raw} \u00b7 {gfx.rows}\u00d7{gfx.cols} @({gfx.row},{gfx.col})",
+                quote=True,
             )
-        gfx_html = (
-            f'<div class="vt-gfx-layer" aria-hidden="true">{"".join(boxes)}</div>'
+            if gfx.cols >= 6:
+                box_tag_text = tag_raw
+            elif gfx.cols >= 3:
+                id_match = re.match(r"^(#\d+)\b", tag_raw.strip())
+                box_tag_text = id_match.group(1) if id_match else f"#{gfx.placement_id}"
+            else:
+                box_tag_text = ""
+            img_src = html.escape(gfx.image_data_uri, quote=True)
+            img_offset_style = ""
+            if gfx.offset_x_pct or gfx.offset_y_pct:
+                img_offset_style = (
+                    f' style="transform:translate('
+                    f'{gfx.offset_x_pct:.4f}%,{gfx.offset_y_pct:.4f}%)"'
+                )
+            img_html = (
+                f'<img class="vt-gfx-img" src="{img_src}" alt=""'
+                f' decoding="async"{img_offset_style}>'
+                if gfx.image_data_uri
+                else ""
+            )
+            tag_html = (
+                f'<span class="vt-gfx-box__tag">{html.escape(box_tag_text)}</span>'
+                if box_tag_text
+                else ""
+            )
+            z_style = f";z-index:{gfx.z_index}" if gfx.z_index else ""
+            w_attr = f' data-gfx-width-px="{gfx.width_px}"' if gfx.width_px else ""
+            h_attr = f' data-gfx-height-px="{gfx.height_px}"' if gfx.height_px else ""
+            box_html = (
+                f'<div class="vt-gfx-box vt-gfx-box--{gfx.protocol}"'
+                f' data-gfx-idx="{idx}"'
+                f' data-gfx-protocol="{gfx.protocol}"'
+                f' data-gfx-z-index="{gfx.z_index}"'
+                f' data-gfx-row="{gfx.row}"'
+                f' data-gfx-col="{gfx.col}"'
+                f' data-gfx-rows="{gfx.rows}"'
+                f' data-gfx-cols="{gfx.cols}"'
+                f"{w_attr}{h_attr}"
+                f' title="{title_attr}"'
+                f' style="left:{left_pct:.4f}%;top:{top_pct:.4f}%;'
+                f'width:{width_pct:.4f}%;height:{height_pct:.4f}%{z_style}">'
+                f"{img_html}{tag_html}</div>"
+            )
+            if gfx.z_index < 0:
+                under_items.append((gfx.z_index, idx, box_html))
+            else:
+                over_items.append((gfx.z_index, idx, box_html))
+            legend_items.append(
+                f'<span class="vt-gfx-legend__item'
+                f' vt-gfx-legend__item--{gfx.protocol}"'
+                f' data-gfx-idx="{idx}" tabindex="0">'
+                '<span class="vt-gfx-legend__swatch" aria-hidden="true"></span>'
+                '<span class="vt-gfx-legend__text">'
+                f"{tag} \u00b7 {gfx.rows}\u00d7{gfx.cols} @({gfx.row},{gfx.col})"
+                "</span></span>"
+            )
+        if under_items:
+            under_items.sort(key=lambda item: (item[0], item[1]))
+            under_html = (
+                '<div class="vt-gfx-layer vt-gfx-layer--under" aria-hidden="true">'
+                f"{''.join(item[2] for item in under_items)}</div>"
+            )
+        if over_items:
+            over_items.sort(key=lambda item: (item[0], item[1]))
+            over_html = (
+                '<div class="vt-gfx-layer" aria-hidden="true">'
+                f"{''.join(item[2] for item in over_items)}</div>"
+            )
+        mode_buttons = "".join(
+            f'<button type="button" class="vt-gfx-modes__btn"'
+            f' data-gfx-mode-btn="{mode_key}"'
+            f' aria-pressed="{"true" if mode_key == "both" else "false"}">'
+            f"{mode_label}</button>"
+            for mode_key, mode_label in (
+                ("pixels", "Pixels"),
+                ("both", "Both"),
+                ("bounds", "Bounds"),
+            )
+        )
+        modes_html = (
+            '<div class="vt-gfx-modes" role="group" aria-label="Graphics overlay mode">'
+            f"{mode_buttons}</div>"
+        )
+        legend_html = (
+            '<div class="vt-gfx-legend">'
+            f'<div class="vt-gfx-legend__items">{"".join(legend_items)}</div>'
+            f"{modes_html}"
+            '<div class="vt-gfx-probe" data-gfx-probe hidden>'
+            '<span class="vt-gfx-probe__swatch" data-gfx-probe-swatch'
+            ' aria-hidden="true"></span>'
+            '<span class="vt-gfx-probe__text" data-gfx-probe-text></span>'
+            "</div></div>"
         )
 
     return (
         f'<div class="vt-term__grid" style="--vt-cols:{frame.cols};'
         f'--vt-rows:{frame.rows}">'
-        f"{''.join(rows_html)}{gfx_html}"
+        f'<div class="vt-term__cells">{under_html}{"".join(rows_html)}{over_html}</div>'
         "</div>"
+        f"{legend_html}"
     )
 
 
@@ -223,7 +331,7 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
             '<div class="vt-diff" role="region" aria-label="Visual terminal diff">'
             '<div class="vt-diff__meta">'
             f'<span class="vt-diff__tag is-before">{b_label}</span>'
-            '<span class="vt-diff__arrow" aria-hidden="true">-&gt;</span>'
+            '<span class="vt-diff__arrow" aria-hidden="true">&#8594;</span>'
             f'<span class="vt-diff__tag is-after">{a_label}</span>'
             "</div>"
             f'<pre class="vt-diff__lines">{lines_html}</pre>'
@@ -296,8 +404,12 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
     else:
         inner_html = _render_terminal_grid_html(frame)
         aria_text = " | ".join(line for line in frame.lines if line) or "Empty terminal"
-        view_label = f"Terminal {frame.rows}x{frame.cols}"
+        view_label = f"Terminal {frame.rows}\u00d7{frame.cols}"
 
+    role_desc = ' aria-roledescription="terminal output"' if kind == "terminal" else ""
+    gfx_mode_attr = (
+        ' data-gfx-mode="both"' if kind == "terminal" and frame.graphics else ""
+    )
     return (
         f'<div class="vt-term__frame" data-vt-frame="{frame.step}"'
         f' data-view-kind="{html.escape(kind, quote=True)}"'
@@ -305,8 +417,9 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
         f' data-size="{frame.rows}x{frame.cols}"'
         f' data-cursor="({frame.cursor_row}, {frame.cursor_col})"'
         f' data-sync="{sync_flag}"'
+        f"{gfx_mode_attr}"
         f' style="--vt-cols:{frame.cols};--vt-rows:{frame.rows}"'
-        f' role="img" aria-label="{html.escape(aria_text, quote=True)}"'
+        f' role="region"{role_desc} aria-label="{html.escape(aria_text, quote=True)}"'
         f"{off_attr}>"
         f"{inner_html}"
         "</div>"
@@ -345,11 +458,25 @@ def _render_inspector_html(
     *,
     opening: int,
     doc_prefix: str = "",
+    total_steps: int = 2,
 ) -> str:
     """Render the inspector card for *step*."""
     off_attr = "" if step.index == opening else " data-off"
     aria_cur = ' aria-current="step"' if step.index == opening else ""
-    code_html = highlight_python_inline(step.result_json)
+    stripped_json = step.result_json.strip()
+    is_empty_init = step.index == 0 and stripped_json in ("{}", '{"ready": false}')
+    if is_empty_init:
+        empty_msg = (
+            "Initial state \u2014 toggle Result to inspect output."
+            if total_steps == 1
+            else "Initial state \u2014 press Play or select a step."
+        )
+        body_html = f'<p class="vt-inspector__empty">{empty_msg}</p>'
+    else:
+        code_html = highlight_json_inline(step.result_json)
+        body_html = (
+            f'<div class="vt-inspector__json highlight"><code>{code_html}</code></div>'
+        )
     call_html = _render_sig_runs_html(step.call_refs, step.call, doc_prefix=doc_prefix)
     return_html = _render_sig_runs_html(
         step.return_type_refs, step.return_type, doc_prefix=doc_prefix
@@ -368,7 +495,7 @@ def _render_inspector_html(
         n_tokens = len(step.vt_trace)
         trace_html = (
             '<details class="vt-trace">'
-            f"<summary>{n_tokens} decoded VT tokens (<code>explain()</code>)</summary>"
+            f"<summary><code>explain()</code> \u00b7 {n_tokens} tokens</summary>"
             f'<ol class="vt-trace__list">{items}</ol>'
             "</details>"
         )
@@ -379,11 +506,11 @@ def _render_inspector_html(
         '<div class="vt-inspector__head">'
         '<div class="vt-inspector__sig">'
         f"<code>{call_html}</code>"
-        '<span class="vt-inspector__arrow" aria-hidden="true">-&gt;</span>'
+        '<span class="vt-inspector__arrow" aria-hidden="true">&#8594;</span>'
         f'<code class="vt-inspector__type">{return_html}</code>'
         "</div>"
         "</div>"
-        f'<div class="vt-inspector__json highlight"><code>{code_html}</code></div>'
+        f"{body_html}"
         f"{trace_html}"
         "</li>"
     )
@@ -401,48 +528,71 @@ def _render_picker_from_manifest(
         entries[0],
     )
 
-    options_html: list[str] = []
+    grouped_entries: dict[str, list[dict[str, object]]] = {}
     for ex in entries:
-        ex_id = str(ex["id"])
-        title = str(ex["title"])
         cat = str(ex["category"])
-        primary_mod = str(ex["primaryModule"])
-        mods = [str(m) for m in t.cast("list[object]", ex["modules"])]
-        summary = str(ex["summary"])
-        keywords = " ".join(
-            str(k) for k in t.cast("list[object]", ex.get("keywords", []))
-        )
-        icon_svg = icons.get(str(ex["icon"]), "")
-        selected = ex_id == default_id
-        sel_attr = "true" if selected else "false"
-        search_text = html.escape(
-            f"{title} {cat} {' '.join(mods)} {summary} {keywords}".lower(),
-            quote=True,
-        )
-        check_hidden = "" if selected else " hidden"
-        mod_chip = f'<code class="vt-picker__opt-mod">{html.escape(primary_mod)}</code>'
-        options_html.append(
-            '<button type="button" class="vt-picker__option" role="option"'
-            f' data-vt-example-opt="{html.escape(ex_id, quote=True)}"'
-            f' data-search="{search_text}"'
-            f' aria-selected="{sel_attr}">'
-            f'<span class="vt-picker__opt-icon" aria-hidden="true">{icon_svg}</span>'
-            '<span class="vt-picker__opt-text">'
-            '<span class="vt-picker__opt-top">'
-            f'<span class="vt-picker__opt-name">{html.escape(title)}</span>'
-            f'<span class="vt-picker__opt-cat">{html.escape(cat)}</span>'
-            f"{mod_chip}"
-            "</span>"
-            f'<small class="vt-picker__opt-sum">{html.escape(summary)}</small>'
-            "</span>"
-            f'<span class="vt-picker__check" aria-hidden="true"{check_hidden}>'
-            "✓</span>"
-            "</button>"
+        grouped_entries.setdefault(cat, []).append(ex)
+
+    groups_html: list[str] = []
+    for cat, cat_entries in grouped_entries.items():
+        options_html: list[str] = []
+        for ex in cat_entries:
+            ex_id = str(ex["id"])
+            title = str(ex["title"])
+            primary_mod = str(ex["primaryModule"])
+            mods = [str(m) for m in t.cast("list[object]", ex["modules"])]
+            summary = str(ex["summary"])
+            keywords = " ".join(
+                str(k) for k in t.cast("list[object]", ex.get("keywords", []))
+            )
+            selected = ex_id == default_id
+            sel_attr = "true" if selected else "false"
+            search_text = html.escape(
+                f"{title} {cat} {' '.join(mods)} {summary} {keywords}".lower(),
+                quote=True,
+            )
+            check_hidden = "" if selected else " hidden"
+            opt_id = html.escape(f"vt-opt-{ex_id}", quote=True)
+            options_html.append(
+                f'<button type="button" id="{opt_id}" class="vt-picker__option"'
+                ' role="option"'
+                f' data-vt-example-opt="{html.escape(ex_id, quote=True)}"'
+                f' data-search="{search_text}"'
+                f' aria-selected="{sel_attr}">'
+                '<span class="vt-picker__opt-text">'
+                '<span class="vt-picker__opt-top">'
+                f'<span class="vt-picker__opt-name">{html.escape(title)}</span>'
+                f'<code class="vt-picker__opt-mod">{html.escape(primary_mod)}</code>'
+                f'<span class="vt-picker__check" aria-hidden="true"{check_hidden}>'
+                "\u2713</span>"
+                "</span>"
+                f'<small class="vt-picker__opt-sum">{html.escape(summary)}</small>'
+                "</span>"
+                "</button>"
+            )
+        groups_html.append(
+            '<div class="vt-picker__group" data-vt-picker-group>'
+            f'<div class="vt-picker__group-label">{html.escape(cat)}</div>'
+            f"{''.join(options_html)}"
+            "</div>"
         )
 
     total_count = len(entries)
     def_title = str(default_entry["title"])
+    def_mod = str(default_entry["primaryModule"])
     def_icon = icons.get(str(default_entry["icon"]), "")
+    sizer_titles: list[str] = []
+    for entry in sorted(entries, key=lambda e: len(str(e["title"])), reverse=True):
+        title_str = str(entry["title"])
+        if title_str not in sizer_titles:
+            sizer_titles.append(title_str)
+        if len(sizer_titles) >= 3:
+            break
+    sizers_html = "".join(
+        '<span class="vt-picker__trigger-sizer" aria-hidden="true">'
+        f"{html.escape(title_str)}</span>"
+        for title_str in sizer_titles
+    )
     return (
         '<div class="vt-picker-wrap">'
         '<details class="vt-picker" data-vt-picker>'
@@ -450,80 +600,82 @@ def _render_picker_from_manifest(
         f' aria-label="Example: {html.escape(def_title, quote=True)}">'
         f'<span class="vt-picker__trigger-icon" data-vt-picker-icon>'
         f"{def_icon}</span>"
-        f'<span class="vt-picker__trigger-title" data-vt-picker-title>'
+        '<span class="vt-picker__trigger-title">'
+        f"{sizers_html}"
+        '<span class="vt-picker__trigger-text" data-vt-picker-title>'
         f"{html.escape(def_title)}</span>"
+        "</span>"
         f"{_ICON_CARET}"
         "</summary>"
         '<div class="vt-picker__panel" data-vt-picker-panel>'
-        '<div class="vt-picker__head">'
-        '<span class="vt-picker__heading">Choose an example</span>'
+        '<div class="vt-picker__search">'
+        f"{_ICON_SEARCH}"
+        '<input type="search" class="vt-picker__input" data-vt-picker-input'
+        ' role="combobox" aria-autocomplete="list" aria-expanded="false"'
+        ' aria-controls="vt-picker-list"'
+        ' placeholder="Find example or module..." aria-label="Find an example"'
+        ' autocomplete="off" spellcheck="false">'
         f'<span class="vt-picker__count" data-vt-picker-count>'
         f"{total_count}</span>"
         '<button type="button" class="vt-picker__close" data-vt-picker-close'
         f' aria-label="Close example picker">{_ICON_CLOSE}</button>'
         "</div>"
-        '<div class="vt-picker__search">'
-        f"{_ICON_SEARCH}"
-        '<input type="search" class="vt-picker__input" data-vt-picker-input'
-        ' placeholder="Find example or module..." aria-label="Find an example"'
-        ' autocomplete="off" spellcheck="false">'
-        "</div>"
-        '<div class="vt-picker__list" role="listbox" aria-label="Examples">'
-        f"{''.join(options_html)}"
+        '<div id="vt-picker-list" class="vt-picker__list" role="listbox"'
+        ' aria-label="Examples">'
+        f"{''.join(groups_html)}"
         "</div>"
         '<p class="vt-picker__empty" data-vt-picker-empty hidden>'
         "No matching examples.</p>"
         "</div>"
         "</details>"
-        '<button type="button" class="vt-reroll"'
-        ' data-vt-random aria-label="Pick a random example"'
-        ' title="Pick a random example">'
-        '<span class="vt-reroll__die" aria-hidden="true">🎲</span>'
-        "</button>"
+        '<button type="button" class="vt-btn vt-btn--icon vt-btn--ghost"'
+        ' data-vt-random aria-label="Random example"'
+        f' title="Random example">{_ICON_SHUFFLE}</button>'
+        f'<code class="vt-picker__mod" data-vt-picker-mod>{html.escape(def_mod)}</code>'
         '<div class="vt-picker__scrim" data-vt-picker-scrim hidden></div>'
         "</div>"
     )
 
 
-def _render_code_rail_html(steps: tuple[DemoStep, ...]) -> str:
-    """Render border-edge step bead buttons aligned to code start lines."""
-    steps_by_start: dict[int, list[DemoStep]] = {}
-    for step in steps:
-        if step.index > 0 and step.lines[0] > 0:
-            steps_by_start.setdefault(step.lines[0], []).append(step)
-
-    rail_parts: list[str] = []
-    for line_no, group in steps_by_start.items():
-        if len(group) == 1:
-            step = group[0]
-            tip_attr = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
-            rail_parts.append(
-                '<button type="button" class="vt-code__step"'
-                f' data-vt-step-btn="{step.index}"'
-                f' data-vt-n="{step.index}"'
-                f' data-vt-line="{line_no}"'
-                f' aria-label="{tip_attr}"></button>'
-            )
-        else:
-            btns: list[str] = []
-            for step in group:
-                tip_attr = html.escape(
-                    f"Step {step.index}: {step.short_tip}", quote=True
-                )
-                btns.append(
-                    '<button type="button" class="vt-code__step"'
-                    f' data-vt-step-btn="{step.index}"'
-                    f' data-vt-n="{step.index}"'
-                    f' data-vt-line="{line_no}"'
-                    " data-shared"
-                    f' aria-label="{tip_attr}"></button>'
-                )
-            rail_parts.append(
-                f'<div class="vt-code__step-group" data-vt-line="{line_no}"'
-                f' data-shared-count="{len(group)}">'
-                f"{''.join(btns)}</div>"
-            )
-    return "".join(rail_parts)
+def _render_step_gutter_html(
+    line_no: int,
+    group: t.Sequence[DemoStep] | None,
+) -> str:
+    """Render sticky inline line number or step chip(s) for *line_no*."""
+    if not group:
+        return (
+            '<span class="vt-code__gutter">'
+            f'<span class="vt-code__ln" aria-hidden="true">{line_no}</span>'
+            "</span>"
+        )
+    if len(group) == 1:
+        step = group[0]
+        tip_attr = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
+        btn = (
+            '<button type="button" class="vt-code__step"'
+            f' data-vt-step-btn="{step.index}"'
+            f' data-vt-n="{step.index}"'
+            f' data-vt-line="{line_no}"'
+            f' aria-label="{tip_attr}">{step.index}</button>'
+        )
+        return f'<span class="vt-code__gutter">{btn}</span>'
+    btns: list[str] = []
+    for step in group:
+        tip_attr = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
+        btns.append(
+            '<button type="button" class="vt-code__step"'
+            f' data-vt-step-btn="{step.index}"'
+            f' data-vt-n="{step.index}"'
+            f' data-vt-line="{line_no}"'
+            " data-shared"
+            f' aria-label="{tip_attr}">{step.index}</button>'
+        )
+    return (
+        '<span class="vt-code__gutter">'
+        f'<span class="vt-code__step-group" data-vt-line="{line_no}"'
+        f' data-shared-count="{len(group)}">'
+        f"{''.join(btns)}</span></span>"
+    )
 
 
 def _render_variants_bar_html(
@@ -570,15 +722,19 @@ def render_player_from_bootstrap(
 ) -> str:
     """Render SSR HTML + compact ``data-vt-bootstrap`` (manifest + default payload)."""
     default = initial_example
-    total = len(default.steps) - 1
+    total = max(0, len(default.steps) - 1)
     opening = total
+    is_overview = total >= 2
+    is_single = total <= 1
     steps_by_line: dict[int, list[int]] = {}
+    steps_by_start: dict[int, list[DemoStep]] = {}
     for step in default.steps:
         if step.index > 0 and step.lines[0] > 0:
+            steps_by_start.setdefault(step.lines[0], []).append(step)
             for line_no in range(step.lines[0], step.lines[1] + 1):
                 steps_by_line.setdefault(line_no, []).append(step.index)
     highlighted_lines = highlight_python_lines(default.source)
-    rail_html = _render_code_rail_html(default.steps)
+    has_shared = any(len(group) > 1 for group in steps_by_start.values())
 
     code_rows: list[str] = []
     for line_no, line_html in enumerate(highlighted_lines, start=1):
@@ -588,9 +744,11 @@ def render_player_from_bootstrap(
             if line_steps
             else ""
         )
+        gutter_html = _render_step_gutter_html(line_no, steps_by_start.get(line_no))
         inner = line_html or "&nbsp;"
         code_rows.append(
             f'<div class="vt-code__line" data-vt-line="{line_no}"{step_attr}>'
+            f"{gutter_html}"
             f'<span class="vt-code__src">{inner}</span>'
             "</div>"
         )
@@ -608,25 +766,21 @@ def render_player_from_bootstrap(
     if store_base != "_vt_examples" and store_base.endswith("/_vt_examples"):
         doc_prefix = store_base[: -len("_vt_examples")]
     results_html = "".join(
-        _render_inspector_html(step, opening=opening, doc_prefix=doc_prefix)
+        _render_inspector_html(
+            step, opening=opening, doc_prefix=doc_prefix, total_steps=total
+        )
         for step in default.steps
     )
 
-    dots_html: list[str] = []
+    segs_html: list[str] = []
     for step in default.steps:
-        cls = ["vt-controls__dot"]
-        if step.index < opening:
-            cls.append("is-done")
-        elif step.index == opening:
-            cls.append("is-rest")
-        cur_attr = ' aria-current="step"' if step.index == opening else ""
-        pct = (step.index / total) * 100 if total > 0 else 0.0
-        dot_label = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
-        dots_html.append(
-            f'<button type="button" class="{" ".join(cls)}"'
-            f' data-vt-mark="{step.index}"'
-            f' aria-label="{dot_label}"'
-            f'{cur_attr} style="left:{pct:.4f}%"></button>'
+        if step.index < 1:
+            continue
+        seg_label = html.escape(f"Step {step.index}: {step.short_tip}", quote=True)
+        segs_html.append(
+            f'<button type="button" class="vt-scrubber__seg"'
+            f' data-vt-mark="{step.index}" tabindex="-1"'
+            f' aria-label="{seg_label}" title="{seg_label}"></button>'
         )
 
     opening_step = default.steps[opening]
@@ -634,7 +788,7 @@ def render_player_from_bootstrap(
     opening_view = opening_step.view_dict or {}
     opening_kind = str(opening_view.get("kind", "terminal"))
     if opening_kind == "terminal":
-        open_label = f"Terminal {opening_frame.rows}x{opening_frame.cols}"
+        open_label = f"Terminal {opening_frame.rows}\u00d7{opening_frame.cols}"
     elif opening_kind == "diff":
         open_label = "Diff view"
     elif opening_kind == "bytes":
@@ -644,7 +798,16 @@ def render_player_from_bootstrap(
 
     sync_hidden = "" if opening_frame.sync_active else " hidden"
     cursor_hidden = "" if opening_kind == "terminal" else " hidden"
-    fill_pct = "100%" if total > 0 else "0%"
+    count_text = (
+        f"Final \u00b7 {total} steps"
+        if is_overview
+        else ("Result" if total == 1 else "")
+    )
+    valuetext = (
+        f"Overview, final result of {total} steps"
+        if is_overview
+        else f"Step {opening} of {total}: {opening_step.short_tip}"
+    )
 
     manifest_entries = t.cast("list[dict[str, object]]", manifest["examples"])
     cur_manifest_entry = next(
@@ -677,6 +840,11 @@ def render_player_from_bootstrap(
     )
     compact_attr = " data-vt-compact" if compact else ""
     recipe_attr = " data-vt-recipe" if recipe else ""
+    overview_attr = " data-vt-overview" if is_overview else ""
+    single_attr = " data-vt-single-step" if is_single else ""
+    shared_attr = " data-has-shared" if has_shared else ""
+    back_disabled = " disabled" if is_overview or opening <= 0 else ""
+    single_toggle_hidden = "" if total == 1 else " hidden"
     raw_page_url = str(cur_manifest_entry.get("pageUrl", "") or default.page_url or "")
     recipe_link_html = ""
     if not recipe:
@@ -687,16 +855,18 @@ def render_player_from_bootstrap(
         )
         hidden_attr = "" if raw_page_url else " hidden"
         recipe_link_html = (
-            f'<a class="vt-btn vt-btn--text vt-btn--recipe" data-vt-recipe-link'
-            f' href="{recipe_href}" title="Open full recipe page"{hidden_attr}>'
+            f'<a class="vt-btn vt-btn--text vt-btn--ghost vt-btn--recipe"'
+            " data-vt-recipe-link"
+            f' href="{recipe_href}" aria-label="Open full recipe page"'
+            f' title="Open full recipe page"{hidden_attr}>'
             f"{_ICON_RECIPE}"
             "<span>Recipe</span>"
             "</a>"
         )
 
     return (
-        '<section class="vt-player" data-vt-player data-vt-rest'
-        f"{compact_attr}{recipe_attr}"
+        '<section class="vt-player" data-vt-player'
+        f"{overview_attr}{single_attr}{compact_attr}{recipe_attr}"
         f' data-vt-store-base="{html.escape(store_base, quote=True)}"'
         f' data-vt-default-id="{html.escape(default.id, quote=True)}"'
         f' data-vt-default-variant="{html.escape(default.variant, quote=True)}"'
@@ -705,16 +875,17 @@ def render_player_from_bootstrap(
         f"{picker_html}"
         '<div class="vt-player__actions">'
         f"{recipe_link_html}"
-        '<button type="button" class="vt-btn vt-btn--text" data-vt-copy'
-        ' aria-label="Copy example code">'
+        '<button type="button" class="vt-btn vt-btn--text vt-btn--ghost" data-vt-copy'
+        ' aria-label="Copy example code" title="Copy example code">'
         f"{_ICON_COPY}"
         '<span class="vt-btn__label-slot">'
         '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>'
         "<span data-vt-copy-label>Copy</span>"
         "</span>"
         "</button>"
-        '<button type="button" class="vt-btn vt-btn--text" data-vt-toggle-preview'
-        ' aria-pressed="false">'
+        '<button type="button" class="vt-btn vt-btn--text vt-btn--ghost"'
+        ' data-vt-toggle-preview aria-pressed="false"'
+        ' aria-label="Hide preview" title="Hide preview">'
         f"{_ICON_PREVIEW}"
         '<span class="vt-btn__label-slot">'
         '<span class="vt-btn__sizer" aria-hidden="true">Show preview</span>'
@@ -728,18 +899,13 @@ def render_player_from_bootstrap(
         f' aria-label="{stage_label}">'
         '<div class="vt-player__code" data-vt-code>'
         f"{variant_bar_html}"
-        '<div class="vt-code highlight">'
-        '<div class="vt-code__rail" data-vt-code-rail>'
-        f'<div class="vt-code__rail-in" data-vt-code-rail-in>{rail_html}</div>'
-        "</div>"
+        f'<div class="vt-code highlight"{shared_attr}>'
         '<div class="vt-code__pre" data-vt-code-scroll>'
         f"<code data-vt-code-body>{''.join(code_rows)}</code>"
         "</div></div></div>"
         '<div class="vt-player__side" data-vt-side>'
         '<div class="vt-term" data-vt-term>'
         '<div class="vt-term__chrome">'
-        '<div class="vt-term__dots" aria-hidden="true">'
-        "<span></span><span></span><span></span></div>"
         f'<span class="vt-term__label" data-vt-term-label>{open_label}</span>'
         '<div class="vt-term__status">'
         f'<span class="vt-term__pill" data-vt-cursor-pill{cursor_hidden}>'
@@ -762,24 +928,36 @@ def render_player_from_bootstrap(
         "<span data-vt-play-label>Play</span>"
         "</span>"
         "</button>"
-        '<button type="button" class="vt-btn vt-btn--icon" data-vt-action="back"'
-        f' aria-label="Previous step">{_ICON_BACK}</button>'
-        '<button type="button" class="vt-btn vt-btn--icon" data-vt-action="forward"'
+        '<button type="button" class="vt-btn vt-btn--icon vt-btn--ghost"'
+        f' data-vt-action="back" aria-label="Previous step"{back_disabled}>'
+        f"{_ICON_BACK}</button>"
+        '<button type="button" class="vt-btn vt-btn--icon vt-btn--ghost"'
+        ' data-vt-action="forward"'
         f' aria-label="Next step">{_ICON_FORWARD}</button>'
         "</div>"
         '<div class="vt-controls__rail" data-vt-rail>'
-        '<div class="vt-controls__track"><div class="vt-controls__line">'
-        f'<div class="vt-controls__fill" data-vt-fill style="width:{fill_pct}"></div>'
-        f'<div class="vt-controls__dots" data-vt-dots>{"".join(dots_html)}</div>'
-        "</div></div>"
-        '<div class="vt-controls__tip" data-vt-tip role="tooltip" hidden></div>'
+        '<div class="vt-scrubber" data-vt-scrubber role="slider" tabindex="0"'
+        ' aria-label="Walkthrough step" aria-valuemin="0"'
+        f' aria-valuemax="{total}" aria-valuenow="{opening}"'
+        f' aria-valuetext="{html.escape(valuetext, quote=True)}">'
+        f"{''.join(segs_html)}"
+        "</div>"
+        '<span class="vt-controls__tip" data-vt-tip hidden></span>'
+        "</div>"
+        '<div class="vt-single-toggle" data-vt-single-toggle role="group"'
+        f' aria-label="Output state"{single_toggle_hidden}>'
+        '<button type="button" class="vt-single-toggle__btn" data-vt-single-btn="0"'
+        ' aria-pressed="false">Initial</button>'
+        '<button type="button" class="vt-single-toggle__btn" data-vt-single-btn="1"'
+        ' aria-pressed="true">Result</button>'
         "</div>"
         '<div class="vt-controls__meta">'
         f'<span class="vt-controls__count" data-vt-count aria-live="polite">'
-        f"{opening}/{total}</span>"
-        '<button type="button" class="vt-btn vt-btn--icon"'
-        ' data-vt-action="fullscreen" aria-label="Toggle full screen">'
-        f"{_ICON_FULLSCREEN}</button>"
+        f"{html.escape(count_text)}</span>"
+        '<button type="button" class="vt-btn vt-btn--icon vt-btn--ghost"'
+        ' data-vt-action="fullscreen" aria-pressed="false"'
+        ' aria-label="Enter full screen">'
+        f"{_ICON_FULLSCREEN}{_ICON_COMPRESS}</button>"
         "</div></div>"
         f'<script type="application/json" data-vt-bootstrap>{safe_json}</script>'
         '<span class="vt-player__end" hidden></span>'
@@ -1673,8 +1851,10 @@ def _inject_player_no_flicker(
         "html[data-vt-player-wide] .content{max-width:68rem;flex:1 1 68rem}"
         "@media (max-width:42rem){html[data-vt-player-wide] .content"
         "{padding-inline:.75rem}}"
-        "html[data-vt-preview-hidden] .vt-player:not([data-vt-live]) "
-        ".vt-player__side{display:none}"
+        "@container vt-player (min-width:46rem){"
+        "html[data-vt-preview-hidden] "
+        ".vt-player:not([data-vt-live]):not([data-vt-recipe]) "
+        ".vt-player__side{display:none}}"
         "html[data-vt-example-pending] .vt-player:not([data-vt-live])"
         "{visibility:hidden}"
         "html[data-vt-example-pending] .vt-player[data-vt-loading]"
@@ -1704,9 +1884,9 @@ def _inject_player_no_flicker(
         'var l=document.createElement("link");'
         'l.rel="preload";l.as="fetch";l.crossOrigin="anonymous";'
         'l.href=base+"/"+urls[key];document.head.appendChild(l);'
-        'window.addEventListener("load",function(){'
+        "window.__vtPendingTimer=setTimeout(function(){"
         'd.removeAttribute("data-vt-example-pending");'
-        "},{once:true});}"
+        "},3500);}"
         "}catch(_e){}"
         "})();</script>"
     )

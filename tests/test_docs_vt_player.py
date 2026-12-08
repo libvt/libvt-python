@@ -359,14 +359,14 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
         assert 'data-vt-example-opt="subprocess-pty"' in rendered
     else:
         assert 'data-vt-example-opt="subprocess-pty"' not in rendered
-    assert "vt-code__rail" in rendered
-    assert "data-vt-code-rail" in rendered
-    assert "data-vt-code-rail-in" in rendered
+    assert "vt-code__rail" not in rendered
+    assert "data-vt-code-rail" not in rendered
+    assert "vt-code__gutter" in rendered
     assert 'data-vt-step-btn="1"' in rendered
     assert 'data-vt-n="1"' in rendered
     assert 'data-vt-line="4"' in rendered
-    assert "vt-code__gutter" not in rendered
     assert "vt-code__blank" not in rendered
+    assert "data-vt-overview" in rendered
     assert "vt-btn--play" in rendered
     assert "<span data-vt-play-label>Play</span>" in rendered
     assert '<span class="vt-btn__sizer" aria-hidden="true">Copied</span>' in rendered
@@ -378,12 +378,37 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert 'data-vt-frame="1"' in rendered
     assert re.search(r'data-vt-frame="1"[^>]*data-off', rendered)
     assert not re.search(r'data-vt-frame="8"[^>]*data-off', rendered)
-    assert 'data-vt-count aria-live="polite">8/8</span>' in rendered
+    assert 'data-vt-count aria-live="polite">Final · 8 steps</span>' in rendered
+    assert "vt-scrubber__seg" in rendered
     assert "data-vt-bootstrap" in rendered
     assert "vt-picker__opt-mod" in rendered
+    assert "vt-picker__group-label" in rendered
+    assert "vt-reroll" not in rendered
+    assert "vt-term__dots" not in rendered
     assert 'data-view-kind="terminal"' in rendered
     assert 'data-size="6x34"' in rendered
     assert '<span class="vt-player__end" hidden></span></section>' in rendered
+
+    # Compact JSON keeps short leaf arrays inline and highlights JSON literals
+    assert '"cursor": [3, 26]' in default_compiled.example.steps[-1].result_json
+    assert (
+        'class="kc">true<'
+        in (
+            t.cast("list[dict[str, str]]", default_compiled.payload["steps"])[6][
+                "resultHtml"
+            ]
+        )
+    )
+    from docs._ext.vt_player_runner import highlight_json_inline
+
+    assert 'class="kc">false<' in highlight_json_inline('{"ok": false}')
+
+    # Single-step example renders data-vt-single-step toggle instead of timeline
+    single_spec = next(s for s in specs if s.id == "parser-chunking")
+    single_cv = compile_variant(single_spec, single_spec.variants[0])
+    single_html = render_player_html(single_cv.example)
+    assert "data-vt-single-step" in single_html
+    assert "data-vt-single-toggle" in single_html
 
     boot_match = re.search(
         r'<script type="application/json" data-vt-bootstrap>(.*?)</script>',
@@ -418,7 +443,9 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     gfx_cv = compile_variant(
         by_spec["graphics-placements"], by_spec["graphics-placements"].variants[0]
     )
-    assert "vt-gfx-box" in render_player_html(gfx_cv.example)
+    gfx_html = render_player_html(gfx_cv.example)
+    assert "vt-gfx-box" in gfx_html
+    assert "vt-gfx-legend" in gfx_html
 
     diff_cv = compile_variant(
         by_spec["testing-diffs"], by_spec["testing-diffs"].variants[0]
@@ -518,9 +545,9 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     assert 'setAttribute("data-vt-player-wide"' not in compact_tags
 
 
-def test_shared_line_steps_group_into_bead_pill() -> None:
-    """Verify steps sharing a starting line group into ``.vt-code__step-group``."""
-    from docs._ext.vt_player import _render_code_rail_html
+def test_shared_line_steps_group_into_inline_chips() -> None:
+    """Verify steps sharing a starting line group inline inside ``.vt-code__gutter``."""
+    from docs._ext.vt_player import _render_step_gutter_html
 
     base_frame = _compile_default("walkthrough").example.steps[0].frame
     shared_steps = (
@@ -569,26 +596,30 @@ def test_shared_line_steps_group_into_bead_pill() -> None:
             frame=base_frame,
         ),
     )
-    rail_html = _render_code_rail_html(shared_steps)
+    gutter_line1 = _render_step_gutter_html(1, list(shared_steps[1:3]))
     assert (
-        '<div class="vt-code__step-group" data-vt-line="1" data-shared-count="2">'
-        in rail_html
+        '<span class="vt-code__step-group" data-vt-line="1" data-shared-count="2">'
+        in gutter_line1
     )
     assert (
-        'data-vt-step-btn="1" data-vt-n="1" data-vt-line="1" data-shared' in rail_html
+        'data-vt-step-btn="1" data-vt-n="1" data-vt-line="1" data-shared'
+        in gutter_line1
     )
     assert (
-        'data-vt-step-btn="2" data-vt-n="2" data-vt-line="1" data-shared' in rail_html
+        'data-vt-step-btn="2" data-vt-n="2" data-vt-line="1" data-shared'
+        in gutter_line1
     )
+    gutter_line2 = _render_step_gutter_html(2, [shared_steps[3]])
     assert (
-        'data-vt-step-btn="3" data-vt-n="3" data-vt-line="2" aria-label=' in rail_html
+        'data-vt-step-btn="3" data-vt-n="3" data-vt-line="2" aria-label='
+        in gutter_line2
     )
 
     example = DemoExample(
         id="shared-lines",
         title="Shared lines",
         category="Core",
-        summary="Shared-line bead test",
+        summary="Shared-line chip test",
         keywords="shared",
         icon="terminal",
         source="a = 1\nb = 2",
@@ -599,6 +630,7 @@ def test_shared_line_steps_group_into_bead_pill() -> None:
     rendered = render_player_html(example)
     assert 'data-vt-line-step="1,2"' in rendered
     assert 'data-shared-count="2"' in rendered
+    assert 'class="vt-code highlight" data-has-shared' in rendered
 
     css_text = (
         pathlib.Path(__file__).resolve().parents[1]
@@ -1038,3 +1070,641 @@ def test_posix_requirement_gating_on_windows(
     }
     assert "subprocess-pty" in posix_included
     assert "aio-pty-session" in posix_included
+
+
+def test_cells_layer_gfx_tags_and_underline_var() -> None:
+    """Verify ``.vt-term__cells``, gfx tag sizing, ``--vt-ul-color``, and CSR parity."""
+    from docs._ext.vt_player import _render_terminal_grid_html
+    from docs._ext.vt_player_schema import (
+        GraphicsBox,
+        RenderedCell,
+        TerminalFrame,
+        cell_style_css,
+    )
+    from libvt.style import RgbColor, Style, UnderlineStyle
+
+    # 1. Graphics tag thresholds: full tag (>=6), #<id> (3..5), empty (<3)
+    row = tuple(RenderedCell(text=" ", style_css="", classes=()) for _ in range(12))
+    gfx_frame = TerminalFrame(
+        step=1,
+        rows=2,
+        cols=12,
+        cursor_row=0,
+        cursor_col=0,
+        cursor_visible=False,
+        sync_active=False,
+        inspect_cells=(),
+        grid=(row, row),
+        lines=("", ""),
+        graphics=(
+            GraphicsBox(
+                placement_id=1,
+                protocol="kitty",
+                row=0,
+                col=0,
+                rows=2,
+                cols=4,
+                label="#7 KITTY",
+            ),
+            GraphicsBox(
+                placement_id=2,
+                protocol="sixel",
+                row=0,
+                col=4,
+                rows=1,
+                cols=2,
+            ),
+            GraphicsBox(
+                placement_id=9,
+                protocol="kitty",
+                row=0,
+                col=6,
+                rows=2,
+                cols=6,
+            ),
+        ),
+    )
+    grid_html = _render_terminal_grid_html(gfx_frame)
+    assert '<div class="vt-term__grid" style="--vt-cols:12;--vt-rows:2">' in grid_html
+    assert '<div class="vt-term__cells"><div class="vt-term__row">' in grid_html
+    assert '</div><div class="vt-gfx-layer" aria-hidden="true">' in grid_html
+    assert '</div></div><div class="vt-gfx-legend">' in grid_html
+    assert '<span class="vt-gfx-box__tag">#7</span>' in grid_html
+    assert '<span class="vt-gfx-box__tag">#9 KITTY</span>' in grid_html
+    assert "#2 SIXEL</span>" not in grid_html
+    assert '<span class="vt-gfx-box__tag">#2</span>' not in grid_html
+
+    # Real graphics-placements example preserves image id #7 instead of placement_id 1
+    gfx_real_cv = _compile_default("graphics-placements")
+    gfx_real_html = render_player_html(gfx_real_cv.example)
+    assert '<span class="vt-gfx-box__tag">#7</span>' in gfx_real_html
+    assert "#7 KI<" not in gfx_real_html
+
+    # 2. Inline underline styles preserve text-decoration-color and expose --vt-ul-color
+    ul_style = Style(
+        fg=RgbColor(226, 232, 240),
+        underline=UnderlineStyle.CURLY,
+        underline_color=RgbColor(245, 158, 11),
+    )
+    css, cls = cell_style_css(ul_style)
+    assert "is-ul-curly" in cls
+    assert "text-decoration-color:rgb(245, 158, 11)" in css
+    assert "--vt-ul-color:rgb(245, 158, 11)" in css
+
+    # 3. Verify CSR parity in vt-player.js
+    static_dir = _REPO_ROOT / "docs" / "_static"
+    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
+    assert 'cellsEl.className = "vt-term__cells";' in js_text
+    assert "idMatch ? idMatch[1]" in js_text
+    assert "ResizeObserver" not in js_text
+
+
+def test_flush_autoscale_grid_and_curly_underline_css() -> None:
+    """Verify flush ``1ch`` grid, cols-aware auto-scale, and curly wave CSS."""
+    static_dir = _REPO_ROOT / "docs" / "_static"
+    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
+    assert "--vt-term-bg: #111317;" in player_css
+    assert "--vt-term-screen-bg: #111317;" in player_css
+    assert ".vt-term__cells {" in player_css
+    assert "grid-template-columns: repeat(var(--vt-cols, 34), 1ch);" in player_css
+    flush_grid = (
+        "padding: 0;\n  border: 0;\n  border-radius: 0;\n  background: transparent;"
+    )
+    assert flush_grid in player_css
+    assert ".vt-cell.is-ul-curly::after {" in player_css
+    assert "text-decoration: underline wavy;" not in player_css
+    assert "mask-size: 1ch 100%;" in player_css
+    assert "a.vt-cell.is-link.is-ul-curly {" in player_css
+    assert "--vt-term-min-fs: 0.625rem;" in player_css
+    inline_max_fs = (
+        "--vt-term-max-fs: clamp(0.875rem, "
+        "calc(1.375rem - var(--vt-cols, 34) * 0.018rem), 1.25rem);"
+    )
+    fullscreen_max_fs = (
+        "--vt-term-max-fs: clamp(1.125rem, "
+        "calc(1.5rem - var(--vt-cols, 34) * 0.014rem), 1.375rem);"
+    )
+    assert inline_max_fs in player_css
+    assert fullscreen_max_fs in player_css
+    assert "calc(100cqi / max(14, var(--vt-cols, 34) * 0.62))" in player_css
+
+    examples_css = (static_dir / "css" / "vt-examples.css").read_text(encoding="utf-8")
+    assert "container-type: inline-size;" in examples_css
+    assert "--vt-term-min-fs: 0.5625rem;" in examples_css
+    aside_max_fs = (
+        "--vt-term-max-fs: clamp(0.75rem, "
+        "calc(1.05rem - var(--vt-cols, 34) * 0.012rem), 0.9375rem);"
+    )
+    assert aside_max_fs in examples_css
+
+
+def test_announcement_banner_hover_and_focus_css() -> None:
+    """Verify dark-banner announcement hover and focus link contrast."""
+    css_dir = _REPO_ROOT / "docs" / "_static" / "css"
+    libvt_css = (css_dir / "libvt.css").read_text(encoding="utf-8")
+    banner_hover = (
+        ".announcement-content a:hover {\n"
+        "  color: #ffffff;\n"
+        "  text-decoration-color: #5ca5ff;\n"
+        "}"
+    )
+    assert banner_hover in libvt_css
+    assert ".announcement-content a:focus-visible {" in libvt_css
+
+
+def test_player_focus_rings_css() -> None:
+    """Verify accessible focus rings, picker active states, and stacking."""
+    css_dir = _REPO_ROOT / "docs" / "_static" / "css"
+
+    player_css = (css_dir / "vt-player.css").read_text(encoding="utf-8")
+    assert "--vt-border-strong:" in player_css
+    assert ".vt-picker__option.is-active {" in player_css
+    assert "box-shadow: inset 0 0 0 1.5px var(--vt-accent);" in player_css
+    stage_focus = (
+        ".vt-player__stage:focus-visible {\n"
+        "  outline: 2px solid var(--vt-accent);\n"
+        "  outline-offset: -2px;\n"
+        "}"
+    )
+    assert stage_focus in player_css
+    assert ".vt-code__step:focus-visible {" in player_css
+    assert ".vt-code__line:has(.vt-code__step:focus-visible)" in player_css
+    assert ".vt-code__step.is-current:focus-visible {" in player_css
+    link_row_focus = (
+        ".vt-term__row:has(> a.vt-cell.is-link:focus-visible) > a.vt-cell.is-link"
+    )
+    assert link_row_focus in player_css
+    assert "outline: 2px solid #7dd3fc;" in player_css
+    assert ".vt-trace > summary:focus-visible {" in player_css
+
+    examples_css = (css_dir / "vt-examples.css").read_text(encoding="utf-8")
+    assert ".vt-recipe-aside__btn:focus-visible {" in examples_css
+    assert ".vt-dir-filter__input:focus-visible {" in examples_css
+
+
+def test_floating_scrubber_tip_layout() -> None:
+    """Verify scrubber tooltip floats inside ``.vt-controls__rail`` without shifting."""
+    player_html = render_player_html(_compile_default("walkthrough").example)
+    tip_pos = player_html.find('<span class="vt-controls__tip" data-vt-tip hidden>')
+    meta_pos = player_html.find('<div class="vt-controls__meta">')
+    rail_pos = player_html.find('<div class="vt-controls__rail" data-vt-rail>')
+    assert rail_pos != -1 and tip_pos != -1 and meta_pos != -1
+    assert rail_pos < tip_pos < meta_pos
+
+    static_dir = _REPO_ROOT / "docs" / "_static"
+    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
+    assert "position: absolute;" in player_css
+    assert "pointer-events: none;" in player_css
+
+    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
+    assert 'tipEl.style.setProperty("--vt-tip-x"' in js_text
+
+
+def _decode_png_rgba_for_test(data_uri: str) -> tuple[int, int, bytes]:
+    """Decode a ``data:image/png;base64,...`` URI into ``(width, height, rgba)``."""
+    import base64
+    import struct
+    import zlib
+
+    prefix = "data:image/png;base64,"
+    assert data_uri.startswith(prefix)
+    b64_part = data_uri[len(prefix) :]
+    assert b64_part.startswith("iVBORw0KGgo")
+    raw = base64.b64decode(b64_part)
+    assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+    pos = 8
+    width = 0
+    height = 0
+    idat_chunks: list[bytes] = []
+    while pos < len(raw):
+        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+        payload = raw[pos + 8 : pos + 8 + length]
+        crc_expected = struct.unpack(">I", raw[pos + 8 + length : pos + 12 + length])[0]
+        assert (zlib.crc32(ctype + payload) & 0xFFFFFFFF) == crc_expected
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, comp, flt, inter = struct.unpack(
+                ">IIBBBBB", payload
+            )
+            assert (bit_depth, color_type, comp, flt, inter) == (8, 6, 0, 0, 0)
+        elif ctype == b"IDAT":
+            idat_chunks.append(payload)
+        elif ctype == b"IEND":
+            break
+        pos += 12 + length
+    scanlines = zlib.decompress(b"".join(idat_chunks))
+    stride = width * 4
+    out = bytearray()
+    for y in range(height):
+        row_start = y * (stride + 1)
+        assert scanlines[row_start] == 0
+        out.extend(scanlines[row_start + 1 : row_start + 1 + stride])
+    return width, height, bytes(out)
+
+
+def test_png_graphics_decoder_and_schema_v1() -> None:
+    """Verify Kitty/SIXEL pure-Python PNG encoding and Schema v1 validation."""
+    import base64
+    import zlib
+
+    from docs._ext.vt_player_graphics import (
+        CapturedWire,
+        normalize_graphics,
+        render_wire_png_data_uri,
+    )
+    from docs._ext.vt_player_schema import (
+        GraphicsBox,
+        has_pydantic,
+        validate_example_payload_dict,
+        validate_with_pydantic,
+    )
+
+    def _decode_kitty_to_png_data_uri(
+        wire_b64: str,
+        *,
+        width_px: int,
+        height_px: int,
+        fmt: int,
+        compressed: bool,
+    ) -> tuple[str, int, int]:
+        return render_wire_png_data_uri(
+            CapturedWire(
+                protocol="kitty",
+                width_px=width_px,
+                height_px=height_px,
+                wire=wire_b64,
+                wire_format=fmt,
+                wire_compressed=compressed,
+            )
+        )
+
+    def _decode_sixel_to_png_data_uri(payload: bytes) -> tuple[str, int, int]:
+        return render_wire_png_data_uri(
+            CapturedWire(
+                protocol="sixel",
+                width_px=0,
+                height_px=0,
+                wire=payload.decode("latin1"),
+            )
+        )
+
+    # 1. Kitty f=24 RGB + o=z zlib compression
+    rgb_raw = bytes([10, 20, 30, 40, 50, 60])
+    uri_24, w24, h24 = _decode_kitty_to_png_data_uri(
+        base64.b64encode(zlib.compress(rgb_raw)).decode("ascii"),
+        width_px=2,
+        height_px=1,
+        fmt=24,
+        compressed=True,
+    )
+    assert (w24, h24) == (2, 1)
+    dw, dh, rgba = _decode_png_rgba_for_test(uri_24)
+    assert (dw, dh) == (2, 1)
+    assert rgba == bytes([10, 20, 30, 255, 40, 50, 60, 255])
+
+    # 2. Kitty f=32 RGBA
+    rgba_raw = bytes([1, 2, 3, 128, 4, 5, 6, 255])
+    uri_32, w32, h32 = _decode_kitty_to_png_data_uri(
+        base64.b64encode(rgba_raw).decode("ascii"),
+        width_px=1,
+        height_px=2,
+        fmt=32,
+        compressed=False,
+    )
+    assert (w32, h32) == (1, 2)
+    assert _decode_png_rgba_for_test(uri_32) == (1, 2, rgba_raw)
+
+    # 3. Kitty f=8 grayscale
+    uri_8, w8, h8 = _decode_kitty_to_png_data_uri(
+        base64.b64encode(bytes([0, 200])).decode("ascii"),
+        width_px=2,
+        height_px=1,
+        fmt=8,
+        compressed=False,
+    )
+    assert (w8, h8) == (2, 1)
+    assert _decode_png_rgba_for_test(uri_8) == (
+        2,
+        1,
+        bytes([0, 0, 0, 255, 200, 200, 200, 255]),
+    )
+
+    # 4. Kitty f=100 PNG passthrough (auto-detects dimensions from IHDR)
+    png_raw = base64.b64decode(uri_32.split(",", 1)[1])
+    uri_100, w100, h100 = _decode_kitty_to_png_data_uri(
+        base64.b64encode(zlib.compress(png_raw)).decode("ascii"),
+        width_px=0,
+        height_px=0,
+        fmt=100,
+        compressed=True,
+    )
+    assert (w100, h100) == (1, 2)
+    assert _decode_png_rgba_for_test(uri_100) == (1, 2, rgba_raw)
+
+    # 5. SIXEL decoder: raster dims, RGB palette, repeat !Pn<c>, CR ($), LF (-)
+    sixel_payload = b'"1;1;4;14#1;2;100;0;0#2;2;0;100;0#1!2~#2!2@$#2!1?-#1!4@'
+    uri_sx, wsx, hsx = _decode_sixel_to_png_data_uri(sixel_payload)
+    assert (wsx, hsx) == (4, 14)
+    sw, sh, srgba = _decode_png_rgba_for_test(uri_sx)
+    assert (sw, sh) == (4, 14)
+    # Row 0: col 0 red (255,0,0,255) (not overwritten by '?' on CR),
+    # col 2 green (0,255,0,255)
+    assert tuple(srgba[0:4]) == (255, 0, 0, 255)
+    assert tuple(srgba[8:12]) == (0, 255, 0, 255)
+    # Row 6 (second band '-' with '@' bit 0 set for all 4 cols): red
+    row6_off = 6 * 4 * 4
+    assert tuple(srgba[row6_off : row6_off + 4]) == (255, 0, 0, 255)
+    # Row 13 (unset in 14px raster): transparent
+    row13_off = 13 * 4 * 4
+    assert tuple(srgba[row13_off : row13_off + 4]) == (0, 0, 0, 0)
+
+    # 6. Compiled graphics-placements payload & Schema v1 validation
+    cv = _compile_default("graphics-placements")
+    last_step = cv.example.steps[-1]
+    assert len(last_step.frame.graphics) >= 2
+    for gbox in last_step.frame.graphics:
+        assert gbox.image_data_uri.startswith("data:image/png;base64,iVBORw0KGgo")
+        assert gbox.width_px > 0 and gbox.height_px > 0
+        d = gbox.to_dict()
+        assert "wire" not in d
+        assert d["imageDataUri"] == gbox.image_data_uri
+
+    # Dict normalization preserves imageDataUri and zIndex
+    norm = normalize_graphics(
+        [
+            {
+                "id": 3,
+                "protocol": "kitty",
+                "row": 1,
+                "col": 2,
+                "rows": 2,
+                "cols": 4,
+                "zIndex": -1,
+                "widthPx": 1,
+                "heightPx": 2,
+                "imageDataUri": uri_32,
+            }
+        ]
+    )
+    assert norm == (
+        GraphicsBox(
+            placement_id=3,
+            protocol="kitty",
+            row=1,
+            col=2,
+            rows=2,
+            cols=4,
+            z_index=-1,
+            width_px=1,
+            height_px=2,
+            image_data_uri=uri_32,
+        ),
+    )
+
+    validate_example_payload_dict(cv.payload)
+    if has_pydantic():
+        manifest, _items = compile_all()
+        validate_with_pydantic(manifest, [cv.payload])
+
+    bad_payload = json.loads(json.dumps(cv.payload))
+    bad_payload["steps"][-1]["view"]["graphics"][0]["imageDataUri"] = 123
+    with pytest.raises(ValueError, match="imageDataUri"):
+        validate_example_payload_dict(bad_payload)
+
+
+def test_graphics_ssr_csr_split_z_and_legend_toggle() -> None:
+    """Verify SSR/CSR ``vt-gfx-img``, split-Z layers, and legend mode toggle."""
+    from docs._ext.vt_player import _render_step_view_html, _render_terminal_grid_html
+    from docs._ext.vt_player_schema import (
+        DemoStep,
+        GraphicsBox,
+        RenderedCell,
+        TerminalFrame,
+    )
+
+    sample_uri = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII="
+    )
+    row = tuple(RenderedCell(text="A", style_css="", classes=()) for _ in range(8))
+    frame = TerminalFrame(
+        step=1,
+        rows=2,
+        cols=8,
+        cursor_row=0,
+        cursor_col=0,
+        cursor_visible=False,
+        sync_active=False,
+        inspect_cells=(),
+        grid=(row, row),
+        lines=("AAAAAAAA", "AAAAAAAA"),
+        graphics=(
+            GraphicsBox(
+                placement_id=1,
+                protocol="kitty",
+                row=0,
+                col=0,
+                rows=2,
+                cols=4,
+                label="#1 KITTY",
+                z_index=-1,
+                width_px=1,
+                height_px=1,
+                image_data_uri=sample_uri,
+            ),
+            GraphicsBox(
+                placement_id=2,
+                protocol="sixel",
+                row=0,
+                col=4,
+                rows=1,
+                cols=4,
+                label="#2 SIXEL",
+                z_index=2,
+                width_px=1,
+                height_px=1,
+                image_data_uri=sample_uri,
+            ),
+        ),
+    )
+
+    grid_html = _render_terminal_grid_html(frame)
+    under_pos = grid_html.find('<div class="vt-gfx-layer vt-gfx-layer--under"')
+    row_pos = grid_html.find('<div class="vt-term__row">')
+    over_pos = grid_html.find('<div class="vt-gfx-layer" aria-hidden="true">')
+    assert 0 < under_pos < row_pos < over_pos
+    assert 'data-gfx-protocol="kitty"' in grid_html
+    assert 'data-gfx-z-index="-1"' in grid_html
+    assert (
+        f'<img class="vt-gfx-img" src="{sample_uri}" alt="" decoding="async">'
+        in grid_html
+    )
+    assert 'data-gfx-idx="0"' in grid_html
+    assert 'data-gfx-idx="1"' in grid_html
+    assert (
+        'data-gfx-mode-btn="pixels" aria-pressed="false">Pixels</button>' in grid_html
+    )
+    assert 'data-gfx-mode-btn="both" aria-pressed="true">Both</button>' in grid_html
+    assert (
+        'data-gfx-mode-btn="bounds" aria-pressed="false">Bounds</button>' in grid_html
+    )
+
+    step_obj = DemoStep(
+        index=1,
+        lines=(1, 1),
+        call="term.feed(...)",
+        return_type="None",
+        short_tip="Graphics",
+        caption="Graphics step",
+        result_json="{}",
+        vt_trace=(),
+        frame=frame,
+        view_dict={"kind": "terminal"},
+    )
+    step_html = _render_step_view_html(step_obj, opening=1)
+    assert 'data-gfx-mode="both"' in step_html
+
+    # Real graphics-placements SSR HTML renders PNG <img> tags + legend toggle
+    gfx_html = render_player_html(_compile_default("graphics-placements").example)
+    assert '<img class="vt-gfx-img" src="data:image/png;base64,iVBORw0KGgo' in gfx_html
+    assert 'data-gfx-mode="both"' in gfx_html
+    assert "vt-gfx-modes__btn" in gfx_html
+
+    # Verify CSR parity in vt-player.js & responsive styles in CSS
+    static_dir = _REPO_ROOT / "docs" / "_static"
+    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
+    assert 'img.className = "vt-gfx-img";' in js_text
+    assert 'img.decoding = "async";' in js_text
+    assert "vt-gfx-layer--under" in js_text
+    assert 'overLayer.className = "vt-gfx-layer";' in js_text
+    assert "data-gfx-mode-btn" in js_text
+    assert "setGfxHighlight" in js_text
+    assert "is-gfx-hovered" in js_text
+    assert "bindGfxContainer(framesWrap, exSignal);" in js_text
+    assert "bindGfxContainer(asideFrame, asideSig);" in js_text
+
+    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
+    assert ".vt-gfx-layer--under {" in player_css
+    assert "z-index: 2;" in player_css
+    assert "max-width: 100cqi;" in player_css
+    assert "overflow-wrap: anywhere;" in player_css
+    assert ":has(.vt-gfx-img)" in player_css
+    assert "image-rendering: pixelated;" in player_css
+    assert "image-rendering: crisp-edges;" in player_css
+    assert "object-fit: fill;" in player_css
+    assert '.vt-term__frame[data-gfx-mode="pixels"]' in player_css
+    assert '.vt-term__frame[data-gfx-mode="bounds"]' in player_css
+    assert ".vt-gfx-box[data-gfx-active]" in player_css
+    assert "min-height: 2.5rem;" in player_css
+    assert "html.no-js .vt-player .vt-gfx-modes" in player_css
+
+    examples_css = (static_dir / "css" / "vt-examples.css").read_text(encoding="utf-8")
+    assert ".vt-recipe-aside__stage .vt-gfx-legend" in examples_css
+
+
+def test_graphics_crop_mask_subcell_and_z_order() -> None:
+    """Verify source crop, cell visible_mask erasure, subcell offsets, and z_index."""
+    import base64
+
+    from docs._ext.vt_player import _render_terminal_grid_html
+    from docs._ext.vt_player_graphics import (
+        CapturedWire,
+        capture_graphics_wires,
+        normalize_graphics,
+        render_wire_png_data_uri,
+    )
+    from docs._ext.vt_player_schema import RenderedCell, TerminalFrame
+
+    # 1. Source crop + partial cell visible_mask erasure
+    # 4x2 f=32 RGBA grid: top-left(red), top-right(green),
+    # bottom-left(blue), bottom-right(yellow) per 2x1 cells in 2x2 grid
+    px = bytearray()
+    colors = [
+        (255, 0, 0, 255),
+        (255, 0, 0, 255),
+        (0, 255, 0, 255),
+        (0, 255, 0, 255),
+        (0, 0, 255, 255),
+        (0, 0, 255, 255),
+        (255, 255, 0, 255),
+        (255, 255, 0, 255),
+    ]
+    for r, g, b, a in colors:
+        px.extend((r, g, b, a))
+    wire = CapturedWire(
+        protocol="kitty",
+        width_px=4,
+        height_px=2,
+        wire=base64.b64encode(bytes(px)).decode("ascii"),
+        wire_format=32,
+    )
+    # Crop 2x2 region starting at x=2, y=0 (right half) and mask row=0 visible,
+    # row=1 occluded -> mask bits: (row=0,col=0)=1, (row=1,col=0)=0 -> 0b01
+    uri, cw, ch = render_wire_png_data_uri(
+        wire,
+        source_x=2,
+        source_y=0,
+        source_width=2,
+        source_height=2,
+        rows=2,
+        cols=1,
+        visible_mask=0b01,
+    )
+    assert (cw, ch) == (2, 2)
+    dw, dh, rgba = _decode_png_rgba_for_test(uri)
+    assert (dw, dh) == (2, 2)
+    # Row 0 kept green, row 1 masked to transparent
+    assert tuple(rgba[0:4]) == (0, 255, 0, 255)
+    assert tuple(rgba[8:12]) == (0, 0, 0, 0)
+
+    # 2. Live Terminal capture resolves I= external id, subcell offset, and z_index
+    import libvt
+
+    with capture_graphics_wires() as reg:
+        term = libvt.Terminal(rows=4, cols=10)
+        raw_px = bytes([250, 10, 20] * 4)  # 2x2 RGB
+        b64 = base64.b64encode(raw_px).decode("ascii")
+        # Upload i=7 (2x2), then place with a=p,i=7,X=4,Y=8,z=-3 (8x16 cell -> 50%)
+        seq = (
+            f"\x1b_Ga=t,f=24,s=2,v=2,i=7;{b64}\x1b\\"
+            "\x1b_Ga=p,i=7,c=1,r=1,X=4,Y=8,z=-3\x1b\\"
+        ).encode("ascii")
+        term.feed(seq)
+        boxes = normalize_graphics(term.snapshot().placements, tap_registry=reg)
+
+    assert len(boxes) == 1
+    box = boxes[0]
+    assert box.z_index == -3
+    assert box.offset_x_pct == pytest.approx(50.0)
+    assert box.offset_y_pct == pytest.approx(50.0)
+    assert box.image_data_uri.startswith("data:image/png;base64,iVBORw0KGgo")
+
+    # 3. SSR splits layers cleanly and carries transform for subcell offset
+    row = tuple(RenderedCell(text=" ", style_css="", classes=()) for _ in range(4))
+    frame = TerminalFrame(
+        step=1,
+        rows=2,
+        cols=4,
+        cursor_row=0,
+        cursor_col=0,
+        cursor_visible=False,
+        sync_active=False,
+        inspect_cells=(),
+        grid=(row, row),
+        lines=("    ", "    "),
+        graphics=(box,),
+    )
+    html_out = _render_terminal_grid_html(frame)
+    assert "vt-gfx-layer--under" in html_out
+    assert "transform:translate(50.0000%,50.0000%)" in html_out
+    assert ";z-index:-3" in html_out
+    assert "data-gfx-probe" in html_out
+    assert 'data-gfx-row="0"' in html_out
+
+    from pathlib import Path
+
+    static_dir = Path(__file__).resolve().parent.parent / "docs" / "_static"
+    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
+    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
+    assert "ResizeObserver" not in js_text
+    assert "gfxPixelCache" in js_text
+    assert ".vt-gfx-probe {" in player_css
