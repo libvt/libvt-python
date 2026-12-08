@@ -195,7 +195,10 @@ _CHARSETS = {
 
 
 def _safe(data: bytes) -> str:
-    text = data.decode("utf-8", errors="replace")
+    return _safe_text(data.decode("utf-8", errors="replace"))
+
+
+def _safe_text(text: str) -> str:
     return "".join(
         ch
         if ch.isprintable()
