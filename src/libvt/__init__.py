@@ -7,6 +7,7 @@ import typing as t
 
 if t.TYPE_CHECKING:
     from . import (
+        aio,
         backends,
         errors,
         events,
@@ -58,6 +59,7 @@ __all__ = [
 
 
 _submodules = {
+    "aio",
     "backends",
     "errors",
     "events",
