@@ -161,7 +161,7 @@ sphinx-ux-autodoc-layout = false
 sphinx-ux-badges = false
 
 [tool.ty.src]
-include = ["src", "tests", "conftest.py"]
+include = ["src", "tests", "companions", "conftest.py"]
 
 [tool.ty.environment]
 python-version = "3.12"

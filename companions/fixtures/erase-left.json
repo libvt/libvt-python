@@ -1,0 +1,28 @@
+{
+  "id": "erase-left/v1",
+  "size": {
+    "rows": 1,
+    "cols": 5
+  },
+  "input_hex": [
+    "61626364651b5b313b33481b5b314b1b5b366e"
+  ],
+  "expect": {
+    "lines": [
+      "   de"
+    ],
+    "widths": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "cursor": [
+      0,
+      2
+    ],
+    "bold_columns": [],
+    "reply_hex": "1b5b313b3352"
+  }
+}
