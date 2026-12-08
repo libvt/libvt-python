@@ -6,6 +6,22 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Documentation
+
+#### Redesigned docs player with Kitty and SIXEL graphics (#241)
+
+The interactive documentation player across the front page and
+{doc}`examples/index` now uses flat Furo-aligned chrome, a category-grouped
+example picker, an inline code gutter with a segmented scrubber and floating
+step tooltip, compact JSON inspector formatting, and flush `1ch` terminal
+grids that scale across viewports with continuous curly underlines,
+accessible focus rings, and dark-banner link contrast fixes.
+
+Kitty `APC G` and `SIXEL` placements now render decoded bitmaps across split
+foreground and background layers with `Pixels`, `Both`, and `Bounds` overlay
+modes, legend hover highlighting, and an in-place pixel-probe HUD showing
+source coordinates, cell positions, colors, and z-index on hover or tap.
+
 ## libvt 0.0.1a8 (2026-12-06)
 
 `libvt` 0.0.1a8 keeps cooked terminal echoes and output intact during large
