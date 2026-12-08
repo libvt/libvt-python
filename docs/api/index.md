@@ -1,161 +1,82 @@
 (api)=
-
 (reference)=
 
 # API Reference
 
-Public modules and types shipped by `libvt`.
-
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
 
-:::{grid-item-card} `libvt`
-:link: libvt
+:::{grid-item-card} Frames and cells
+:link: frames
 :link-type: doc
-Lazy PEP 562 quickstart exports: `Terminal`, `Snapshot`, `render`, `strip`, and
-core types.
+Read a publication, locate a cell in history and export styled rows.
 :::
 
-:::{grid-item-card} `libvt.terminal`
-:link: terminal
+:::{grid-item-card} Terminal emulation
+:link: terminal/index
 :link-type: doc
-`Terminal`, `StopOn`, `StepResult`, `render`, and `strip`.
+Feed bytes, step to a boundary and inspect pending synchronized output.
 :::
 
-:::{grid-item-card} `libvt.screen` & `libvt.views`
-:link: screen
+:::{grid-item-card} Processes and streams
+:link: session/index
 :link-type: doc
-`Screen`, `ScreenSet`, `Cell`, `RowView`, `RowRun`, `RegionView`, and `Cursor`.
+Launch a child, wait for its screen and collect the final capture.
 :::
 
-:::{grid-item-card} `libvt.snapshot`, `format`, & `recorder`
-:link: snapshot
+:::{grid-item-card} Screen assertions
+:link: testing/index
 :link-type: doc
-`Snapshot`, `SyncToken`, `ScreenDelta`, `Formatter`, `TerminalRecorder`, and
-`FlightRecorder`.
+Compare physical cells, inspect a mismatch and serialize a golden.
 :::
 
-:::{grid-item-card} `libvt.parser`
-:link: parser
+:::{grid-item-card} All modules
+:link: modules
 :link-type: doc
-Streaming VT500 `Parser`, `CsiParams`, `Action` records, and `parse_sgr`.
-:::
-
-:::{grid-item-card} `libvt.style` & `libvt.modes`
-:link: style
-:link-type: doc
-`Style`, `AnsiColor`, `IndexedColor`, `RgbColor`, `Hyperlink`, and DEC/ANSI `Mode`s.
-:::
-
-:::{grid-item-card} `libvt.config`, `profiles`, `events`, & `status`
-:link: config
-:link-type: doc
-`Profile` capability groups, host presets, `Policy`, `Limits`, `Event`, and
-`ProgramStatus`.
-:::
-
-:::{grid-item-card} `libvt.input` & `libvt.codec`
-:link: input
-:link-type: doc
-Mode-aware `KeyEvent`, `MouseEvent`, `PasteEvent`, and VT sequence `explain`.
-:::
-
-:::{grid-item-card} `libvt.aio`
-:link: aio/index
-:link-type: doc
-`AsyncSession`, `AsyncTerminalStream`, and POSIX `open_pty` / `PtySession`.
-:::
-
-:::{grid-item-card} `libvt.testing`
-:link: testing
-:link-type: doc
-Zero-dependency `assert_screen`, `assert_screen_box`, `vt_screen`,
-`serialize_vt_snapshot`, and `format_vt_diff_lines`.
-:::
-
-:::{grid-item-card} `libvt.pytest_plugin`
-:link: pytest_plugin
-:link-type: doc
-Import-light `vt_terminal`, `vt_factory`, `vt_recorder`, `vt_parser`, and
-`vt_pty` fixtures (`libvt[pytest]`).
-:::
-
-:::{grid-item-card} `libvt.graphics`
-:link: graphics
-:link-type: doc
-`SIXEL` and Kitty `APC G` `ImageMeta` and `ImagePlacement`.
-:::
-
-:::{grid-item-card} `libvt.contrib.tmux`
-:link: contrib/tmux/index
-:link-type: doc
-Decoupled `tmux` `profile`, `capture`, `window`, and `control` submodules.
-:::
-
-:::{grid-item-card} `libvt.contrib.subprocess`
-:link: contrib/subprocess
-:link-type: doc
-Synchronous child processes on POSIX PTYs and Windows ConPTY.
-:::
-
-:::{grid-item-card} `libvt.contrib.syrupy`
-:link: contrib/syrupy
-:link-type: doc
-Optional `syrupy` `VtSnapshotExtension` and conditional `vt_snapshot` fixture for
-`.ambr` golden files (`libvt[syrupy]`).
+Find asyncio, tmux, parser, graphics, event, configuration and input APIs.
 :::
 
 ::::
 
-## Policy and Guarantees
+Use {py:func}`~libvt.terminal.render` to read the final display of a progress line.
+{py:func}`~libvt.terminal.strip` extracts the printable characters from the same
+bytes in arrival order.
 
-::::{grid} 1 2 3 3
-:gutter: 2
+```{doctest}
+>>> from libvt import render, strip
+>>> update = b"11%\r92%"
+>>> render(update, rows=1, cols=5), strip(update)
+('92%', '11%92%')
+```
 
-:::{grid-item-card} Public API
-:link: ../project/public-api
-:link-type: doc
-What is and is not part of the public API.
-:::
+The {doc}`object diagrams </topics/object-graph>` link the parser, emulator,
+transport and published observations to their owning types.
 
-:::{grid-item-card} Compatibility
-:link: ../project/compatibility
-:link-type: doc
-Supported Python versions and platforms.
-:::
+{py:mod}`libvt.contrib.pytest`, {py:mod}`libvt.contrib.syrupy`,
+{py:mod}`libvt.contrib.tmux` and {py:mod}`libvt.contrib.accelerator` own the
+{doc}`optional integrations </topics/integrations>`.
 
-:::{grid-item-card} Deprecations
-:link: ../project/deprecations
-:link-type: doc
-Active deprecations and migration guidance.
-:::
+The {doc}`terminal walkthrough </examples/terminal-basics/walkthrough>` follows a single wire trace through these APIs.
 
-::::
+The top-level package re-exports {py:class}`~libvt.terminal.Terminal`,
+{py:class}`~libvt.frame.Frame`, {py:class}`~libvt.frame.FrameSource`,
+{py:func}`~libvt.terminal.render`, {py:func}`~libvt.terminal.strip`,
+{py:func}`~libvt.session.spawn` and {py:func}`~libvt.session.run`.
+Configuration imports include {py:class}`~libvt.config.Config`, {py:class}`~libvt.config.Profile`,
+{py:class}`~libvt.config.Policy`, {py:class}`~libvt.config.Limits` and {py:class}`~libvt.config.Theme`.
+
+```{py:module} libvt
+```
+
+```{py:data} __version__
+:type: str
+
+Installed library version.
+```
 
 ```{toctree}
 :hidden:
-:maxdepth: 1
 
-libvt
-terminal
-screen
-views
-snapshot
-format
-recorder
-parser
-style
-modes
-config
-profiles
-events
-status
-input
-codec
-graphics
-aio/index
-contrib/index
-testing
-pytest_plugin
-exc
+frames
+modules
 ```

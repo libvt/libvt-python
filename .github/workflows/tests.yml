@@ -39,7 +39,7 @@ jobs:
         uses: libtmux/.github/actions/check-workarounds@22703e1b8ee1c176ca72d9ffc9520f2ca0ce3a85 # main
       - name: Tests (pytest)
         if: matrix.python-version != '3.14'
-        run: uv run pytest -m ""
+        run: uv run pytest
       - name: Tests + Branch Coverage (coverage run -m pytest)
         if: matrix.python-version == '3.14'
         run: |
@@ -66,7 +66,7 @@ jobs:
       - name: Check types with ty
         run: uv run ty check --python-version 3.14 --output-format github
       - name: Tests (pytest + POSIX PTY)
-        run: uv run pytest -m ""
+        run: uv run pytest
 
   test-windows:
     runs-on: windows-latest
@@ -87,7 +87,7 @@ jobs:
       - name: Check types with ty
         run: uv run ty check --python-version 3.14 --output-format github
       - name: Tests (portable core + stream)
-        run: uv run pytest -m ""
+        run: uv run pytest
 
   test-pypy:
     runs-on: ubuntu-latest
@@ -111,7 +111,7 @@ jobs:
       - name: Verify PyPy 3.12 interpreter
         run: uv run --no-sync python -c "import sys; assert sys.implementation.name == 'pypy' and sys.version_info[:2] == (3, 12), sys.version"
       - name: Tests (PyPy 3.12 + OSError / array('Q') parity)
-        run: uv run --no-sync pytest -n auto -m ""
+        run: uv run --no-sync pytest -n auto
       - name: JIT throughput smoke (bench_vt.py)
         run: uv run --no-sync python scripts/bench_vt.py --warmup 25 --runs 10
 

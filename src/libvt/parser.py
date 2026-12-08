@@ -111,7 +111,13 @@ class WireParams:
         return self.values[index]
 
     def is_subparam(self, index: int) -> bool:
-        """Report a colon introducing this slot or one of the two overflow positions."""
+        """Return whether a colon introduced the slot at this zero-based index.
+
+        When ``Limits.max_params`` clips the header, two extra bits in
+        ``colon_mask`` record separators beyond ``values``. For
+        ``n = len(values)``, bit ``n`` describes the first discarded slot.
+        Bit ``n + 1`` records whether any later slot began with a colon.
+        """
         return bool(self.colon_mask & (1 << index))
 
     def groups(self) -> list[tuple[int, ...]]:
@@ -319,7 +325,7 @@ class Parser:
         self.reset()
 
     def reset(self) -> None:
-        """Start a new stream with empty decoder and control state."""
+        """Return to byte zero in the initial encoding and clear all partial input."""
         self.encoding = self.initial_encoding
         self.decoder = codecs.getincrementaldecoder(self.encoding)("replace")
         self.state = "ground"
@@ -335,7 +341,12 @@ class Parser:
         self.ended = False
 
     def set_encoding(self, encoding: str) -> None:
-        """Select a wire decoder; repeating the active encoding keeps pending text."""
+        """Select a wire decoder without interrupting an open control sequence.
+
+        Changing the encoding drops a partial UTF-8 character. Selecting
+        the active encoding again preserves it. An unsupported encoding
+        raises :exc:`ValueError`.
+        """
         selected = _encoding(encoding)
         if self.encoding != selected:
             self.encoding = selected
@@ -711,7 +722,13 @@ class Parser:
         return list(self.scan(data))
 
     def feed_to(self, data: abc.Buffer, sink: ActionSink) -> None:
-        """Dispatch values matching the typed actions produced by feed."""
+        """Dispatch the typed fields of each action from :meth:`feed`.
+
+        An overlong parameter list or string produces a limit diagnostic
+        for sinks with ``on_diagnostic``. The parser discards an oversized
+        string through its terminator. Use :meth:`feed_wire_to` to inspect
+        clipped parameters or receive a string overflow as it happens.
+        """
         for action in self._tokens(data):
             if isinstance(action, Dcs):
                 sink.on_dcs(
@@ -735,7 +752,17 @@ class Parser:
                 _send_payload(action, sink)
 
     def feed_wire_to(self, data: abc.Buffer, sink: WireActionSink) -> None:
-        """Dispatch wire selectors and clipped 16-bit parameters to a primitive sink."""
+        """Dispatch wire selectors and clipped 16-bit parameters to a primitive sink.
+
+        ESC, CSI and DCS finals and private prefixes are byte values.
+        A missing prefix is zero. Intermediates remain bytes.
+
+        An optional ``on_overflow(kind, limit)`` callback runs once when
+        a string first exceeds its byte budget. The kind is ``"osc"``,
+        ``"dcs"``, ``"apc"`` or ``"esc"`` for a tmux window rename. The
+        parser drops the payload. An interrupting ESC or a Latin-1 C1
+        introducer can start the next command.
+        """
         for action in self._tokens(data, wire_sink=sink):
             if isinstance(action, Csi):
                 prefix = ord(action.prefix) if action.prefix else 0

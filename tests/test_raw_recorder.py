@@ -115,6 +115,7 @@ def test_pytest_flight_recorder_and_default_terminal(
     assert "recent_bytes" not in format_flight_recorder(libvt.Terminal())
 
 
+@pytest.mark.slow  # Check the report from a separate pytest session.
 def test_plugin_adds_bounded_wire_output_on_failure(tmp_path: pathlib.Path) -> None:
     """Observe the diagnostic in a real external pytest run without an artifact flag."""
     test = tmp_path / "test_guest.py"

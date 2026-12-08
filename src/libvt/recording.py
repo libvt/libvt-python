@@ -941,7 +941,12 @@ class Checkpoint:
     def load(
         cls, path: _Path | t.BinaryIO, *, limits: Limits = _DEFAULT_CONFIG.limits
     ) -> Checkpoint:
-        """Validate the wire format and the recipient's resource ceilings."""
+        """Validate a checkpoint against the recipient's resource ceilings.
+
+        Pass a path or an open binary stream. The reader accepts short
+        reads and leaves a supplied stream open. A truncated payload
+        or trailing data raises :exc:`~libvt.errors.CheckpointError`.
+        """
         raw = _load(path, "checkpoint", limits)
         _read_state(raw, limits)
         return cls(raw, limits)
@@ -1106,7 +1111,11 @@ class Recording:
     def load(
         cls, path: _Path | t.BinaryIO, *, limits: Limits = _DEFAULT_CONFIG.limits
     ) -> Recording:
-        """Load and validate a journal from a path or borrowed binary stream."""
+        """Load and validate a journal from a path or borrowed binary stream.
+
+        As with :meth:`Checkpoint.load`, the reader accepts short reads,
+        checks for trailing data and leaves a supplied stream open.
+        """
         raw = _load(path, "recording", limits)
         return cls._from_payload(raw, limits)
 

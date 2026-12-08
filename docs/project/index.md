@@ -2,70 +2,54 @@
 
 # Project
 
-Project guides, compatibility information, and API governance.
+The {doc}`quickstart </quickstart>` runs the installed package.
+The {doc}`companion programs </topics/companions>` and
+{doc}`game tour </topics/example-programs>` run from its source distribution.
 
-::::{grid} 1 1 3 3
+## Build and verify
+
+```console
+$ uv sync --group dev
+$ uv run pytest
+$ uv build
+$ uv run sphinx-build -W -b dirhtml docs docs/_build/dirhtml
+$ python -m http.server --directory docs/_build/dirhtml
+```
+
+Open the address printed by the server. The {doc}`example gallery </examples/index>`
+shows the Python used for each step, its output and its source download.
+
+## Design and migration
+
+::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
 
-:::{grid-item-card} Contributing
-:link: contributing
+:::{grid-item-card} Project constitution
+:link: constitution
 :link-type: doc
-Development setup, running tests, and submitting pull requests.
+
+Read the five objectives for the Python library and the goals for its companions.
 :::
 
-:::{grid-item-card} Code Style
-:link: code-style
+:::{grid-item-card} Immutable frame publication
+:link: adr/published-frames
 :link-type: doc
-[Ruff], [ty], [NumPy] docstrings, and import conventions.
+
+Trace ownership from emulator input through a published frame to a reader.
 :::
 
-:::{grid-item-card} Releasing
-:link: releasing
+:::{grid-item-card} Clean-room provenance and licensing
+:link: adr/0001-clean-room-provenance-and-license-firewall
 :link-type: doc
-Release checklist and version policy.
+
+Find the project rules for reference implementations and fixtures.
 :::
 
-:::{grid-item-card} Benchmarking
-:link: benchmark
+:::{grid-item-card} Migrate a caller
+:link: /migration
 :link-type: doc
-In-process VT microbenchmarks and cross-commit timing harness.
-:::
 
-:::{grid-item-card} Architecture Decisions
-:link: adr/index
-:link-type: doc
-Architecture decision records and proposal template.
-:::
-
-::::
-
-## API Governance
-
-::::{grid} 1 2 3 3
-:gutter: 2 2 3 3
-
-:::{grid-item-card} Public API
-:link: public-api
-:link-type: doc
-Public boundaries, stability policy, and deprecation process.
-:::
-
-:::{grid-item-card} Compatibility
-:link: compatibility
-:link-type: doc
-Python runtime and platform support.
-:::
-
-:::{grid-item-card} Conformance
-:link: conformance
-:link-type: doc
-Per-profile control-function and mode conformance matrix.
-:::
-
-:::{grid-item-card} Deprecations
-:link: deprecations
-:link-type: doc
-Active deprecations and migration guidance.
+Map screen reads, capture, waits and errors to the current API.
 :::
 
 ::::
@@ -73,17 +57,14 @@ Active deprecations and migration guidance.
 ```{toctree}
 :hidden:
 
-contributing
-code-style
-releasing
-benchmark
-adr/index
+Project constitution <constitution>
 public-api
 compatibility
 conformance
 deprecations
+contributing
+code-style
+benchmark
+releasing
+adr/index
 ```
-
-[Ruff]: https://docs.astral.sh/ruff/
-[ty]: https://docs.astral.sh/ty/
-[NumPy]: https://numpydoc.readthedocs.io/en/latest/format.html

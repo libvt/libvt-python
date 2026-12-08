@@ -69,11 +69,13 @@ Test:
 $ uv run pytest
 ```
 
-Documentation is a gate, not a courtesy. Doctests in docstrings,
-documentation pages, and `README.md` — together with plain `python` fences,
-runnable `console` fences, and `{literalinclude}` directives in `README.md`
-and `docs/` — are collected and executed by `pytest` (run
-`uv run pytest -m documentation` to target only Markdown code-block checks).
+The default run skips `slow` tests. Run `uv run pytest -m slow` to build the
+site and distribution archives and exercise plugins in fresh pytest sessions.
+The coverage job runs both sets with `uv run pytest -m ""`.
+
+Run `uv run pytest -m documentation` for the Markdown examples in `README.md`
+and `docs/`. Run `uv run pytest -m slow tests/test_docs_doctest.py` for
+the Sphinx doctests in the guides and API reference.
 The rules for executable blocks and explicit classification of non-runnable
 commands are in [WRITING.md](WRITING.md#documented-examples-that-run).
 

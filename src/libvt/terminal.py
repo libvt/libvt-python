@@ -493,11 +493,16 @@ class Terminal:
         return self._raw_recorder
 
     def feed_text(self, text: str, /) -> None:
-        """Encode text with the configured wire codec and feed the result."""
+        """Encode the whole string with the wire codec active at entry, then feed it."""
         self.feed(text.encode(self._parser.encoding))
 
     def feed(self, data: abc.Buffer, /) -> None:
-        """Consume one chunk and publish its completed output."""
+        """Consume one chunk and publish its completed output.
+
+        After the call you can release a supplied :class:`memoryview` and resize
+        its underlying buffer. Partial controls and retained frames keep
+        their own data.
+        """
         raw = wire_bytes(data)
         self._begin_feed(raw)
         self._ingest(raw)

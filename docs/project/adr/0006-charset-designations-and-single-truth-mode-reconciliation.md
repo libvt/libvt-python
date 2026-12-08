@@ -2,6 +2,9 @@
 
 # ADR 0006: G0-G3 charsets, selective erase, and single-truth mode reconciliation
 
+This historical record describes the original API. See the
+{doc}`migration guide </migration>` for current names and behavior.
+
 ## Status
 
 Accepted. 2026-11-21.

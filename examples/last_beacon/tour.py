@@ -10,10 +10,9 @@ import pathlib
 import sys
 import typing as t
 
-from libvt import Limits, Snapshot, Terminal
-from libvt.aio import open_pty
-from libvt.modes import Mode
-from libvt.recorder import FlightRecorder
+from libvt import Frame, Terminal
+from libvt.aio import spawn
+from libvt.modes import DecMode
 from libvt.style import AnsiColor
 from libvt.testing import serialize_vt_snapshot
 
@@ -24,7 +23,7 @@ WIN_ROWS, WIN_COLS = 10, 45
 VICTORY = "The beacon is lit!"
 
 
-class Frame(t.TypedDict):
+class Step(t.TypedDict):
     """A viewport checkpoint and the bytes received since the last one."""
 
     name: str
@@ -34,7 +33,7 @@ class Frame(t.TypedDict):
     screen: str
 
 
-def assert_victory(view: Snapshot) -> None:
+def assert_victory(view: Frame) -> None:
     """Check the message, style, and command prompt at the end of the game."""
     if view.rows < 2:
         msg = f"Expected at least 2 rows in the victory frame, got {view.rows}"
@@ -47,29 +46,24 @@ def assert_victory(view: Snapshot) -> None:
         if not cell.style.bold or cell.style.fg != AnsiColor.GREEN:
             msg = f"Victory message has the wrong style: {cell.style}"
             raise ValueError(msg)
-    if (view.cursor.row, view.cursor.col) != (view.rows - 1, 2):
+    if view.cursor is None or view.cursor.position != (view.rows - 1, 2):
         msg = "Victory frame cursor moved away from the command prompt"
         raise ValueError(msg)
 
 
-async def play(destination: pathlib.Path | None) -> Snapshot:
+async def play(destination: pathlib.Path | None) -> Frame:
     """Drive the real child and optionally save its output and size changes."""
-    frames: list[Frame] = []
+    frames: list[Step] = []
     offset = 0
-    async with open_pty(
+    async with spawn(
         (sys.executable, str(HERE / "game.py")),
         rows=START_ROWS,
         cols=START_COLS,
-        limits=Limits(max_recorder_bytes=16 * 1024),
     ) as player:
-        recorder = player.terminal.recorder
-        if not isinstance(recorder, FlightRecorder):
-            msg = "Recording requires a FlightRecorder"
-            raise TypeError(msg)
 
         async def capture(
             name: str, room: str, message: str, rows: int, cols: int
-        ) -> Snapshot:
+        ) -> Frame:
             nonlocal offset
             view = await player.wait_for(
                 lambda screen: (
@@ -83,8 +77,9 @@ async def play(destination: pathlib.Path | None) -> Snapshot:
                 msg = f"Expected {cols}x{rows} at checkpoint {name!r}"
                 raise ValueError(msg)
             if destination is not None:
-                raw = recorder.tail(recorder.total_bytes)
-                if len(raw) != recorder.total_bytes:
+                captured = player.capture()
+                raw = captured.raw_tail
+                if captured.truncated or captured.raw_total > 16 * 1024:
                     msg = "The recording buffer filled before the checkpoint"
                     raise ValueError(msg)
                 frames.append(
@@ -106,30 +101,31 @@ async def play(destination: pathlib.Path | None) -> Snapshot:
             START_ROWS,
             START_COLS,
         )
-        if Mode.DECCKM not in arrival.modes:
+        if DecMode.APPLICATION_CURSOR not in arrival.modes:
             msg = "Expected DECCKM cursor-key mode to be enabled by the game"
             raise ValueError(msg)
-        player.paste("take key")
-        player.send_key("enter")
+        await player.paste("take key")
+        await player.send_key("enter")
         await capture(
             "key", "Lantern Quay", "You take the brass key.", START_ROWS, START_COLS
         )
 
-        player.send_key("up")
+        await player.send_key("up")
         await capture("hall", "Beacon Hall", "You go north.", START_ROWS, START_COLS)
 
-        player.resize(rows=WIN_ROWS, cols=WIN_COLS)
+        await player.resize(rows=WIN_ROWS, cols=WIN_COLS)
         await capture("resize", "Beacon Hall", "You go north.", WIN_ROWS, WIN_COLS)
 
-        player.paste("light beacon")
-        player.send_key("enter")
+        await player.paste("light beacon")
+        await player.send_key("enter")
         victory = await capture("win", "Beacon Hall", VICTORY, WIN_ROWS, WIN_COLS)
         assert_victory(victory)
         if arrival.lines[1] != "Lantern Quay" or arrival.cols != START_COLS:
             msg = "The saved arrival frame changed during the game"
             raise ValueError(msg)
-        player.send_key("ctrl+d")
-        status = await asyncio.wait_for(player.process.wait(), timeout=5)
+        await player.send_key("ctrl+d")
+        status = await player.wait_exit(timeout=5)
+        await player.wait_eof(timeout=5)
         if status:
             msg = f"The game exited with status {status}"
             raise ChildProcessError(msg)
@@ -141,7 +137,7 @@ async def play(destination: pathlib.Path | None) -> Snapshot:
     return victory
 
 
-def _is_frame(value: object) -> t.TypeGuard[Frame]:
+def _is_frame(value: object) -> t.TypeGuard[Step]:
     if not isinstance(value, dict):
         return False
     return (
@@ -155,7 +151,7 @@ def _is_frame(value: object) -> t.TypeGuard[Frame]:
     )
 
 
-def replay(source: pathlib.Path, chunk_size: int) -> Snapshot:
+def replay(source: pathlib.Path, chunk_size: int) -> Frame:
     """Feed the captured output in chunks, checking each recorded checkpoint."""
     if chunk_size < 1:
         message = "chunk size must be positive"
@@ -170,15 +166,15 @@ def replay(source: pathlib.Path, chunk_size: int) -> Snapshot:
             msg = f"Invalid checkpoint {number} in {source}"
             raise ValueError(msg)
         rows, cols = frame["rows"], frame["cols"]
-        if (terminal.rows, terminal.cols) != (rows, cols):
+        if terminal.frame.size != (rows, cols):
             terminal.resize(rows=rows, cols=cols)
         chunk = base64.b64decode(frame["output"], validate=True)
         for offset in range(0, len(chunk), chunk_size):
             terminal.feed(chunk[offset : offset + chunk_size])
-        if serialize_vt_snapshot(terminal.committed) != frame["screen"]:
+        if serialize_vt_snapshot(terminal.frame) != frame["screen"]:
             msg = f"Screen differs at checkpoint {frame['name']!r}"
             raise ValueError(msg)
-    victory = terminal.committed
+    victory = terminal.frame
     assert_victory(victory)
     return victory
 

@@ -564,7 +564,13 @@ class AsyncReadSession(_AsyncHandle):
                     self._owner._error("close", exc)
 
     async def wait_closed(self, *, timeout: float | None = None) -> session.Capture:
-        """Wait for the final frame and teardown of any writer owned at attachment."""
+        """Wait for queued writes and cleanup of any writer owned at attachment.
+
+        :meth:`wait_eof` can return the final frame while writes are still
+        draining. Cancelling this wait leaves cleanup running. A later
+        wait can still report a :exc:`~libvt.errors.BackendError`, even
+        after :meth:`aclose` has reported it.
+        """
         timeout = _duration(timeout)
         if not self._close_task.done():
             try:
@@ -580,7 +586,13 @@ class AsyncReadSession(_AsyncHandle):
             raise
 
     async def aclose(self) -> None:
-        """Stop the exclusive read and wait for the owned writer to close."""
+        """Finish processing bytes already read and close any owned writer.
+
+        Closing can abandon queued writes. Concurrent callers share one
+        cleanup. A cancelled caller waits for it to finish before receiving
+        :exc:`asyncio.CancelledError`. This method reports an outstanding
+        transport failure once.
+        """
         if not self._owner._closed:
             with self._owner._cv:
                 self._owner._closed = True

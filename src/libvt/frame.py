@@ -811,7 +811,12 @@ class Frame(Region):
         return _row_changes(previous, self)
 
     def to_html(self, *, unwrap: bool = False) -> str:
-        """Format the physical viewport or its logical lines as safe, styled HTML."""
+        """Format the physical viewport or its logical lines as styled HTML.
+
+        Only HTTP, HTTPS and mailto links are active. With ``unwrap=True``
+        the transcript joins soft wraps and keeps background colors while
+        omitting the cursor overlay.
+        """
         from ._paint import html_frame
 
         return html_frame(self, unwrap=unwrap)

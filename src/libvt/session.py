@@ -882,7 +882,11 @@ class Process(Session):
                 )
 
     def send(self, data: abc.Buffer) -> None:
-        """Copy raw wire bytes into the ordered, bounded input queue."""
+        """Copy raw wire bytes into the ordered, bounded input queue.
+
+        You can release a supplied :class:`memoryview` on return, even
+        while the transport is still writing the queued bytes.
+        """
         self._submit(wire_bytes(data))
 
     def send_event(self, event: InputEvent) -> None:
@@ -1044,7 +1048,13 @@ class Process(Session):
         cell_pixels: CellPixels | types.EllipsisType | None = ...,
         reflow: bool | None = None,
     ) -> None:
-        """Apply the native size, then publish and record the prepared viewport."""
+        """Apply the native size, then publish and record the prepared viewport.
+
+        If the host rejects the resize, both sizes stay unchanged. If
+        publication fails after the host accepts it, ``host_size`` reports
+        the new dimensions and :exc:`~libvt.errors.BackendError` carries
+        the last consistent frame in its capture.
+        """
         self._guard()
         self._on_reader(
             lambda: self._apply_host_resize(rows, cols, cell_pixels, reflow)

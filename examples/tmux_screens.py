@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import functools
+import math
 import os
 import pathlib
 import shutil
@@ -13,16 +14,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import typing as t
 
-from libvt.aio import open_pty
-from libvt.contrib.tmux import (
-    build_tmux_capture_command,
-    parse_tmux_version,
-    tmux_profile,
-)
-from libvt.input import MouseAction, MouseButton, MouseEvent
-from libvt.profiles import XTERM_PROFILE
-from libvt.style import AnsiColor
+if t.TYPE_CHECKING:
+    from libvt import Frame
+    from libvt.aio import AsyncProcess
+    from libvt.observation import Condition
 
 START = (12, 84)
 RESIZED = (14, 68)
@@ -34,14 +31,19 @@ def _check(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-async def _run(*argv: str, env: dict[str, str], check: bool = True) -> str:
+async def _run(
+    *argv: str, env: dict[str, str], timeout: float = 5, check: bool = True
+) -> str:
     """Read both pipes while the attached client continues to receive output."""
     proc = await asyncio.create_subprocess_exec(
         *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env
     )
     try:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(timeout):
             output, error = await proc.communicate()
+    except TimeoutError as exc:
+        exc.add_note(f"Waiting for tmux command {argv!r}")
+        raise
     finally:
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
@@ -93,17 +95,41 @@ def _guest(role: str, trigger: str | None = None) -> None:
     sys.stdin.read()
 
 
+async def _expect(
+    client: AsyncProcess, stage: str, condition: Condition, *, timeout: float
+) -> Frame:
+    """Wait for an attached-client publication and preserve the failed stage."""
+    from libvt.errors import EndOfStream, WaitTimeout
+
+    try:
+        return await client.wait_for(condition, timeout=timeout)
+    except (WaitTimeout, EndOfStream) as exc:
+        capture = exc.capture or client.capture()
+        exc.add_note(
+            f"Waiting for {stage}; received {capture.raw_total} client bytes; "
+            f"last published rows {capture.frame.lines!r}"
+        )
+        raise
+
+
 async def _demo(
     binary: str,
     version: str,
     *,
     stale_origin: bool,
     no_focus_on_click: bool = False,
+    timeout: float = 6,
 ) -> None:
+    from libvt import Config
+    from libvt.aio import spawn
+    from libvt.contrib.tmux import capture_pane
+    from libvt.input import Mouse
+    from libvt.profiles import XTERM
+    from libvt.style import AnsiColor
+
     env = dict(os.environ, TERM="xterm-256color")
     env.pop("TMUX", None)
     env.pop("TMUX_PANE", None)
-    profile = tmux_profile(version)
 
     with tempfile.TemporaryDirectory(prefix="vt-tmux-") as folder:
         env["TMPDIR"] = folder
@@ -111,7 +137,7 @@ async def _demo(
         trigger = pathlib.Path(folder) / "advance"
         server = [binary, "-u", "-S", str(socket), "-f", "/dev/null"]
 
-        tm = functools.partial(_run, *server, env=env)
+        tm = functools.partial(_run, *server, env=env, timeout=timeout)
 
         commands = await tm("list-commands", "capture-pane")
         flags = commands.partition("[")[2].partition("]")[0]
@@ -131,8 +157,8 @@ async def _demo(
             return top, left, height, width
 
         async def capture(pane: str) -> tuple[str, ...]:
-            bundle = build_tmux_capture_command(pane, tmux_version=version)
-            return bundle.parse(await tm(*bundle.argv), profile=profile).snapshot.lines
+            bundle = capture_pane(pane, tmux_version=version)
+            return bundle.parse(await tm(*bundle.argv)).frame.lines
 
         guest = [sys.executable, "-u", str(pathlib.Path(__file__).resolve()), "--guest"]
         try:
@@ -170,15 +196,16 @@ async def _demo(
                 "picker",
             )
             await tm("select-pane", "-t", archive)
-            async with open_pty(
+            async with spawn(
                 [*server, "attach-session", "-t", "=desk"],
                 rows=START[0],
                 cols=START[1],
-                profile=XTERM_PROFILE,
+                config=Config(profile=XTERM),
                 env=env,
             ) as client:
-                await client.wait_for("ARCHIVE LIVE", timeout=6)
-                await client.wait_for("Picker READY", timeout=6)
+                expect = functools.partial(_expect, client, timeout=timeout)
+                await expect("archive guest startup", "ARCHIVE LIVE")
+                await expect("picker guest startup", "Picker READY")
 
                 # Compare the application grid with the rendered client.
                 await tm("copy-mode", "-t", archive)
@@ -191,7 +218,8 @@ async def _demo(
                 rows = slice(client_y, client_y + height)
                 cols = slice(pane_x, pane_x + width)
                 ledger = tuple(f"Ledger entry {index:02}" for index in range(height))
-                visible = await client.wait_for(
+                visible = await expect(
+                    "attached copy-mode rows and selection colors",
                     lambda snap: (
                         snap[client_y, pane_x].style.bg == AnsiColor.BLUE
                         and snap[client_y, pane_x].style.fg == AnsiColor.YELLOW
@@ -202,7 +230,6 @@ async def _demo(
                             )
                         )
                     ),
-                    timeout=6,
                 )
                 _check(visible[client_y, pane_x].text == "L", "Missing selected L")
                 _check(
@@ -222,7 +249,7 @@ async def _demo(
                 if "M" in flags:
                     # Advance the live pane while copy mode stays frozen on history.
                     trigger.write_text("go", encoding="ascii")
-                    deadline = asyncio.get_running_loop().time() + 5
+                    deadline = asyncio.get_running_loop().time() + timeout
                     while "ARCHIVE UPDATED" not in await capture(archive):
                         if asyncio.get_running_loop().time() >= deadline:
                             msg = "Live archive did not update behind copy mode"
@@ -271,10 +298,10 @@ async def _demo(
                 # Leave copy mode before sending application input.
                 await tm("send-keys", "-X", "-t", archive, "cancel")
                 live_label = "ARCHIVE UPDATED" if "M" in flags else "ARCHIVE LIVE"
-                await client.wait_for(live_label, timeout=6)
+                await expect("archive output after leaving copy mode", live_label)
                 old_left = (await geometry(picker))[1]
-                client.resize(rows=RESIZED[0], cols=RESIZED[1])
-                deadline = asyncio.get_running_loop().time() + 6
+                await client.resize(rows=RESIZED[0], cols=RESIZED[1])
+                deadline = asyncio.get_running_loop().time() + timeout
                 while True:
                     native = await tm(
                         "list-clients",
@@ -283,7 +310,7 @@ async def _demo(
                         "#{window_height} #{window_width}",
                     )
                     top, left, pane_rows, pane_cols = await geometry(picker)
-                    snap = client.terminal.committed
+                    snap = client.frame
                     outer_row = 1 + top + PIN[0]
                     outer_col = left + PIN[1]
                     if (
@@ -311,30 +338,28 @@ async def _demo(
                 if stale_origin:
                     outer_col = old_left + PIN[1]
 
-                # MouseEvent accepts zero-based outer coordinates and encodes them.
-                for edge in (MouseAction.PRESS, MouseAction.RELEASE):
-                    client.send_event(
-                        MouseEvent(MouseButton.LEFT, edge, outer_row, outer_col)
-                    )
+                # Submit the window-local coordinates for each button edge.
+                for edge in ("press", "release"):
+                    await client.send_event(Mouse(edge, (outer_row, outer_col), "left"))
                 press_row = 1 + top + 4
                 release_row = 1 + top + 5
-                receipt = await client.wait_for(
+                receipt = await expect(
+                    "picker button-release acknowledgement",
                     lambda s: (
                         (
-                            line := s[release_row, left : left + pane_cols].lines[0]
+                            line := s[release_row, left : left + pane_cols].text
                         ).startswith("Picker release ")
                         and line.endswith(";")
                     ),
-                    timeout=6,
                 )
                 want = f"Picker release row={PIN[0]} col={PIN[1]}"
-                actual = receipt[release_row, left : left + pane_cols].lines[0]
+                actual = receipt[release_row, left : left + pane_cols].text
                 actual = actual.removesuffix(";")
                 _check(
                     actual == want,
                     f"Picker reported {actual.removeprefix('Picker ')}, wanted {want}",
                 )
-                press_line = receipt[press_row, left : left + pane_cols].lines[0]
+                press_line = receipt[press_row, left : left + pane_cols].text
                 _check(
                     press_line == f"Picker press row={PIN[0]} col={PIN[1]};",
                     f"Picker missed the button press: {press_line!r}",
@@ -357,8 +382,8 @@ async def _demo(
                         "focus after click: stayed on archive; "
                         "transferred via select-pane\n"
                     )
-                client.send_key("v")
-                await client.wait_for("Picker key v", timeout=6)
+                await client.send_key("v")
+                await expect("focused picker keyboard acknowledgement", "Picker key v")
                 # The child has received both button edges and the key.
                 sys.stdout.write(f"Picker received press, release and key at {PIN}\n")
         finally:
@@ -368,6 +393,12 @@ async def _demo(
 def _main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tmux", default="tmux", help="tmux executable")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=6.0,
+        help="seconds per tmux command or screen wait",
+    )
     parser.add_argument(
         "--stale-origin", action="store_true", help="Reuse the old pane origin"
     )
@@ -381,14 +412,20 @@ def _main() -> None:
     )
     parser.add_argument("--trigger", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be a positive finite duration")
     if args.guest:
         _guest(args.guest, args.trigger)
     else:
+        from libvt.contrib.tmux import parse_version
+
         binary = shutil.which(args.tmux)
         if binary is None:
             parser.error(f"Cannot find tmux executable {args.tmux!r}")
-        version = subprocess.check_output([binary, "-V"], text=True, timeout=5).strip()
-        if parse_tmux_version(version) < (3, 1):
+        version = subprocess.check_output(
+            [binary, "-V"], text=True, timeout=args.timeout
+        ).strip()
+        if parse_version(version) < (3, 1):
             parser.error("The example requires tmux 3.1 or newer with capture-pane -N")
         asyncio.run(
             _demo(
@@ -396,6 +433,7 @@ def _main() -> None:
                 version,
                 stale_origin=args.stale_origin,
                 no_focus_on_click=args.no_focus_on_click,
+                timeout=args.timeout,
             )
         )
 
