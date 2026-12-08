@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import sys
 import time
@@ -368,6 +369,76 @@ print('ENV WRITTEN')
         assert dict(os.environ) == parent
 
 
+def test_child_receives_explicitly_cleaned_environment(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child receives the clean mapping and keeps application preferences."""
+    import json
+    import os
+
+    from libvt import profiles
+    from libvt.backends import clean_environment
+
+    dirty = dict(os.environ)
+    dirty.update(
+        TMUX="old-server",
+        TMUX_PANE="%3",
+        WT_SESSION="outer",
+        COLUMNS="8",
+        LINES="2",
+        NO_COLOR="1",
+        LIBVT_SCOPE="child",
+        TERM="outer",
+        TERM_PROGRAM="outer",
+        LANG="C",
+    )
+    configured = vt.Config(profile=profiles.GHOSTTY)
+    sent = clean_environment(dirty, term=configured.profile.identity.term)
+    out = tmp_path / "observed.json"
+    names = [
+        "TMUX",
+        "TMUX_PANE",
+        "WT_SESSION",
+        "COLUMNS",
+        "LINES",
+        "NO_COLOR",
+        "LIBVT_SCOPE",
+        "TERM",
+        "TERM_PROGRAM",
+        "LANG",
+        "PATH",
+    ]
+    child = (
+        "import os, sys, json; from pathlib import Path; "
+        "values = [os.environ.get(k) for k in sys.argv[2:]]; "
+        "Path(sys.argv[1]).write_text(json.dumps(values))"
+    )
+    result = vt.run(
+        [sys.executable, "-c", child, str(out), *names],
+        env=sent,
+        config=configured,
+        timeout=20,
+        check=True,
+    )
+    assert result.capture.source.term == "xterm-ghostty" and result.capture.eof
+    assert json.loads(out.read_text()) == [
+        None,
+        None,
+        None,
+        None,
+        None,
+        "1",
+        "child",
+        "xterm-ghostty",
+        "libvt",
+        "C",
+        dirty["PATH"],
+    ]
+    assert dirty["TMUX"] == "old-server" and dirty["TERM"] == "outer"
+    monkeypatch.setenv("TMUX", "parent")
+    assert "TMUX" not in clean_environment() and os.environ["TMUX"] == "parent"
+
+
 def test_native_capability_and_validation_precede_launch(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -536,3 +607,126 @@ for name in ("asyncio", "pty", "termios", "ctypes", "pytest", "syrupy",
     assert name not in sys.modules, name
 """
     subprocess.run([sys.executable, "-I", "-c", program], check=True, timeout=15)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX PTY line discipline")
+def test_canonical_line_budget_and_raw_bytes_reach_the_guest() -> None:
+    """Validate the UTF-8 line including Enter before any bytes reach the PTY."""
+    from libvt.backends import PosixPty, canonical_line
+    from libvt.errors import UnsafePasteError
+
+    assert canonical_line("界", max_bytes=4) == "界\r".encode()
+    with pytest.raises(ValueError, match="5 bytes"):
+        canonical_line("界!", max_bytes=4)
+    with pytest.raises(UnsafePasteError, match="line break"):
+        canonical_line(b"a\nb", max_bytes=12)
+    for mode, entered in (("cooked", b"\n"), ("raw", b"\r")):
+        guest = (
+            "import os;os.write(1,b'READY\\r\\n');data=b''\n"
+            "while len(data)<4: data+=os.read(0,4-len(data))\n"
+            "os.write(1,b'ACK '+data.hex().encode())"
+        )
+        with vt.spawn(
+            [sys.executable, "-u", "-c", guest], backend=PosixPty(mode=mode, echo=False)
+        ) as child:
+            child.wait_for("READY", timeout=5)
+            child.send(canonical_line("界", max_bytes=4))
+            ack = "ACK " + ("界".encode() + entered).hex()
+            assert ack in child.wait_for(ack, timeout=5).lines
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux N_TTY canonical limit")
+@pytest.mark.parametrize("raw", [False, True])
+def test_send_line_accounts_for_bytes_already_typed(raw: bool) -> None:
+    """A child reads the admitted suffix after an earlier near-limit write."""
+    import hashlib
+
+    program = """
+import hashlib, os, sys, termios, tty
+if sys.argv[1] == 'raw':
+    tty.setraw(0)
+else:
+    mode = termios.tcgetattr(0)
+    mode[3] = (mode[3] | termios.ICANON) & ~termios.ECHO
+    termios.tcsetattr(0, termios.TCSANOW, mode)
+os.write(1, b'READY')
+line = bytearray()
+while not line.endswith((b'\\n', b'\\r')):
+    line.extend(os.read(0, 8192))
+os.write(1, b'\\r\\n' + hashlib.sha256(line).hexdigest().encode())
+"""
+    mode = "raw" if raw else "cooked"
+    with vt.spawn([sys.executable, "-u", "-c", program, mode]) as child:
+        child.wait_for("READY", timeout=5)
+        prefix = b"w" * 4094
+        child.send(prefix)
+        if raw:
+            child.send_line("yz")
+            accepted = prefix + b"yz\r"
+        else:
+            with pytest.raises(ValueError, match="canonical"):
+                child.send_line("yz")
+            child.send_line("y")
+            accepted = prefix + b"y\n"
+        child.wait_for(hashlib.sha256(accepted).hexdigest(), timeout=5)
+        assert child.wait_exit(timeout=5) == 0
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Linux N_TTY editing and byte limit"
+)
+@pytest.mark.parametrize("utf8", [False, True], ids=["byte-erase", "utf8-erase"])
+def test_send_line_admission_tracks_edits_and_completed_lines(
+    utf8: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux erase frees one byte or a whole scalar according to the slave mode."""
+    import hashlib
+    import termios
+
+    monkeypatch.delattr(termios, "IUTF8", raising=False)
+
+    program = """
+import hashlib, os, sys, termios
+mode = termios.tcgetattr(0)
+flag = getattr(termios, 'IUTF8', 0o40000)
+mode[0] = (mode[0] | flag) if sys.argv[1] == 'utf8' else (mode[0] & ~flag)
+mode[3] = (mode[3] | termios.ICANON | termios.IEXTEN) & ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, mode)
+os.write(1, b'READY')
+for i in range(4):
+    data = os.read(0, 8192)
+    os.write(1, b'\\r\\n' + hashlib.sha256(data).hexdigest().encode())
+"""
+    mode = "utf8" if utf8 else "bytes"
+    with vt.spawn([sys.executable, "-u", "-c", program, mode]) as child:
+        child.wait_for("READY", timeout=5)
+        stem = b"w" * 4091
+        child.send(stem + "界".encode())
+        with pytest.raises(ValueError, match="canonical"):
+            child.send_line("日")
+        child.send(b"\x7f")
+        if utf8:
+            child.send_line("日X")
+            first = stem + "日X\n".encode()
+        else:
+            with pytest.raises(ValueError, match="canonical"):
+                child.send_line("日X")
+            child.send_line("XY")
+            first = stem + "界".encode()[:-1] + b"XY\n"
+        child.wait_for(hashlib.sha256(first).hexdigest(), timeout=5)
+        child.send(b"ignored\x15")
+        second = "界" * 1365
+        child.send_line(second)
+        child.wait_for(hashlib.sha256((second + "\n").encode()).hexdigest(), timeout=5)
+        for prefix, retained in (
+            ("a.abc界", b"a." if utf8 else "a.abc界".encode()),
+            ("abcא", "abcא".encode()),
+        ):
+            child.send(prefix.encode() + b"22\x17")
+            suffix = "x" * (4095 - len(retained))
+            with pytest.raises(ValueError, match="canonical"):
+                child.send_line(suffix + "x")
+            child.send_line(suffix)
+            edited = retained + suffix.encode() + b"\n"
+            child.wait_for(hashlib.sha256(edited).hexdigest(), timeout=5)
+        assert child.wait_exit(timeout=5) == 0

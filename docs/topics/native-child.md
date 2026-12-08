@@ -35,8 +35,23 @@ with `sanitize=True`. For multiline text use
 paste. Without brackets, the default is to reject line breaks. Pass
 `allow_unbracketed_newlines=True` only when the application should receive each
 line as input. {py:meth}`~libvt.session.Process.wait_exit` observes the direct
-child. {py:meth}`~libvt.session.Process.wait_eof` returns the final display
-after output ends.
+child.
+
+For a POSIX child using canonical mode, the session accounts for input
+already queued on the current line, including encoded paste markers.
+A {py:meth}`~libvt.session.Process.send_line` that would lose bytes raises
+{py:exc}`ValueError` before queuing its text or Enter. On Linux the standard
+line discipline allows 4,096 bytes including the delimiter. Other POSIX
+hosts use the terminal's reported `PC_MAX_CANON` when available.
+The check samples the current line discipline on each submission. Raw-mode
+children receive the full encoded line.
+
+For an application with its own smaller line budget, use
+{py:func}`~libvt.backends.canonical_line` and send its bytes. The budget counts
+the encoded text and final CR. A cooked slave can translate CR to LF. A raw
+slave receives the original CR. The child's response establishes which bytes its
+program read. {py:meth}`~libvt.session.Process.wait_eof` returns the final
+display after output ends.
 
 ## Release the terminal channel
 
@@ -183,3 +198,29 @@ local close.
 On macOS, if the host ignores `SIGCHLD` while another child is alive,
 {py:meth}`~libvt.session.Process.close` can wait for that other child to exit.
 Keep the default signal disposition when using concurrent native children.
+
+## Prepare a child environment
+
+{py:func}`~libvt.backends.clean_environment` makes an explicit launch mapping
+for a nested terminal. Pass the configured profile's `identity.term` to
+advertise its terminfo entry. Outer pane identifiers and size hints are removed.
+`PATH`, locale and `NO_COLOR` remain available to the application.
+
+```{doctest}
+>>> import sys
+>>> from libvt import Config, run
+>>> from libvt.backends import clean_environment
+>>> from libvt.profiles import GHOSTTY
+>>> config = Config(profile=GHOSTTY)
+>>> env = clean_environment({"TMUX_PANE": "%3", "NO_COLOR": "1"}, term=config.profile.identity.term)
+>>> command = [sys.executable, "-c", "import os; print(os.getenv('TERM'), os.getenv('TMUX_PANE'))"]
+>>> finished = run(command, config=config, env=env, check=True, timeout=20)
+>>> finished.frame.lines[0]
+'xterm-ghostty None'
+```
+
+{py:func}`~libvt.session.spawn` and {py:func}`~libvt.aio.spawn` also accept a
+caller-supplied mapping verbatim, including an empty mapping. With `env=None`
+they copy the parent at launch, select the profile's `TERM`, set
+`TERM_PROGRAM=libvt`, and remove `TERM_PROGRAM_VERSION`, `VTE_VERSION`
+and `COLORTERM`.
