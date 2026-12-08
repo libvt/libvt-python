@@ -35,6 +35,7 @@ what was asked for.
 
 ## Which policy applies
 
+- Use the [project constitution](CONSTITUTION.md) for design values and long-term goals.
 - Documentation, user-facing text, `CHANGES`, release notes, commit
   messages, docstrings, and source comments:
   [.github/WRITING.md](.github/WRITING.md)
