@@ -49,6 +49,9 @@ Repository = "https://github.com/libvt/libvt-python"
 Changelog = "https://libvt.git-pull.com/history.html"
 Issues = "https://github.com/libvt/libvt-python/issues"
 
+[project.entry-points.pytest11]
+libvt = "libvt.contrib.pytest:_entry_point"
+libvt_syrupy = "libvt.contrib.syrupy:_entry_point"
 
 
 [dependency-groups]
