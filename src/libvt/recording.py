@@ -28,9 +28,10 @@ from . import (
     status,
     style,
 )
+from ._packed import Viewport
 from .config import _DEFAULT_CONFIG, Limits, _count
 from .errors import CheckpointError, IncompleteRecording, ProtocolError, ScreenMismatch
-from .grid import Grid
+from .grid import Grid, _same_row_objects
 from .observation import Publications
 from .terminal import _IDS, Boundary, HoldToken, Terminal, _ShellRun
 
@@ -269,7 +270,7 @@ def _restore_origins(grid: Grid, term: Terminal) -> None:
             grid=tuple(map(restored, current.grid)),
             history=tuple(map(restored, current.history)),
         )
-    grid.lines = list(map(restored, grid.lines))
+    grid.lines[:] = list(map(restored, grid.lines))
     grid.restore_history(tuple(map(restored, grid.history)))
 
 
@@ -330,6 +331,7 @@ def _encode(value: object) -> bytes:
             attrs = vars(o).copy()
             if isinstance(o, Grid):
                 attrs.pop("_history_snapshot", None)
+                attrs["lines"] = list(o.lines)
             if isinstance(o, parser.Parser):
                 attrs.pop("_native_scan", None)
                 attrs["decoder"] = o.decoder.getstate()
@@ -761,6 +763,16 @@ def _read_state(raw: bytes, limits: Limits) -> dict[str, object]:
     ):
         msg = "published inactive history exceeds recipient byte ceiling"
         raise CheckpointError(msg)
+    primary, alternate = state["_primary"], state["_alternate"]
+    # The old graph shares row references. Packing the viewport and
+    # compressing scrollback can replace those objects.
+    background = primary if state["_alt"] else alternate
+    current = _same_row_objects(inactive, (*background.history, *background.lines))
+    for grid in (primary, alternate):
+        grid.lines = Viewport(grid.lines)
+        grid.restore_history(tuple(grid.history))
+    if current:
+        state["_inactive_rows"] = (*background.history, *background.lines)
     if len(state.get("_runs", ())) > max(1, limits.max_shell_marks):
         msg = "saved shell runs exceed recipient mark ceiling"
         raise CheckpointError(msg)

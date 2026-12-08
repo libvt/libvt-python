@@ -57,6 +57,21 @@ def test_replay_verifies_version_one_assertions(
     assert saved.output(term)[1] == 1
 
 
+@pytest.mark.parametrize("quiet", [b"", b"\x07"], ids=["empty", "bell"])
+def test_restoring_alternate_screen_keeps_the_observer_slot(quiet: bytes) -> None:
+    """Restore the alternate screen with scrollback in the inactive buffer."""
+    from libvt.recording import Checkpoint
+
+    path = pathlib.Path(__file__).with_name("data") / "checkpoint-v1-alternate.vtc"
+    term = Checkpoint.load(path).restore()
+    with term.observe(capacity=1) as updates:
+        before = term.frame
+        term.feed(quiet)
+        term.feed(b"X")
+        assert next(updates).text == "X"
+        assert term.frame.revision.serial == before.revision.serial + 1
+
+
 def test_recording_captures_the_state_at_entry(tmp_path: pathlib.Path) -> None:
     """The checkpoint and first action meet at the same input boundary."""
     term = vt.Terminal(rows=1, cols=6)

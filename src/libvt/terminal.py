@@ -63,7 +63,7 @@ from .graphics import (
     _TransferBudget,
     scan_sixel_geometry,
 )
-from .grid import Grid, geometry
+from .grid import Grid, _same_origins, _same_row_objects, geometry
 from .host import ReportedDirectory, _shell_bytes, reported
 from .input import InputEvent, InputState, encode
 from .modes import AnsiMode, DecMode
@@ -364,19 +364,11 @@ class Terminal:
         return (
             prior._scrolled == frame._scrolled
             and prior._last_clear == frame._last_clear
+            # A repaint usually changes the first glyph's origin. Check it before
+            # comparing every display cell of two equal-looking packed rows.
+            and _same_origins(prior.grid, frame.grid)
+            and _same_origins(prior.history, frame.history)
             and prior == frame
-            and all(
-                a is b
-                or (
-                    a.identity == b.identity
-                    and all(x._origin == y._origin for x, y in zip(a, b, strict=True))
-                )
-                for a, b in zip(
-                    (*prior.history, *prior.grid),
-                    (*frame.history, *frame.grid),
-                    strict=True,
-                )
-            )
         )
 
     def _capture(self, g: Grid, revision: Revision) -> Frame:
@@ -421,12 +413,12 @@ class Terminal:
         )
         inactive = self._primary if self._alt else self._alternate
         retained = (*inactive.history, *inactive.lines)
-        if not force and self._same_capture(self._frame, frame):
-            prior = self._inactive_rows
-            if len(prior) == len(retained) and all(
-                old is new for old, new in zip(prior, retained, strict=True)
-            ):
-                return
+        if (
+            not force
+            and self._same_capture(self._frame, frame)
+            and _same_row_objects(self._inactive_rows, retained)
+        ):
+            return
         self._serial += 1
         with self._pubs.condition:
             self._inactive_rows = retained
@@ -1287,7 +1279,7 @@ class Terminal:
                 return
         if screen.erase_severs_history_wrap:
             g._end_incoming(0)
-        g.lines = [g.blank(self._pen) for _ in range(g.size.rows)]
+        g.lines[:] = [g.blank(self._pen) for _ in range(g.size.rows)]
         g.clear_viewport_placements()
         self._notify_erase(Rect(0, 0, *g.size), events.EraseCause.ED)
 
