@@ -1,164 +1,144 @@
-"""Terminal input/resize recorder protocol and bounded diagnostic ring buffer."""
+"""Raw diagnostic sinks for a terminal's accepted input and host resizes."""
 
 from __future__ import annotations
 
-import collections.abc
 import typing as t
+from collections import abc
 
-from libvt._util import _byte_view
+if t.TYPE_CHECKING:
+    from .terminal import Terminal
 
 
 @t.runtime_checkable
 class TerminalRecorder(t.Protocol):
-    r"""Structural recorder hook receiving normalized bytes and host resizes.
-
-    Implementations receive every non-empty byte span fed into
-    :meth:`~libvt.terminal.Terminal.feed` or
-    :meth:`~libvt.terminal.Terminal.feed_until` as a contiguous 1-D unsigned
-    byte :class:`memoryview`, plus every explicit host-initiated
-    :meth:`~libvt.terminal.Terminal.resize` (excluding internal ``DECCOLM``
-    column switches already present in the recorded VT stream).
-
-    Recorders that retain input beyond :meth:`on_feed` must copy bytes (for
-    example ``bytes(data)``) before returning because callers may reuse or
-    mutate the underlying buffer after ``feed()`` completes.
-    """
+    """Observe input in wire order on the thread that owns the emulator."""
 
     def on_feed(self, data: memoryview, /) -> None:
-        """Record a contiguous 1-D ``"B"`` byte span fed to the terminal."""
+        """Receive a nonempty contiguous span of unsigned bytes."""
+        ...
 
     def on_resize(self, rows: int, cols: int, reflow: bool, /) -> None:
-        """Record an explicit external terminal resize to ``(rows, cols)``."""
+        """Receive an accepted host geometry change."""
+        ...
 
 
 class FlightRecorder:
-    r"""Bounded raw-byte ring buffer capturing recent VT traffic for diagnostics.
+    """Keep the most recent input bytes and count the entire input stream."""
 
-    Implements :class:`TerminalRecorder` so it can be attached directly to
-    :class:`~libvt.terminal.Terminal` via ``recorder=FlightRecorder()``.
-
-    Examples
-    --------
-    >>> from libvt.recorder import FlightRecorder
-    >>> from libvt.terminal import Terminal
-    >>> rec = FlightRecorder(max_bytes=128)
-    >>> term = Terminal(rows=2, cols=10, recorder=rec)
-    >>> term.feed(b"\x1b[1;32mREADY\x1b[0m")
-    >>> rec.total_bytes, rec.tail()
-    (16, b'\x1b[1;32mREADY\x1b[0m')
-    """
-
-    __slots__ = ("_buf", "_max_bytes", "_total_bytes")
-
-    def __init__(self, *, max_bytes: int = 4_096) -> None:
-        if (
-            isinstance(max_bytes, bool)
-            or not isinstance(max_bytes, int)
-            or max_bytes < 0
-        ):
-            msg = f"max_bytes must be a nonnegative integer, got {max_bytes!r}"
+    def __init__(self, *, max_bytes: int = 4096) -> None:
+        if type(max_bytes) is not int or max_bytes < 0:
+            msg = "max_bytes must be a nonnegative integer"
             raise ValueError(msg)
-        self._max_bytes = max_bytes
-        self._buf = bytearray()
-        self._total_bytes = 0
+        self._capacity = max_bytes
+        self._tail = bytearray()
+        self._count = 0
 
     @property
     def total_bytes(self) -> int:
-        """Return total byte count observed since initialization or ``clear()``."""
-        return self._total_bytes
+        """Number of wire bytes received since the last clear."""
+        return self._count
 
-    def _append_view(self, mv: memoryview) -> None:
-        n = len(mv)
-        if n == 0:
-            return
-        self._total_bytes += n
-        if self._max_bytes == 0:
-            return
-        if n >= self._max_bytes:
-            self._buf[:] = mv[n - self._max_bytes :]
-            return
-        overflow = len(self._buf) + n - self._max_bytes
-        if overflow > 0:
-            del self._buf[:overflow]
-        self._buf.extend(mv)
+    def record(self, data: abc.Buffer, /) -> None:
+        """Append a buffer in byte order, including strided input."""
+        with memoryview(data) as view:
+            if not view.nbytes:
+                return
+            with (
+                view.cast("B") if view.c_contiguous else memoryview(view.tobytes())
+            ) as octets:
+                self.on_feed(octets)
 
     def on_feed(self, data: memoryview, /) -> None:
-        """Append normalized *data* span into the bounded diagnostic buffer."""
-        with _byte_view(data) as mv:
-            self._append_view(mv)
+        """Append a normalized span while keeping memory bounded."""
+        self._count += len(data)
+        if self._capacity:
+            with data[-self._capacity :] as incoming:
+                overflow = len(self._tail) + len(incoming) - self._capacity
+                if overflow > 0:
+                    del self._tail[:overflow]
+                self._tail.extend(incoming)
 
     def on_resize(self, rows: int, cols: int, reflow: bool, /) -> None:
-        """Ignore external resizes (ring buffer records raw VT bytes only)."""
-
-    def record(self, data: collections.abc.Buffer) -> None:
-        """Append *data*, retaining at most ``max_bytes`` trailing bytes."""
-        with _byte_view(data) as mv:
-            self._append_view(mv)
+        """Keep the byte tail across resizes."""
 
     def tail(self, max_bytes: int = 256) -> bytes:
-        """Return up to *max_bytes* of the most recently recorded input bytes."""
-        if max_bytes <= 0 or not self._buf:
-            return b""
-        return bytes(self._buf[-max_bytes:])
+        """Return an immutable copy of up to the requested number of recent bytes."""
+        return bytes(self._tail[-max_bytes:]) if max_bytes > 0 else b""
 
     def clear(self) -> None:
-        """Clear recorded bytes and reset ``total_bytes``."""
-        self._buf.clear()
-        self._total_bytes = 0
+        """Start a fresh raw-byte history."""
+        self._tail.clear()
+        self._count = 0
 
 
 class CompositeRecorder:
-    r"""Fan-out :class:`TerminalRecorder` dispatching to multiple child recorders.
-
-    Flattens nested :class:`CompositeRecorder` instances at construction so
-    hot-path dispatch remains a single flat tuple loop and
-    :func:`find_flight_recorder` inspects every member in ``O(k)``.
-    """
-
-    __slots__ = ("_recorders",)
+    """Deliver each operation to its attached recorders in declaration order."""
 
     def __init__(self, *recorders: TerminalRecorder) -> None:
-        flat: list[TerminalRecorder] = []
-        for rec in recorders:
-            if isinstance(rec, CompositeRecorder):
-                flat.extend(rec._recorders)
-            else:
-                flat.append(rec)
-        self._recorders: tuple[TerminalRecorder, ...] = tuple(flat)
+        members: list[TerminalRecorder] = []
+        for recorder in recorders:
+            members.extend(
+                recorder.recorders
+                if isinstance(recorder, CompositeRecorder)
+                else (recorder,)
+            )
+        self._members = tuple(members)
 
     @property
     def recorders(self) -> tuple[TerminalRecorder, ...]:
-        """Return flattened child :class:`TerminalRecorder` instances."""
-        return self._recorders
+        """Read the flattened sinks in dispatch order."""
+        return self._members
 
     def on_feed(self, data: memoryview, /) -> None:
-        """Forward normalized *data* span to every child recorder in order."""
-        with _byte_view(data) as mv:
-            for rec in self._recorders:
-                rec.on_feed(mv)
+        """Deliver an accepted input span to each sink."""
+        for recorder in self._members:
+            recorder.on_feed(data)
 
     def on_resize(self, rows: int, cols: int, reflow: bool, /) -> None:
-        """Forward external resize to every child recorder in order."""
-        for rec in self._recorders:
-            rec.on_resize(rows, cols, reflow)
+        """Forward an accepted host geometry to every sink."""
+        for recorder in self._members:
+            recorder.on_resize(rows, cols, reflow)
 
 
-def find_flight_recorder(
-    recorder: TerminalRecorder | None,
-) -> FlightRecorder | None:
-    """Return the first :class:`FlightRecorder` in *recorder*, unwrapping composites."""
-    if isinstance(recorder, FlightRecorder):
-        return recorder
-    if isinstance(recorder, CompositeRecorder):
-        for child in recorder.recorders:
-            if isinstance(child, FlightRecorder):
-                return child
-    return None
+def find_flight_recorder(recorder: TerminalRecorder | None) -> FlightRecorder | None:
+    """Return the first available bounded raw-byte sink."""
+    members = (
+        recorder.recorders if isinstance(recorder, CompositeRecorder) else (recorder,)
+    )
+    return next((item for item in members if isinstance(item, FlightRecorder)), None)
 
 
-__all__ = [
-    "CompositeRecorder",
-    "FlightRecorder",
-    "TerminalRecorder",
-    "find_flight_recorder",
-]
+def format_flight_recorder(target: Terminal) -> str:
+    """Describe the terminal state and disassemble up to 256 recent wire bytes."""
+    return _describe_flight_recorder(target, find_flight_recorder(target.recorder))
+
+
+def _describe_flight_recorder(target: Terminal, sink: FlightRecorder | None) -> str:
+    from .codec import format_explain
+    from .modes import AnsiMode, DecMode
+
+    frame = target.working_frame()
+    cursor = frame.cursor
+    modes = [mode.name for mode in DecMode if mode in frame.modes]
+    modes.extend(mode.name for mode in AnsiMode if 10000 + mode in frame.modes)
+    current = f"({cursor.position.row}, {cursor.position.col})" if cursor else "unknown"
+    alternate = frame.buffer_kind == "alternate"
+    lines = [
+        "Flight Recorder:",
+        (
+            f"  cursor={current} pending_wrap={bool(cursor and cursor.pending_wrap)} "
+            f"alt={alternate} parser={target.parser_state.upper()}"
+        ),
+        f"  modes=[{', '.join(modes)}]",
+    ]
+    status = frame.statuses.most_urgent
+    if status is not None:
+        lines.append(
+            f"  program_status={status.value} id={status.id!r} "
+            f"progress={status.progress}"
+        )
+    if sink is not None:
+        tail = sink.tail()
+        lines.append(f"  recent_bytes ({len(tail)}/{sink.total_bytes}B): {tail!r}")
+        lines.extend(f"    {line}" for line in format_explain(tail).splitlines()[-12:])
+    return "\n".join(lines)

@@ -1,15 +1,23 @@
-"""Terminal cell colors, SGR attributes, and hyperlink metadata."""
+"""Cell attributes and their terminal wire representation."""
 
 from __future__ import annotations
 
+import dataclasses
 import enum
+import typing as t
 from dataclasses import dataclass
 
-from libvt.config import ColorScheme
+from . import config
+from .config import Theme
+
+if t.TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from .frame import Cell
 
 
 class AnsiColor(enum.IntEnum):
-    """Standard and bright ECMA-48 / aixterm 16-color palette indices."""
+    """One of the sixteen named ANSI palette entries."""
 
     BLACK = 0
     RED = 1
@@ -30,56 +38,49 @@ class AnsiColor(enum.IntEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class IndexedColor:
-    """256-color palette entry (``SGR 38;5;n`` / ``SGR 48;5;n``).
-
-    Attributes
-    ----------
-    index : int
-        Palette index in ``0..255``. Kept distinct from :class:`AnsiColor` for
-        indices ``0..15`` so ``SGR 38;5;1`` round-trips separately from
-        ``SGR 31``.
-    """
+class Indexed:
+    """An explicit index from 0 through 255 in the captured terminal palette."""
 
     index: int
 
     def __post_init__(self) -> None:
-        """Validate that ``index`` falls within ``0..255``."""
+        """Reject indices outside the terminal palette."""
         if not 0 <= self.index <= 255:
-            msg = f"IndexedColor index must be in 0..255, got {self.index}"
+            msg = f"palette index {self.index} outside 0..255"
             raise ValueError(msg)
 
 
-@dataclass(frozen=True, slots=True)
-class RgbColor:
-    """24-bit direct RGB color (``SGR 38;2;r;g;b`` / ``SGR 38:2::r:g:b``).
-
-    Attributes
-    ----------
-    r : int
-        Red channel in ``0..255``.
-    g : int
-        Green channel in ``0..255``.
-    b : int
-        Blue channel in ``0..255``.
-    """
-
+class _Channels(t.NamedTuple):
     r: int
     g: int
     b: int
 
-    def __post_init__(self) -> None:
-        """Validate that all RGB channels fall within ``0..255``."""
-        if not (0 <= self.r <= 255 and 0 <= self.g <= 255 and 0 <= self.b <= 255):
-            msg = f"RGB channels must be in 0..255, got ({self.r}, {self.g}, {self.b})"
+
+class RGB(_Channels):
+    """A direct color with immutable red, green and blue channels from 0 to 255."""
+
+    __slots__ = ()
+    __repr__ = tuple.__repr__
+
+    def __new__(cls, r: int, g: int, b: int) -> t.Self:
+        """Construct a color from three unsigned 8-bit channels."""
+        if not all(isinstance(channel, int) for channel in (r, g, b)):
+            msg = "RGB channels must be integers"
+            raise TypeError(msg)
+        if not all(0 <= channel <= 255 for channel in (r, g, b)):
+            msg = f"RGB channels must be in 0..255, got ({r}, {g}, {b})"
             raise ValueError(msg)
+        return super().__new__(cls, int(r), int(g), int(b))
 
-
-type Color = AnsiColor | IndexedColor | RgbColor | None
+    @classmethod
+    def _make(cls, iterable: Iterable[int]) -> t.Self:
+        """Validate channels on named-tuple replacement as well as construction."""
+        r, g, b = iterable
+        return cls(r, g, b)
 
 
 class UnderlineStyle(enum.IntEnum):
-    """ITU T.416 / Kitty extended underline styles (``SGR 4:x``)."""
+    """The six SGR underline kinds, from no underline to a dashed line."""
 
     NONE = 0
     SINGLE = 1
@@ -89,218 +90,197 @@ class UnderlineStyle(enum.IntEnum):
     DASHED = 5
 
 
+IndexedColor = Indexed
+RgbColor = RGB
+type Color = AnsiColor | Indexed | config.RGB | None
+
+
 @dataclass(frozen=True, slots=True)
 class Hyperlink:
-    """``OSC 8`` hyperlink attached to printed cells independent of ``SGR 0``.
-
-    Attributes
-    ----------
-    uri : str
-        Target URI string.
-    id : str
-        Optional explicit ``id=`` parameter grouping multi-line link spans.
-    """
+    """An OSC 8 destination with an optional link identifier."""
 
     uri: str
-    id: str = ""
+    id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Style:
-    """Immutable SGR graphic rendition attributes for a cell or active pen.
-
-    Attributes
-    ----------
-    fg : Color
-        Foreground color, or ``None`` for terminal default foreground.
-    bg : Color
-        Background color, or ``None`` for terminal default background.
-    underline_color : Color
-        Underline color (``SGR 58``), or ``None`` to inherit foreground.
-    bold : bool
-        Bold / increased intensity (``SGR 1``).
-    dim : bool
-        Faint / decreased intensity (``SGR 2``).
-    italic : bool
-        Italicized glyph posture (``SGR 3``).
-    underline : UnderlineStyle
-        Underline style (``SGR 4`` / ``SGR 4:x`` / ``SGR 21``).
-    blink : bool
-        Blink attribute (``SGR 5`` / ``SGR 6``).
-    reverse : bool
-        Reverse video foreground/background swap (``SGR 7``).
-    hidden : bool
-        Concealed / invisible text (``SGR 8``).
-    strikethrough : bool
-        Crossed-out text (``SGR 9``).
-    overline : bool
-        Overlined text (``SGR 53``).
-    """
+    """The frozen SGR attributes for a cell or style run."""
 
     fg: Color = None
     bg: Color = None
+    underline: int = UnderlineStyle.NONE
     underline_color: Color = None
     bold: bool = False
     dim: bool = False
     italic: bool = False
-    underline: UnderlineStyle = UnderlineStyle.NONE
     blink: bool = False
     reverse: bool = False
-    hidden: bool = False
-    strikethrough: bool = False
+    conceal: bool = False
+    strike: bool = False
     overline: bool = False
 
-
-DEFAULT_STYLE = Style()
-
-_ANSI_16_RGB: tuple[tuple[int, int, int], ...] = (
-    (0, 0, 0),
-    (205, 0, 0),
-    (0, 205, 0),
-    (205, 205, 0),
-    (0, 0, 238),
-    (205, 0, 205),
-    (0, 205, 205),
-    (229, 229, 229),
-    (127, 127, 127),
-    (255, 0, 0),
-    (0, 255, 0),
-    (255, 255, 0),
-    (92, 92, 255),
-    (255, 0, 255),
-    (0, 255, 255),
-    (255, 255, 255),
-)
-_CUBE_STEPS: tuple[int, ...] = (0, 95, 135, 175, 215, 255)
+    def __post_init__(self) -> None:
+        """Retain named channels and underline kinds for tuple and integer inputs."""
+        for attr in ("fg", "bg", "underline_color"):
+            color = getattr(self, attr)
+            if isinstance(color, tuple) and not isinstance(color, RGB):
+                object.__setattr__(self, attr, RGB(*color))
+        kind = self.underline
+        if (
+            isinstance(kind, int)
+            and not isinstance(kind, UnderlineStyle)
+            and 0 <= kind <= 5
+        ):
+            object.__setattr__(self, "underline", UnderlineStyle(kind))
 
 
-def _resolve_color_rgb(
-    color: Color,
-    default_rgb: tuple[int, int, int],
-) -> tuple[int, int, int]:
-    """Resolve *color* to an 8-bit ``(r, g, b)`` triple using standard xterm256."""
-    if color is None:
-        return default_rgb
-    if isinstance(color, RgbColor):
-        return (color.r, color.g, color.b)
-    idx = int(color) if isinstance(color, AnsiColor) else color.index
-    if idx < 16:
-        return _ANSI_16_RGB[idx]
-    if idx < 232:
-        n = idx - 16
-        return (
-            _CUBE_STEPS[n // 36],
-            _CUBE_STEPS[(n // 6) % 6],
-            _CUBE_STEPS[n % 6],
-        )
-    gray = 8 + (idx - 232) * 10
-    return (gray, gray, gray)
+_FLAGS = {
+    1: "bold",
+    2: "dim",
+    3: "italic",
+    5: "blink",
+    6: "blink",
+    7: "reverse",
+    8: "conceal",
+    9: "strike",
+    53: "overline",
+    23: "italic",
+    25: "blink",
+    27: "reverse",
+    28: "conceal",
+    29: "strike",
+    55: "overline",
+}
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Appearance:
-    """Immutable terminal theme, dynamic colors, and palette overrides.
+def sgr(style: Style, groups: tuple[tuple[int | None, ...], ...]) -> Style:
+    """Apply grouped SGR parameters to the current style.
 
-    Attributes
-    ----------
-    scheme : ColorScheme
-        Active color-scheme preference (``DARK`` or ``LIGHT``).
-    fg_rgb : tuple[int, int, int]
-        Effective default foreground 8-bit ``(r, g, b)`` color.
-    bg_rgb : tuple[int, int, int]
-        Effective default background 8-bit ``(r, g, b)`` color.
-    cursor_rgb : tuple[int, int, int]
-        Effective cursor 8-bit ``(r, g, b)`` color.
-    palette_overrides : tuple[tuple[int, tuple[int, int, int]], ...]
-        Sorted ``(index, (r, g, b))`` overrides diverging from the base
-        256-color xterm palette.
-    reverse_video : bool
-        ``True`` when DEC mode ``?5`` (:attr:`~libvt.modes.Mode.DECSCNM`)
-        inverts screen foreground and background colors.
+    Semicolons separate groups. An empty component in a complete semicolon
+    RGB command takes the value zero. In a colon group, a missing red, green
+    or blue component leaves the current color in place.
 
-    References
-    ----------
-    - `xterm Control Sequences — Dynamic Colors (OSC 4 / 10-12)
-      <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
-    - `ghostty-org/ghostty src/terminal/osc/parsers/color.zig (v1.4.0)
-      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/osc/parsers/color.zig#L18-L44>`__
-    - `ghostty-org/ghostty src/terminal/modes.zig — DECSCNM ?5 (v1.4.0)
-      <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/modes.zig#L368>`__
-
-    Examples
-    --------
-    >>> from libvt.config import ColorScheme
-    >>> from libvt.style import Appearance
-    >>> app = Appearance(scheme=ColorScheme.LIGHT, bg_rgb=(255, 255, 255))
-    >>> (app.scheme, app.bg_rgb)
-    (<ColorScheme.LIGHT: 2>, (255, 255, 255))
+    >>> from libvt.style import Style, sgr
+    >>> sgr(Style(), ((38,), (2,), (1,), (None,), (3,))).fg
+    (1, 0, 3)
     """
+    i = 0
+    while i < len(groups):
+        group = groups[i]
+        n = group[0] or 0
+        i += 1
+        if len(group) > 1:
+            if n == 4:
+                if len(group) == 2 and group[1] is not None:
+                    variant = group[1]
+                    style = dataclasses.replace(
+                        style, underline=variant if 0 <= variant <= 5 else 1
+                    )
+                continue
+            if n not in (38, 48, 58):
+                continue
+        if n == 0:
+            style = Style()
+        elif n in (4, 21, 24):
+            kind = {4: 1, 21: 2, 24: 0}[n]
+            style = dataclasses.replace(style, underline=kind)
+        elif n == 22:
+            style = dataclasses.replace(style, bold=False, dim=False)
+        elif n in _FLAGS:
+            style = dataclasses.replace(style, **{_FLAGS[n]: n < 10 or n == 53})
+        elif n in (39, 49, 59):
+            style = dataclasses.replace(
+                style, **{{39: "fg", 49: "bg", 59: "underline_color"}[n]: None}
+            )
+        elif 30 <= n <= 37 or 90 <= n <= 97 or 40 <= n <= 47 or 100 <= n <= 107:
+            fg = 30 <= n <= 37 or 90 <= n <= 97
+            base = n - (30 if fg else 40)
+            style = dataclasses.replace(
+                style,
+                **{"fg" if fg else "bg": AnsiColor(base if base < 8 else base - 52)},
+            )
+        elif n in (38, 48, 58):
+            vals = list(group[1:])
+            if not vals:
+                if i == len(groups):
+                    continue
+                mode = groups[i][0]
+                i += 1
+                components = {2: 3, 5: 1}.get(mode or 0)
+                if components is None or i + components > len(groups):
+                    continue
+                vals = [mode, *(g[0] or 0 for g in groups[i : i + components])]
+                i += components
+            color: Color = None
+            if (
+                len(vals) >= 2
+                and vals[0] == 5
+                and vals[1] is not None
+                and 0 <= vals[1] <= 255
+            ):
+                color = Indexed(vals[1])
+            if vals[0] == 2 and len(vals) >= 4:
+                start = 1 if len(vals) == 4 else 2
+                r, g, b = vals[start : start + 3]
+                if (
+                    r is not None
+                    and g is not None
+                    and b is not None
+                    and all(0 <= c <= 255 for c in (r, g, b))
+                ):
+                    color = (r, g, b)
+            if color is not None:
+                style = dataclasses.replace(
+                    style, **{{38: "fg", 48: "bg", 58: "underline_color"}[n]: color}
+                )
+    return style
 
-    scheme: ColorScheme = ColorScheme.DARK
-    fg_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
-    bg_rgb: tuple[int, int, int] = (0x1E, 0x1E, 0x1E)
-    cursor_rgb: tuple[int, int, int] = (0xE5, 0xE5, 0xE5)
-    palette_overrides: tuple[tuple[int, tuple[int, int, int]], ...] = ()
-    reverse_video: bool = False
 
-    def resolve_rgb(
-        self,
-        color: Color,
-        *,
-        default_rgb: tuple[int, int, int],
-    ) -> tuple[int, int, int]:
-        """Resolve *color* to 8-bit ``(r, g, b)`` using :attr:`palette_overrides`.
-
-        Parameters
-        ----------
-        color : Color
-            Cell foreground, background, or underline color token (``None`` for
-            terminal default).
-        default_rgb : tuple[int, int, int]
-            Fallback ``(r, g, b)`` returned when *color* is ``None``.
-
-        Returns
-        -------
-        tuple[int, int, int]
-            Resolved 8-bit ``(r, g, b)`` color tuple.
-
-        References
-        ----------
-        - `xterm Control Sequences — OSC 4 Palette Overrides
-          <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
-
-        Examples
-        --------
-        >>> from libvt.style import AnsiColor, Appearance
-        >>> app = Appearance(palette_overrides=((1, (220, 40, 40)),))
-        >>> app.resolve_rgb(AnsiColor.RED, default_rgb=(255, 255, 255))
-        (220, 40, 40)
-        >>> app.resolve_rgb(None, default_rgb=(10, 20, 30))
-        (10, 20, 30)
-        """
-        if color is None:
-            return default_rgb
-        if isinstance(color, RgbColor):
-            return (color.r, color.g, color.b)
-        idx = int(color) if isinstance(color, AnsiColor) else color.index
-        for ov_idx, ov_rgb in self.palette_overrides:
-            if ov_idx == idx:
-                return ov_rgb
-        return _resolve_color_rgb(color, default_rgb)
+def wire(style: Style) -> str:
+    """Encode a complete style beginning with a rendition reset."""
+    values = ["0"]
+    for n, k in _FLAGS.items():
+        if n in (6, 23, 25, 27, 28, 29, 55):
+            continue
+        if getattr(style, k):
+            values.append(str(n))
+    if style.underline:
+        values.append(f"4:{style.underline}")
+    for code, c in ((38, style.fg), (48, style.bg), (58, style.underline_color)):
+        if isinstance(c, AnsiColor) and code != 58:
+            values.append(
+                str((30 if code == 38 else 40) + (int(c) % 8) + (60 if c >= 8 else 0))
+            )
+        elif isinstance(c, (Indexed, AnsiColor)):
+            values.append(f"{code};5;{c.index if isinstance(c, Indexed) else int(c)}")
+        elif isinstance(c, tuple):
+            values.append(";".join(map(str, (code, 2, *c))))
+    return "\x1b[" + ";".join(values) + "m"
 
 
-DEFAULT_APPEARANCE: Appearance = Appearance()
+@dataclass(frozen=True, slots=True)
+class Appearance:
+    """The palette and reverse-video state captured with a frame."""
 
+    theme: Theme
+    reverse: bool = False
 
-__all__ = [
-    "DEFAULT_APPEARANCE",
-    "DEFAULT_STYLE",
-    "AnsiColor",
-    "Appearance",
-    "Color",
-    "Hyperlink",
-    "IndexedColor",
-    "RgbColor",
-    "Style",
-    "UnderlineStyle",
-]
+    def resolve_rgb(self, color: Color, *, default_rgb: config.RGB) -> config.RGB:
+        """Resolve a symbolic color in the palette captured by this publication."""
+        if isinstance(color, AnsiColor):
+            return self.theme.palette[color]
+        if isinstance(color, Indexed):
+            return self.theme.palette[color.index]
+        return default_rgb if color is None else color
+
+    def colors(self, cell: Cell) -> tuple[config.RGB, config.RGB]:
+        """Resolve default screen colors and then the cell's own rendition."""
+        fg_default, bg_default = self.theme.foreground, self.theme.background
+        if self.reverse:
+            fg_default, bg_default = bg_default, fg_default
+        fg = self.resolve_rgb(cell.style.fg, default_rgb=fg_default)
+        bg = self.resolve_rgb(cell.style.bg, default_rgb=bg_default)
+        if cell.style.reverse:
+            fg, bg = bg, fg
+        return (bg if cell.style.conceal else fg, bg)

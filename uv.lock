@@ -510,7 +510,7 @@ wheels = [
 
 [[package]]
 name = "libvt"
-version = "0.0.1a8"
+version = "0.0.1a8+published.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -577,7 +577,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'syrupy'", specifier = ">=8.0" },
     { name = "syrupy", marker = "extra == 'syrupy'", specifier = ">=7.0.3" },
 ]
-provides-extras = ["pytest", "syrupy"]
+provides-extras = ["accelerator", "tmux", "pytest", "syrupy"]
 
 [package.metadata.requires-dev]
 coverage = [

@@ -13,9 +13,11 @@ import typing as t
 from dataclasses import dataclass
 
 import libvt
-from libvt.config import DEFAULT_PROFILE, Profile
-from libvt.modes import Mode
-from libvt.style import AnsiColor, Color, IndexedColor, RgbColor, Style, UnderlineStyle
+from libvt.config import Config, Profile
+from libvt.frame import Cursor, Frame
+from libvt.modes import DecMode
+from libvt.profiles import DEFAULT, GHOSTTY
+from libvt.style import RGB, AnsiColor, Color, Indexed, Style, UnderlineStyle
 
 GHOSTTY_SUCCESS = 0
 GHOSTTY_POINT_TAG_ACTIVE = 0
@@ -157,9 +159,9 @@ def _normalize_libvt_color(color: Color) -> _NormalizedColor:
         return None
     if isinstance(color, AnsiColor):
         return ("palette", int(color))
-    if isinstance(color, IndexedColor):
+    if isinstance(color, Indexed):
         return ("palette", color.index)
-    if isinstance(color, RgbColor):
+    if isinstance(color, RGB):
         return ("rgb", color.r, color.g, color.b)
     msg = f"unsupported libvt color: {color!r}"
     raise ValueError(msg)
@@ -176,10 +178,22 @@ def _normalize_libvt_style(style: Style) -> _NormalizedStyle:
         int(UnderlineStyle(style.underline)),
         style.blink,
         style.reverse,
-        style.hidden,
-        style.strikethrough,
+        style.conceal,
+        style.strike,
         style.overline,
     )
+
+
+def _libvt_config(profile: Profile, scrollback: int) -> Config:
+    """Build the one ``libvt`` configuration shared by both sides of a comparison."""
+    return Config(profile=profile, scrollback=scrollback)
+
+
+def _cursor(frame: Frame) -> Cursor:
+    """Read the cursor that every published or working frame carries."""
+    cursor = frame.cursor
+    assert cursor is not None
+    return cursor
 
 
 def pack_ghostty_mode(value: int, *, ansi: bool = False) -> int:
@@ -231,7 +245,7 @@ class RecordedTrace:
     cols: int
     steps: tuple[TraceStep, ...]
     scrollback: int = 200
-    profile: Profile = DEFAULT_PROFILE
+    profile: Profile = DEFAULT
     compare_scrollback: bool = True
 
 
@@ -378,7 +392,7 @@ class GhosttyVtLibrary:
 
 
 class GhosttyVtSession:
-    """Normalized ``GhosttyTerminal`` session aligned with ``DEFAULT_PROFILE``."""
+    """Normalized ``GhosttyTerminal`` session aligned with the default profile."""
 
     def __init__(
         self,
@@ -387,7 +401,7 @@ class GhosttyVtSession:
         rows: int,
         cols: int,
         scrollback: int = 1000,
-        profile: Profile = DEFAULT_PROFILE,
+        profile: Profile = DEFAULT,
     ) -> None:
         self._lib_wrap = library
         self._lib = library._lib
@@ -451,9 +465,10 @@ class GhosttyVtSession:
             ),
             "ghostty_terminal_set(WRITE_PTY)",
         )
-        fg = _GhosttyColorRgb(*profile.queries.fg_rgb)
-        bg = _GhosttyColorRgb(*profile.queries.bg_rgb)
-        cur = _GhosttyColorRgb(*profile.queries.cursor_rgb)
+        config = _libvt_config(profile, scrollback)
+        fg = _GhosttyColorRgb(*config.theme.foreground)
+        bg = _GhosttyColorRgb(*config.theme.background)
+        cur = _GhosttyColorRgb(*config.theme.cursor)
         self._check(
             self._lib.ghostty_terminal_set(self._handle, opt_fg, ctypes.byref(fg)),
             "ghostty_terminal_set(COLOR_FOREGROUND)",
@@ -486,10 +501,10 @@ class GhosttyVtSession:
             "ghostty_terminal_set(SCROLLBACK_MAX_LINES)",
         )
 
-        probe_term = libvt.Terminal(rows=1, cols=1, profile=profile)
+        probe_term = libvt.Terminal(rows=1, cols=1, config=config)
         mode_2027 = _GhosttyModeConfig(
             pack_ghostty_mode(2027, ansi=False),
-            probe_term.modes.is_set(Mode.GRAPHEME_CLUSTERING),
+            DecMode.GRAPHEME_CLUSTERING in probe_term.frame.modes,
         )
         self._check(
             self._lib.ghostty_terminal_set(
@@ -903,11 +918,9 @@ def _parse_step(raw: object) -> TraceStep:
 
 def _resolve_profile(name: object) -> Profile:
     if name is None or name == "default":
-        return DEFAULT_PROFILE
+        return DEFAULT
     if name == "ghostty":
-        from libvt.profiles import GHOSTTY_PROFILE
-
-        return GHOSTTY_PROFILE
+        return GHOSTTY
     msg = f"unsupported trace profile: {name!r}"
     raise ValueError(msg)
 
@@ -974,8 +987,7 @@ def assert_ghostty_differential_parity(
         vt = libvt.Terminal(
             rows=trace.rows,
             cols=trace.cols,
-            scrollback=trace.scrollback,
-            profile=trace.profile,
+            config=_libvt_config(trace.profile, trace.scrollback),
         )
         with GhosttyVtSession(
             library,
@@ -1001,35 +1013,34 @@ def assert_ghostty_differential_parity(
                 elif step.kind == "checkpoint":
                     ctx = f"{trace.name} chunk_size={chunk_size} cp={cp_idx}"
                     gh_snap = gh.snapshot()
-                    vt_snap = vt.snapshot()
+                    # The working frame is the live state; ``vt.frame`` lags it
+                    # while a ?2026 hold is open, and libghostty-vt has no hold.
+                    vt_frame = vt.working_frame()
+                    vt_cursor = _cursor(vt_frame)
                     vt_styles = tuple(
-                        tuple(_normalize_libvt_style(cell.style) for cell in vt_snap[r])
-                        for r in range(vt_snap.rows)
+                        tuple(_normalize_libvt_style(cell.style) for cell in row)
+                        for row in vt_frame
                     )
                     assert gh_snap.at_ground == vt.at_ground_state, ctx
                     assert gh_snap.alt_screen == (
-                        vt.screens.active is vt.screens.alternate
+                        vt_frame.buffer_kind == "alternate"
                     ), ctx
-                    assert gh_snap.lines == vt.lines, ctx
-                    assert gh_snap.wraps == tuple(
-                        vt_snap[r].wrapped for r in range(vt_snap.rows)
-                    ), ctx
+                    assert gh_snap.lines == vt_frame.lines, ctx
+                    assert gh_snap.wraps == tuple(row.wrapped for row in vt_frame), ctx
                     assert gh_snap.styles == vt_styles, ctx
                     if trace.compare_scrollback:
-                        assert gh_snap.scrollback_rows == len(
-                            vt.screens.active.history
-                        ), ctx
+                        assert gh_snap.scrollback_rows == len(vt_frame.history), ctx
                     assert (gh_snap.cursor_row, gh_snap.cursor_col) == (
-                        vt.cursor.row,
-                        vt.cursor.col,
+                        vt_cursor.row,
+                        vt_cursor.col,
                     ), ctx
-                    assert gh_snap.pending_wrap == vt.cursor.pending_wrap, ctx
-                    assert gh_snap.replies == vt.drain_replies(), ctx
+                    assert gh_snap.pending_wrap == vt_cursor.pending_wrap, ctx
+                    assert gh_snap.replies == vt.take_replies(), ctx
                     cp_idx += 1
             assert cp_idx > 0, f"{trace.name}: trace executed zero checkpoints"
 
 
-def _snapshot_signature(snap: libvt.Snapshot) -> object:
+def _snapshot_signature(frame: Frame) -> object:
     """Capture text, soft-wrap flags, SGR styles, hyperlinks, and history."""
     return (
         tuple(
@@ -1038,9 +1049,9 @@ def _snapshot_signature(snap: libvt.Snapshot) -> object:
                 row.wrapped,
                 tuple((cell.style, cell.hyperlink, cell.protected) for cell in row),
             )
-            for row in (snap[r] for r in range(snap.rows))
+            for row in frame
         ),
-        tuple((row.text, row.wrapped, row.runs) for row in snap.history),
+        tuple((row.text, row.wrapped, row.runs) for row in frame.history),
     )
 
 
@@ -1050,32 +1061,35 @@ def _run_libvt_trace(
     rows: int,
     cols: int,
     scrollback: int = 200,
-    profile: Profile = DEFAULT_PROFILE,
+    profile: Profile = DEFAULT,
     chunk_size: int | None,
 ) -> list[tuple[object, object, tuple[int, int, bool], bytes]]:
-    term = libvt.Terminal(rows=rows, cols=cols, scrollback=scrollback, profile=profile)
+    term = libvt.Terminal(
+        rows=rows, cols=cols, config=_libvt_config(profile, scrollback)
+    )
     checkpoints: list[tuple[object, object, tuple[int, int, bool], bytes]] = []
     replies = bytearray()
     for step in steps:
         if step.kind == "write":
             if chunk_size is None or chunk_size <= 0:
                 term.feed(step.data)
-                replies.extend(term.drain_replies())
+                replies.extend(term.take_replies())
             else:
                 for idx in range(0, len(step.data), chunk_size):
                     term.feed(step.data[idx : idx + chunk_size])
-                    # Interpose committed-frame reads mid-chunk during ?2026 holds.
-                    _ = term.committed.lines
-                    replies.extend(term.drain_replies())
+                    # Interpose published-frame reads mid-chunk during ?2026 holds.
+                    _ = term.frame.lines
+                    replies.extend(term.take_replies())
         elif step.kind == "resize":
             term.resize(rows=step.rows, cols=step.cols)
-            replies.extend(term.drain_replies())
+            replies.extend(term.take_replies())
         elif step.kind == "checkpoint":
-            cur = term.cursor
+            working = term.working_frame()
+            cur = _cursor(working)
             checkpoints.append(
                 (
-                    _snapshot_signature(term.snapshot()),
-                    _snapshot_signature(term.committed),
+                    _snapshot_signature(working),
+                    _snapshot_signature(term.frame),
                     (cur.row, cur.col, cur.pending_wrap),
                     bytes(replies),
                 ),
@@ -1090,7 +1104,7 @@ def assert_prefix_determinism(
     rows: int,
     cols: int,
     scrollback: int = 200,
-    profile: Profile = DEFAULT_PROFILE,
+    profile: Profile = DEFAULT,
 ) -> None:
     """Assert whole-write, 1-byte, and prime-chunk feeds yield identical states."""
     whole = _run_libvt_trace(
