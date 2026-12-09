@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import sys
+from collections import abc
 
 import libvt
 from libvt.backends import PosixPty
-from libvt.contrib.tmux import Layout, compose
-from libvt.frame import Rect, Size
+from libvt.frame import Position, Rect, Revision, Size
+from libvt.surface import Surface, diff_vt
 
 _PANE_SIZE = Size(6, 28)
+_SLOT = Rect(0, 0, *_PANE_SIZE)
 
 _WORKER = r"""
 import os, sys
@@ -23,6 +26,11 @@ while not reply.endswith(b"R"): reply+=os.read(0,1)
 os.write(1,b"\x1b[2J\x1b[H"+name.encode()+b" CPR "+reply.hex().encode()+b"\r\nREADY")
 while char:=os.read(0,1):
     if char==b"!": break
+    if char==b"~":
+        cols=os.get_terminal_size().columns
+        os.write(1,(f"\x1b[4;{cols-3}H\x1b[1;44m界\x1b[m"
+                    f"\x1b[5;1H{name} ACK ~\x1b[6;{cols}H").encode())
+        continue
     os.write(1,b"\r\n"+name.encode()+b" ACK "+char)
 """
 
@@ -43,23 +51,41 @@ class Multiplexer:
             for name in ("left", "right")
         }
         self.focus = "left"
+        rows, cols = _PANE_SIZE
+        self.size = Size(rows, 2 * cols + 1)
+        self._surface = Surface(*self.size)
+        divider = libvt.Terminal(rows=rows, cols=1)
+        divider.feed_text("\r\n".join("│" for _ in range(rows)))
+        self._surface.blit(
+            dataclasses.replace(divider.frame, cursor=None), Position(0, cols)
+        )
+        self._background = self._surface.to_frame()
+        self._composed: tuple[str, Revision, Revision] | None = None
+        self._drawn: libvt.Frame | None = None
 
     @property
     def frame(self) -> libvt.Frame:
         """Compose both pane frames with the focused pane cursor."""
-        rows, cols = _PANE_SIZE
-        right = cols + 1
-        return compose(
-            Layout(
-                Size(rows, right + cols),
-                (
-                    ("left", Rect(0, 0, rows, cols)),
-                    ("right", Rect(0, right, rows, cols)),
-                ),
-                self.focus,
-            ),
-            self.panes,
-        )
+        left, right = self.panes["left"].frame, self.panes["right"].frame
+        state = self.focus, left.revision, right.revision
+        if self._composed != state:
+            self._surface.blit(self._background)
+            panes = (("left", left, 0), ("right", right, _PANE_SIZE.cols + 1))
+            for name, frame, col in sorted(
+                panes, key=lambda pane: pane[0] == self.focus
+            ):
+                if name != self.focus:
+                    frame = dataclasses.replace(frame, cursor=None)
+                self._surface.blit(frame, Position(0, col), src_rect=_SLOT)
+            self._composed = state
+        return self._surface.to_frame()
+
+    def draw(self, emit: abc.Callable[[bytes], None]) -> libvt.Frame:
+        """Write one VT patch and remember the frame accepted by the display."""
+        frame = self.frame
+        emit(diff_vt(self._drawn, frame))
+        self._drawn = frame
+        return frame
 
     def select(self, name: str) -> None:
         """Change the pane that receives subsequent input."""
@@ -82,12 +108,24 @@ def main() -> None:
         for name, reply in (("left", b"\x1b[2;3R"), ("right", b"\x1b[3;5R")):
             frame = mux.panes[name].wait_for("READY", timeout=5)
             assert name + " CPR " + reply.hex() in frame.lines
+        display = libvt.Terminal(rows=mux.size.rows, cols=mux.size.cols)
+
+        def paint(wire: bytes) -> None:
+            display.feed(wire)
+            if args.interactive:
+                sys.stdout.buffer.write(wire)
+                sys.stdout.buffer.flush()
+
+        mux.draw(paint)
         mux.send("a")
         mux.panes["left"].wait_for("left ACK a", timeout=5)
+        mux.draw(paint)
         mux.select("right")
         mux.send("b")
         mux.panes["right"].wait_for("right ACK b", timeout=5)
-        composition = mux.frame
+        composition = mux.draw(paint)
+        assert display.frame.grid == composition.grid
+        assert display.frame.cursor == composition.cursor
         assert composition.cursor is not None
         assert composition[0, _PANE_SIZE.cols].text == "│"
         assert composition.cursor.position.col > _PANE_SIZE.cols
@@ -95,19 +133,49 @@ def main() -> None:
             "ACK b" not in mux.panes["left"].frame.text
             and "ACK a" not in mux.panes["right"].frame.text
         )
-        sys.stdout.write("\n".join(composition.display_lines) + "\n")
-        if args.interactive:
-            sys.stdout.write(
-                "Enter left or right to focus a pane, one letter to send, or quit.\n"
+        if not args.interactive:
+            mux.select("left")
+            pane = mux.panes["left"]
+            cols = _PANE_SIZE.cols + 3
+            pane.resize(rows=_PANE_SIZE.rows, cols=cols)
+            mux.send("~")
+            source = pane.wait_for(
+                lambda f: (
+                    f.cursor is not None
+                    and f.cursor.position == (5, cols - 1)
+                    and "left ACK ~" in f.lines
+                ),
+                timeout=5,
             )
-            while (command := input("mux> ")) != "quit":
+            frame = mux.draw(paint)
+            assert source[3, _PANE_SIZE.cols - 1].text == "界"
+            edge = frame[3, _PANE_SIZE.cols - 1]
+            assert (
+                edge.text == " "
+                and edge.style.bg == source[3, _PANE_SIZE.cols - 1].style.bg
+            )
+            assert (
+                frame[3, _PANE_SIZE.cols].text == "│"
+                and frame.cursor
+                and not frame.cursor.visible
+            )
+            assert (
+                display.frame.grid == frame.grid
+                and display.frame.cursor == frame.cursor
+            )
+            sys.stdout.write("\n".join(display.frame.display_lines) + "\n")
+        if args.interactive:
+            prompt = (
+                f"\x1b[{mux.size.rows + 1};1H\x1b[2Kmux [left/right, letter, quit]> "
+            )
+            while (command := input(prompt)) != "quit":
                 if command in mux.panes:
                     mux.select(command)
                 elif len(command) == 1:
                     with mux.panes[mux.focus].observe() as seen:
                         mux.send(command)
                         seen.wait_for(mux.focus + " ACK " + command, timeout=2)
-                sys.stdout.write(mux.frame.text + "\n")
+                mux.draw(paint)
         for proc in mux.panes.values():
             proc.send_text("!")
             assert proc.wait_exit(timeout=5) == 0
