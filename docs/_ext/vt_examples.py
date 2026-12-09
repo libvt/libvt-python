@@ -497,6 +497,12 @@ _CURATED_RECIPES: dict[str, tuple[str, str, str]] = {
 }
 
 
+def recipe_search_text(example_id: str, *labels: str) -> str:
+    """Index the recipe slug and visible titles for both example filters."""
+    heading = _ACTION_TITLES.get(example_id, "")
+    return html.escape(" ".join((example_id, heading, *labels)).lower(), quote=True)
+
+
 def _short_nav_fallback(title: str) -> str:
     """Derive a concise 2-3 word navigation title from *title*."""
     cleaned = re.sub(r"\([^)]*\)", "", title).replace("&", " ")
@@ -892,19 +898,17 @@ def render_examples_index_markdown(
             ]
         )
         for spec, meta in recipes:
-            search_blob = html.escape(
-                " ".join(
-                    [
-                        meta.nav_title,
-                        meta.recipe_title,
-                        topic.nav_title,
-                        spec.primary_module,
-                        *spec.modules,
-                        spec.summary,
-                        *spec.keywords,
-                    ]
-                ).lower(),
-                quote=True,
+            search_blob = recipe_search_text(
+                spec.id,
+                spec.title,
+                spec.category,
+                meta.nav_title,
+                meta.recipe_title,
+                topic.nav_title,
+                spec.primary_module,
+                *spec.modules,
+                spec.summary,
+                *spec.keywords,
             )
             parts.extend(
                 [

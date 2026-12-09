@@ -179,22 +179,24 @@ master can report EOF when the child exits.
    >>> asyncio.run(read_existing())
    ('ready', 0)
 
-A successful construction transfers the master and direct child. To register a
-waiter before the first read, prepare the session and schedule
-:meth:`~libvt.aio.PtySession.wait_for` before calling :meth:`~libvt.aio.PtySession.start`.
-The first input operation also starts a prepared session.
-With a zero write high-water mark, :meth:`~libvt.aio.PtySession.drain` waits
-for the master to accept every queued byte. If closing abandons an unwritten
-suffix, the pending drain raises :exc:`OSError` with ``errno.ECANCELED``.
-A fully accepted write can finish draining during close even when the child
-has yet to read the input.
-:meth:`~libvt.aio.PtySession.aclose` reaps the child, drains buffered terminal
-output and closes the master once. A cancelled caller waits for the same cleanup
-as a second concurrent closer. The original terminal keeps its final published
-:class:`~libvt.frame.Frame`.
-If a waiter closes the last slave while handling a buffered frame,
-:attr:`~libvt.aio.PtySession.eof` reflects the peer EOF. A slave kept open by
-the caller remains usable after local close.
+Once constructed, the session owns the master and the child. You can control
+when it begins reading and how it finishes a write.
+
+* **Start reading.** To catch the first output, schedule
+  :meth:`~libvt.aio.PtySession.wait_for` before :meth:`~libvt.aio.PtySession.start`.
+  The first input operation also starts a prepared session.
+* **Drain a write.** With a zero write high-water mark,
+  :meth:`~libvt.aio.PtySession.drain` waits until the master accepts every queued byte.
+  The child can read those bytes later. If close abandons a suffix, the pending
+  drain raises :exc:`OSError` with ``errno.ECANCELED``.
+* **Close the session.** :meth:`~libvt.aio.PtySession.aclose` reaps the child,
+  drains buffered output and closes the master once. Concurrent or cancelled
+  callers wait for that cleanup. The terminal retains its final
+  :class:`~libvt.frame.Frame`.
+
+Closing the last slave while handling a buffered frame sets
+:attr:`~libvt.aio.PtySession.eof`. A caller that keeps a slave open can still
+use it after closing the session.
 
 Closing with ignored child signals on macOS
 --------------------------------------------
