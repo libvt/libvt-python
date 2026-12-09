@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 
+from libvt import Frame
 from libvt.contrib import tmux
 
 
@@ -331,7 +332,7 @@ def test_tiled_wrap_keeps_the_separator_at_its_own_column(
 
 def test_window_layout_owns_borders_for_missing_and_published_panes() -> None:
     """T-junctions survive missing panes and the active source is sampled once."""
-    from libvt import Frame, Terminal
+    from libvt import Terminal
 
     class Source:
         def __init__(self) -> None:
@@ -591,3 +592,86 @@ def test_capture_releases_source_buffers_on_success_and_failure() -> None:
     with pytest.raises(ValueError, match="incomplete"):
         take.parse(source)
     source.extend(b"released")
+
+
+@pytest.mark.parametrize(
+    ("field", "mode"),
+    [
+        ("keypad_cursor_flag", 1),
+        ("origin_flag", 6),
+        ("wrap_flag", 7),
+        ("cursor_visible", 25),
+        ("keypad_flag", 66),
+        ("mouse_standard_flag", 1000),
+        ("mouse_button_flag", 1002),
+        ("mouse_any_flag", 1003),
+        ("focus_events_flag", 1004),
+        ("mouse_sgr_flag", 1006),
+        ("bracketed_paste_flag", 2004),
+        ("synchronized", 2026),
+        ("insert_flag", 10004),
+    ],
+)
+def test_imported_mode_distinguishes_unknown_off_and_on(field: str, mode: int) -> None:
+    """Only a sampled Boolean or applicable private-mode list establishes a flag."""
+    base = {"cursor_x": 0, "cursor_y": 0}
+
+    def frame(value: str | int | None) -> Frame:
+        return tmux.decode_capture(
+            "A", rows=1, cols=3, metadata={**base, field: value}
+        ).frame
+
+    absent = tmux.decode_capture("A", rows=1, cols=3, metadata=base).frame
+    for invalid in (None, "", "unknown", -1, "-1", 2):
+        unknown = frame(invalid)
+        assert field in unknown.fidelity.unavailable and mode not in unknown.modes
+        assert unknown == absent
+    off, on = frame(False), frame(True)
+    assert absent != off and off != on
+    assert field not in off.fidelity.unavailable and mode not in off.modes
+    assert field not in on.fidelity.unavailable and mode in on.modes
+    assert frame("0") == off and frame("1") == on
+
+
+def test_private_mode_inventory_and_imported_snapshot_header() -> None:
+    """The legacy header distinguishes reported autowrap from unknown autowrap."""
+    from libvt.testing import serialize_vt_snapshot
+
+    def capture(meta: dict[str, str | int | list[int] | tuple[int, ...]]) -> Frame:
+        return tmux.decode_capture(
+            "A", rows=1, cols=3, metadata={"cursor_x": 0, "cursor_y": 0, **meta}
+        ).frame
+
+    for invalid in ("", "unknown", "-1", "7,?", [7, -1]):
+        source = capture({"private_modes": invalid})
+        assert {
+            "private_modes",
+            "wrap_flag",
+            "bracketed_paste_flag",
+        } <= source.fidelity.unavailable
+        assert 7 not in source.modes and "!DECAWM" not in serialize_vt_snapshot(source)
+    off = capture({"private_modes": ()})
+    assert not {"wrap_flag", "bracketed_paste_flag"}.intersection(
+        off.fidelity.unavailable
+    )
+    assert "insert_flag" in off.fidelity.unavailable
+    assert "!DECAWM" in serialize_vt_snapshot(off)
+    sampled = capture({"private_modes": "?7,2004", "bracketed_paste_flag": False})
+    assert 7 in sampled.modes and 2004 not in sampled.modes
+    assert not {"wrap_flag", "bracketed_paste_flag"}.intersection(
+        sampled.fidelity.unavailable
+    )
+    unknown_header = serialize_vt_snapshot(capture({})).splitlines()[0]
+    assert (
+        "?DECAWM" in unknown_header
+        and "alt=unknown" in unknown_header
+        and "vis=unknown" in unknown_header
+    )
+    known_header = serialize_vt_snapshot(
+        capture({"wrap_flag": 0, "cursor_flag": 0, "alternate_on": 0})
+    ).splitlines()[0]
+    assert (
+        "!DECAWM" in known_header
+        and "alt=False" in known_header
+        and "vis=False" in known_header
+    )

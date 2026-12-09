@@ -555,7 +555,10 @@ def _serialize(view: Region, include_cursor_shape: bool, include_styles: bool) -
     header = f"size={view.cols}x{view.rows}"
     if isinstance(view, Frame):
         labels = [label for mode, label in _MODE_LABELS.items() if mode in view.modes]
-        if 7 not in view.modes:
+        missing = view.fidelity.unavailable
+        if "wrap_flag" in missing:
+            labels.insert(0, "?DECAWM")
+        elif 7 not in view.modes:
             labels.insert(0, "!DECAWM")
         cur = view.cursor
         if cur is None:
@@ -568,8 +571,15 @@ def _serialize(view: Region, include_cursor_shape: bool, include_styles: bool) -
                 else ""
             )
             row, col = cur.position
-            header += f" cursor=({row},{col},vis={cur.visible}{shape})"
-        header += f" alt={view.buffer_kind == 'alternate'} modes=[{','.join(labels)}]"
+            visible = "unknown" if "cursor_visible" in missing else str(cur.visible)
+            header += f" cursor=({row},{col},vis={visible}{shape})"
+        alt = (
+            "unknown"
+            if "alternate_on" in missing
+            else str(view.buffer_kind == "alternate")
+        )
+        modes = "unknown" if "modes" in missing else f"[{','.join(labels)}]"
+        header += f" alt={alt} modes={modes}"
     else:
         header += " region=True"
     border = "─" * view.cols
