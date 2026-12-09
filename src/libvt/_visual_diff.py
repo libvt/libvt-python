@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from itertools import zip_longest
+from itertools import groupby, zip_longest
 
 from .config import UnicodeBehavior
 from .unicode import graphemes, width
@@ -15,6 +15,10 @@ from .unicode import graphemes, width
 type _Line = tuple[str | None, str | None, str]
 _BOX_TOP = re.compile(r"┌(─*)┐")
 _EMPTY_CELL = re.compile(r"cell (\d+),(\d+) width=0 role=(continuation|spacer)")
+_ROW_EXTENT = re.compile(r"row (\d+) used=(\d+) written=(\d+)")
+_UNWRITTEN = re.compile(r"unwritten (\d+),(\d+):(\d+)")
+_GOLDEN_STYLE = re.compile(r"style (\d+),(\d+):(\d+) (.+)")
+_GOLDEN_COLORS = re.compile(r"fg=(\S+) bg=(\S+)(?: (.*))?")
 _STYLE = re.compile(r"  r[0-9]+\[[0-9]+\.\.[0-9]+\]: .+")
 
 
@@ -60,8 +64,20 @@ class _Box:
     cols: int
     footer: tuple[str, ...]
     styles: tuple[str, ...]
+    cursor: str | None
     lengths: dict[int, tuple[int, ...]]
     empty: dict[int, dict[int, str]]
+    extents: dict[int, int]
+    gaps: dict[int, list[tuple[int, int]]]
+
+    def writing(self, y: int) -> bytearray:
+        """Read the recorded written bit for each display column."""
+        extent = self.extents.get(y, 0)
+        result = bytearray(self.cols)
+        result[:extent] = b"\x01" * extent
+        for start, stop in self.gaps.get(y, ()):
+            result[start:stop] = bytes(stop - start)
+        return result
 
     def cells(self, y: int) -> list[str] | None:
         text = self.rows[y][1:].rpartition("│")[0]
@@ -94,7 +110,7 @@ class _Box:
 def _read(lines: list[str]) -> _Box | None:
     if not lines:
         return None
-    published = bool(re.fullmatch(r"libvt-frame 1 \d+x\d+", lines[0]))
+    published = bool(re.fullmatch(r"libvt-frame [12] \d+x\d+", lines[0]))
     head = lines[0] if published or lines[0].startswith("size=") else None
     start = 1 if head is not None else 0
     if start >= len(lines) or not (top := _BOX_TOP.fullmatch(lines[start])):
@@ -113,7 +129,10 @@ def _read(lines: list[str]) -> _Box | None:
     footer = tuple(lines[end + 1 :])
     sizes: dict[int, tuple[int, ...]] = {}
     styles = []
+    cursor = None
     empty: dict[int, dict[int, str]] = {}
+    extents: dict[int, int] = {}
+    gaps: dict[int, list[tuple[int, int]]] = {}
     for line in footer:
         if published and (cell := _EMPTY_CELL.fullmatch(line)):
             y, x = int(cell[1]), int(cell[2])
@@ -122,8 +141,33 @@ def _read(lines: list[str]) -> _Box | None:
             ):
                 return None
             empty.setdefault(y, {})[x] = cell[3]
-        elif published and line.startswith("style "):
-            styles.append(line)
+        elif published and (extent := _ROW_EXTENT.fullmatch(line)):
+            y, used, written = map(int, extent.groups())
+            if not 0 <= y < len(rows) or not 0 <= written <= used <= cols:
+                return None
+            extents[y] = written
+        elif published and (gap := _UNWRITTEN.fullmatch(line)):
+            y, left, right = map(int, gap.groups())
+            if not 0 <= left < right < extents.get(y, 0):
+                return None
+            gaps.setdefault(y, []).append((left, right))
+        elif published and (style := _GOLDEN_STYLE.fullmatch(line)):
+            y, start, stop, description = style.groups()
+            if colors := _GOLDEN_COLORS.fullmatch(description):
+                fg, bg, rest = colors.groups()
+                parts = [rest] if rest else []
+                for name, token in (("fg", fg), ("bg", bg)):
+                    if token != "default":
+                        color = (
+                            f"idx({token[6:]})"
+                            if token.startswith("index:")
+                            else token.removeprefix("ansi:")
+                        )
+                        parts.append(f"{name}={color}")
+                description = " ".join(parts)
+            styles.append(f"r{y}[{start}..{stop}]: {description}")
+        elif published and line.startswith("cursor "):
+            cursor = line.removeprefix("cursor ")
         elif line == "styles:":
             continue
         elif _STYLE.fullmatch(line):
@@ -143,7 +187,20 @@ def _read(lines: list[str]) -> _Box | None:
                 return None
         elif not published:
             return None
-    return _Box(head, top[0], rows, bottom, cols, footer, tuple(styles), sizes, empty)
+    return _Box(
+        head,
+        top[0],
+        rows,
+        bottom,
+        cols,
+        footer,
+        tuple(styles),
+        cursor,
+        sizes,
+        empty,
+        extents,
+        gaps,
+    )
 
 
 def _sequence(old: Sequence[str], new: Sequence[str]) -> list[_Line]:
@@ -173,6 +230,10 @@ def _box_lines(before: _Box, after: _Box) -> tuple[list[str], list[_Line]]:
             summary.append(
                 f"header: {before.header or '(none)'} -> {after.header or '(none)'}"
             )
+    if before.cursor != after.cursor:
+        summary.append(
+            f"cursor: {before.cursor or '(omitted)'} -> {after.cursor or '(omitted)'}"
+        )
     pairs.append((before.border, after.border, ""))
     for y, (a, b) in enumerate(zip_longest(before.rows, after.rows)):
         guide = ""
@@ -203,6 +264,35 @@ def _box_lines(before: _Box, after: _Box) -> tuple[list[str], list[_Line]]:
                         + "".join("^" if changed else " " for changed in flags)
                         + "│"
                     )
+        if (
+            a is not None
+            and a == b
+            and before.cols == after.cols
+            and before.header is not None
+            and before.header.startswith("libvt-frame ")
+            and after.header is not None
+            and after.header.startswith("libvt-frame ")
+            and (
+                before.extents.get(y, 0) != after.extents.get(y, 0)
+                or before.gaps.get(y) != after.gaps.get(y)
+            )
+        ):
+            writing = zip(before.writing(y), after.writing(y), strict=True)
+            marks = []
+            left = 0
+            for (was_written, now_written), run in groupby(writing):
+                size = sum(1 for _ in run)
+                if was_written != now_written:
+                    change = (
+                        "written -> unwritten"
+                        if was_written
+                        else "unwritten -> written"
+                    )
+                    summary.append(f"row {y} cols {left}..{left + size}: {change}")
+                marks.append(("^" if was_written != now_written else " ") * size)
+                left += size
+            if not guide:
+                guide = "  │" + "".join(marks) + "│"
         pairs.append((a, b, guide))
     pairs.append((before.bottom, after.bottom, ""))
     pairs.extend(_sequence(before.footer, after.footer))

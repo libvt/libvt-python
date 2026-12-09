@@ -103,6 +103,35 @@ def test_variation_selectors_keep_the_stored_display_columns() -> None:
     assert "row 0 cols 2..3: 'A' -> 'B'" in format_vt_diff_lines(second, first)
 
 
+def test_syrupy_keeps_one_row_format_for_direct_nested_and_scrubbed_frames() -> None:
+    """A wide wrap spacer and written trailing blank survive all golden defaults."""
+    from libvt.testing import assert_box, format_screen_box, vt_screen
+
+    term = libvt.Terminal(rows=2, cols=4)
+    term.feed_text("\x1b[1;32mabc界Z ")
+    frame = term.frame
+    extension = VtSnapshotExtension()
+    picture = golden(frame).serialize()
+    assert (
+        extension.serialize(frame) == extension.serialize(vt_screen(frame)) == picture
+    )
+    nested = extension.serialize({"pane": frame})
+    assert picture in nested
+    scrub = VtSnapshotExtension.configure(scrubbers=[("Z", "X")])()
+    cleaned = scrub.serialize(frame)
+    assert cleaned in scrub.serialize({"pane": frame}) and cleaned.endswith(
+        picture.splitlines()[-1]
+    )
+    assert "unwritten " not in picture
+    assert "│abc │↪" in picture and "│界Z │" in picture
+    assert "row 1 used=4 written=4" in picture and "bold" in picture
+    assert "│界X │" in cleaned
+    box = format_screen_box(frame)
+    assert_box(frame, box)
+    assert "│abc │W" in box and "│界Z │" in box
+    assert "│界Z │" in serialize_vt_snapshot(frame)
+
+
 def test_failure_locates_stored_columns_after_mode_changes() -> None:
     """The width of an already printed glyph controls the next mismatch position."""
     from libvt.testing import assert_screen
@@ -319,3 +348,102 @@ def test_saved_golden_compares_complete_physical_cells(
     )
     assert summary in lines
     assert "  " + guide in lines
+
+
+def test_nested_golden_diff_names_cursor_and_styles_after_storage() -> None:
+    """A reader of saved frames can report the changed cursor and style intervals."""
+    from libvt.testing import vt_screen
+
+    old = libvt.Terminal(rows=1, cols=8)
+    old.feed(b"\x1b[32mHi")
+    new = libvt.Terminal(rows=1, cols=8)
+    new.feed(b"\x1b[31mBye")
+    writer = VtSnapshotExtension()
+    saved = writer.serialize({"pane": vt_screen(old)})
+    current = writer.serialize({"pane": vt_screen(new)})
+    lines = list(VtSnapshotExtension().diff_lines(current, saved))
+    assert lines[:3] == [
+        "[pane] cursor: 0,2 block visible -> 0,3 block visible",
+        "[pane] row 0 cols 0..3: 'Hi ' -> 'Bye'",
+        "[pane] styles: r0[0..2]: fg=green -> r0[0..3]: fg=red",
+    ]
+    assert "libvt-frame 2 1x8" in saved and "fg=ansi:green bg=default" in saved
+
+
+@pytest.mark.parametrize(
+    ("replacement", "width"),
+    [(None, 4), ("界", 2), ("語路海岸", 8)],
+)
+def test_versioned_goldens_keep_written_columns_after_substitution(
+    replacement: str | None, width: int
+) -> None:
+    """Moving a written blank changes each golden at the projected column."""
+    from libvt.testing import format_vt_diff_lines, vt_screen
+
+    def build(col: int) -> libvt.Frame:
+        term = libvt.Terminal(rows=1, cols=24)
+        term.feed(b"/tmp" + f"\x1b[{col}G \x1b[13G!\x1b[H".encode())
+        return term.frame
+
+    old, new = build(8), build(9)
+    assert old.lines == new.lines and old.cursor == new.cursor
+    assert old[0].text_used == new[0].text_used == 13
+    assert old[0, 7].written and not new[0, 7].written
+    assert not old[0, 8].written and new[0, 8].written
+    rules = (
+        [(pathlib.PurePosixPath("/tmp"), replacement)]
+        if replacement is not None
+        else []
+    )
+    plain = VtSnapshotExtension()
+    configured = VtSnapshotExtension.configure(scrubbers=rules)()
+    previous, current = configured.serialize(old), configured.serialize(new)
+    assert previous != current
+    assert previous == plain.serialize(vt_screen(old, scrubbers=rules))
+    if replacement is None:
+        assert (
+            previous == golden(old).serialize() and current == golden(new).serialize()
+        )
+        assert golden(old, mask=[re.compile("/tmp")]) != golden(
+            new, mask=[re.compile("/tmp")]
+        )
+    assert f"unwritten 0,{width}:{width + 3}" in previous.splitlines()
+    assert f"unwritten 0,{width}:{width + 4}" in current.splitlines()
+    before = configured.serialize({"pane": [old]})
+    after = configured.serialize({"pane": [new]})
+    assert previous in before and current in after and before != after
+    for line in (
+        f"row 0 cols {width + 3}..{width + 4}: written -> unwritten",
+        f"row 0 cols {width + 4}..{width + 5}: unwritten -> written",
+    ):
+        assert line in format_vt_diff_lines(current, previous)
+        assert any(
+            summary.endswith(line) for summary in configured.diff_lines(after, before)
+        )
+    assert configured.serialize(
+        vt_screen(old, include_styles=True)
+    ) == serialize_vt_snapshot(old, scrubbers=rules)
+    assert serialize_vt_snapshot(old, scrubbers=rules) == serialize_vt_snapshot(
+        new, scrubbers=rules
+    )
+
+
+def test_an_ambiguous_old_snapshot_requires_review_even_for_typed_spaces() -> None:
+    """The old writer used identical records for a jump and literal spaces."""
+    old = (
+        "libvt-frame 1 1x4\n┌────┐\n│A  B│\n└────┘\n"
+        "row 0 used=4 written=4\ncursor 0,3 block visible"
+    )
+    terminal = libvt.Terminal(rows=1, cols=4)
+    terminal.feed(b"A  B")
+    extension = VtSnapshotExtension()
+    typed = extension.serialize(terminal.frame)
+    assert typed == old.replace("libvt-frame 1", "libvt-frame 2")
+    assert "header: libvt-frame 1 1x4 -> libvt-frame 2 1x4" in list(
+        extension.diff_lines(typed, old)
+    )
+    terminal.reset()
+    terminal.feed(b"A\x1b[4GB")
+    skipped = extension.serialize(terminal.frame)
+    assert "unwritten 0,1:3" in skipped.splitlines()
+    assert skipped != typed

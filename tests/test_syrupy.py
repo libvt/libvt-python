@@ -182,7 +182,6 @@ def test_configure_pathlike_and_unhashable_scrubbers() -> None:
     term = Terminal(rows=3, cols=2 * max(map(len, lines)))
     term.feed_text("\r\n".join(lines))
     rendered = configured().serialize(term)
-    assert rendered == serialize_vt_snapshot(term, scrubbers=rules)
     assert "│work=<WORK>/run.log" in rendered
     assert "│win=<WTMP>/a.log" in rendered
     assert f"│uri={uri}/a.log" in rendered

@@ -45,6 +45,26 @@ def _printable(s: str) -> str:
     )
 
 
+def _box_parts(
+    row: Row, masks: tuple[re.Pattern[str], ...] = (), *, fill_spacers: bool = True
+) -> list[str]:
+    """Format each physical column, including padding before a wrapped wide glyph."""
+    ranges = [
+        (m.start(), m.end()) for rule in masks for m in rule.finditer(row.display_text)
+    ]
+    parts = []
+    offset = 0
+    cells = row.cells
+    for col, cell in enumerate(cells):
+        raw = _display_glyph(cells, col) if fill_spacers else cell.text
+        if raw and any(a < offset + len(raw) and offset < b for a, b in ranges):
+            parts.append("·" * (cell.width or 1))
+        else:
+            parts.append(_printable(raw))
+        offset += len(raw)
+    return parts
+
+
 def path_mask(value: str | pathlib.PurePath) -> re.Pattern[str]:
     """Match a literal path in native or slash-normalized terminal output."""
     s = str(value)
@@ -234,29 +254,36 @@ def golden(
     colors: str = "tokens",
 ) -> Golden:
     """Capture styled cells with optional display masks and cursor metadata."""
-    f = _one(actual)
+    return _golden(_one(actual), tuple(mask), include_cursor, colors)
+
+
+def _golden(
+    f: Region,
+    masks: tuple[re.Pattern[str], ...],
+    include_cursor: bool,
+    colors: str,
+    *,
+    fill_spacers: bool = True,
+    legacy: bool = False,
+) -> Golden:
     if colors not in ("tokens", "resolved"):
         msg = "unknown color representation"
         raise ValueError(msg)
-    masks = tuple(mask)
-    lines = [f"libvt-frame 1 {f.rows}x{f.cols}", "┌" + "─" * f.cols + "┐"]
+    version = 1 if legacy else 2
+    lines = [f"libvt-frame {version} {f.rows}x{f.cols}", "┌" + "─" * f.cols + "┐"]
     details = []
     maps = {}
     for y, row in enumerate(f.grid):
-        raw = row.display_text
-        ranges = [(m.start(), m.end()) for p in masks for m in p.finditer(raw)]
-        offset = 0
-        display = []
+        display = _box_parts(row, masks, fill_spacers=fill_spacers)
         empty = {}
-        cells = row.cells
-        for x, c in enumerate(cells):
-            glyph = _display_glyph(cells, x)
-            length = len(glyph)
-            hidden = length > 0 and any(
-                left < offset + length and offset < right for left, right in ranges
-            )
-            display.append("·" * (c.width or 1) if hidden else _printable(glyph))
-            offset += length
+        gaps = []
+        gap = None
+        for x, c in enumerate(row):
+            if not c.written and gap is None:
+                gap = x
+            elif c.written and gap is not None:
+                gaps.append((gap, x))
+                gap = None
             if c.width == 0:
                 empty[x] = c.role
             if c.width != 1:
@@ -272,6 +299,8 @@ def golden(
             maps[y] = sizes
         if row.used or row.text_used:
             details.append(f"row {y} used={row.used} written={row.text_used}")
+            if not legacy:
+                details.extend(f"unwritten {y},{a}:{b}" for a, b in gaps)
         for run in row.runs:
             s = run.style
             flags = [
@@ -341,7 +370,7 @@ def format_screen_box(
     for row in view.grid[:height]:
         part = row[:width_]
         lines.append(
-            "│" + _printable(part.display_text) + "│" + ("W" if row.wrapped else "")
+            "│" + "".join(_box_parts(part)) + "│" + ("W" if row.wrapped else "")
         )
     return "\n".join([*lines, "└" + border + "┘"])
 
@@ -548,8 +577,7 @@ def _serialize(view: Region, include_cursor_shape: bool, include_styles: bool) -
     styles: list[str] = []
     maps: dict[int, list[int]] = {}
     for y, row in enumerate(view.grid):
-        cells = row.cells
-        parts = [_printable(_display_glyph(cells, col)) for col in range(len(cells))]
+        parts = _box_parts(row)
         text = "".join(parts)
         mark = "W" if isinstance(view, Frame) and row.wrapped else ""
         lines.append("│" + text + "│" + mark)

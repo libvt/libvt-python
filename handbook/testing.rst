@@ -11,6 +11,10 @@ compares an outer box by display columns. An application's own borders remain
 literal interior cells. ``golden`` stores row contents, style spans, width
 roles and optional cursor. A mask uses display-width-preserving placeholders
 on matched glyphs. ``path_mask`` accepts POSIX and Windows path spellings.
+The versioned row stores its written extent and the half-open ranges of
+unwritten columns before that extent. A scrubber that shortens a path also
+moves the ranges for subsequent cells into their new display columns.
+
 A changed golden names the half-open column range of the complete glyph.
 Replacing a two-column glyph at column 1 reports ``cols 1..3`` and marks
 both columns in the guide.
