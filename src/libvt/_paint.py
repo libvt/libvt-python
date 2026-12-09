@@ -203,7 +203,7 @@ def _cursor_controls(cursor: Cursor, previous: Cursor | None = None) -> str:
 
 
 class _VtPainter:
-    def __init__(self, frame: Frame) -> None:
+    def __init__(self, frame: Frame, *, incremental: bool = False) -> None:
         self.pen = Style()
         self.link: Hyperlink | None = None
         self.protected = False
@@ -223,6 +223,9 @@ class _VtPainter:
                 '\x1b[0m\x1b[0"q\x1b]8;;\x1b\\'
             )
         ]
+        if incremental:
+            self.out.append("\x1b[?2027" + ("h" if self.clustering else "l"))
+            return
         self.out.append("\x1b[2J")
         if frame.cols == 132 and 3 in frame.modes:
             self.out.append("\x1b[?40;3h")

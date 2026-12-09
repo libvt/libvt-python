@@ -34,9 +34,17 @@ names the tested subset. From the source distribution root, run the
    $ node companions/port.mjs companions/fixtures/streamed-wide-reply.json
 
 The :download:`streamed fixture <../../companions/fixtures/streamed-wide-reply.json>`
-splits UTF-8 and a device query across feeds. The checker compares cells,
-widths, bold columns, cursor and reply bytes during whole and fragmented
-delivery. It also checks a deliberately wrong expectation.
+splits UTF-8 and a device query across feeds. The checker compares physical line text, first-row widths and bold columns,
+cursor position and reply bytes across whole and fragmented feeds. It also
+rejects deliberate cursor and style mismatches.
+
+The :download:`erase fixture <../../companions/fixtures/erase-unwritten-gap.json>`
+leaves two different lines. Erasing a letter after a cursor skip exposes
+an empty line. Erasing the same letter after three typed spaces preserves
+those spaces. The :download:`wide wrap fixture <../../companions/fixtures/erase-wrapped-head.json>`
+checks that erasing the glyph also retires the spacer on the preceding row.
+The result exposes written extent through line text. Cell-level written
+flags, hyperlinks and soft-wrap flags lie outside this wire format.
 
 The ESM API accepts ``Uint8Array`` in ``Terminal.feed`` and returns the
 selected observations from ``result(widthCount)``. The manifest names the

@@ -17,6 +17,12 @@ Read and emulate a terminal
 
       Read immutable rows, geometry, cursor and history.
 
+   .. grid-item-card:: Compose panes
+      :link: surface
+      :link-type: doc
+
+      Send a clipped frame to a display and repaint a changed pane.
+
    .. grid-item-card:: Terminal emulation
       :link: terminal/index
       :link-type: doc

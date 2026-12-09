@@ -298,6 +298,7 @@ def test_visible_guide_blocks_run_in_a_fresh_namespace(reference_site: Path) -> 
         *(reference_site / route / "index.html" for route in page_examples),
         *(reference_site / route / "index.html" for route in member_examples),
         reference_site / "api/frames/index.html",
+        reference_site / "api/surface/index.html",
         reference_site / "api/module-paths/index.html",
         reference_site / "api/index.html",
         reference_site / "api/style/rgb/index.html",
@@ -322,6 +323,7 @@ def test_visible_guide_blocks_run_in_a_fresh_namespace(reference_site: Path) -> 
                 assert outcome.failed == 0, route
                 examples[route] = examples.get(route, 0) + 1
     assert authored <= examples.keys() | executable_files
+    assert examples["api/surface"] >= 2
     for name in ("buffers", "callbacks", "coordinates", "input", "shell"):
         assert examples[f"topics/{name}"] >= 1
     for route, members in member_examples.items():
