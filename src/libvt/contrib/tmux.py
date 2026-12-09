@@ -64,11 +64,26 @@ __all__ = [
     "unescape_tmux_control_output",
 ]
 
+_MODE_FIELD = {mode: name for name, mode in _MODE_FLAGS}
+_MODE_FIELD.update(dict.fromkeys(_ALTERNATE_MODES, "alternate_on"))
+
 _IMPORTED = Fidelity(
     False,
     False,
     False,
-    frozenset(("utf8_prefix", "soft_wraps", "keyboard", "history", "cursor_position")),
+    frozenset(
+        (
+            "utf8_prefix",
+            "soft_wraps",
+            "keyboard",
+            "history",
+            "cursor_position",
+            "cursor_shape",
+            "cursor_blinking",
+            "private_modes",
+            *_MODE_FIELD.values(),
+        )
+    ),
 )
 
 
@@ -228,6 +243,12 @@ class ControlParser:
         return ControlEvent(kind, pane, rest, truncated=truncated)
 
 
+def _confirmed(fidelity: Fidelity, name: str) -> Fidelity:
+    if name not in fidelity.unavailable:
+        return fidelity
+    return dataclasses.replace(fidelity, unavailable=fidelity.unavailable - {name})
+
+
 class _PaneTerminal(Terminal):
     _primary_fidelity = _IMPORTED
     _alternate_fidelity = _IMPORTED
@@ -263,7 +284,7 @@ class _PaneTerminal(Terminal):
         if "modify_other_keys" not in frame.fidelity.unavailable:
             self._g.modify_other_keys = _num(meta.get("modify_other_keys")) or 0
         self._modes.difference_update(
-            mode for name, mode in _MODE_FLAGS if _num(meta.get(name)) is not None
+            mode for name, mode in _MODE_FLAGS if name not in frame.fidelity.unavailable
         )
         self._modes.update(frame.modes)
         self._tracking = next(iter(frame.modes & _MOUSE_TRACKING), 0)
@@ -291,6 +312,10 @@ class _PaneTerminal(Terminal):
             self._mode(2026, True)
 
     def _mode(self, n: int, enabled: bool) -> None:
+        field = _MODE_FIELD.get(n)
+        if field is not None:
+            self._primary_fidelity = _confirmed(self._primary_fidelity, field)
+            self._alternate_fidelity = _confirmed(self._alternate_fidelity, field)
         if n in _ALTERNATE_MODES and enabled and not self._alt:
             known = {"alternate_on", "soft_wraps", "history"}
             if not self._config.profile.screen.preserve_alternate_cursor:
@@ -315,6 +340,9 @@ class _PaneTerminal(Terminal):
         return dataclasses.replace(
             frame,
             fidelity=fidelity,
+            modes=frame.modes.difference(
+                mode for name, mode in _MODE_FLAGS if name in fidelity.unavailable
+            ),
             input_state=None,
             cursor=None if "cursor_position" in fidelity.unavailable else frame.cursor,
         )
