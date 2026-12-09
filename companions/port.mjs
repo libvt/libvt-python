@@ -34,6 +34,19 @@ export class Terminal {
     this.anchor = null;
   }
 
+  clearPreviousSpacer() {
+    const previous = this.grid[this.row - 1];
+    if (previous?.at(-1).role === "spacer") previous[this.cols - 1] = this.blankCell();
+  }
+
+  clearWrappedHead() {
+    const next = this.grid[this.row + 1];
+    if (this.grid[this.row].at(-1).role === "spacer" && next?.[0].role === "wide") {
+      next[0] = this.blankCell();
+      next[1] = this.blankCell();
+    }
+  }
+
   print(text) {
     for (let ch of text) {
       const cp = ch.codePointAt(0);
@@ -46,8 +59,10 @@ export class Terminal {
         ch = "�";
         width = 1;
       }
+      let madeSpacer = false;
       if (this.wrap || this.col + width > this.cols) {
         if (!this.wrap && width === 2) {
+          madeSpacer = true;
           this.grid[this.row][this.col] = {
             text: "", width: 0, role: "spacer", bold: false, written: true,
           };
@@ -56,7 +71,13 @@ export class Terminal {
         this.linefeed();
       }
       const row = this.grid[this.row];
-      if (row[this.col].role === "continuation") {
+      const first = row[this.col];
+      if (!madeSpacer && ((this.col === 0 && first.role === "wide") ||
+                          (this.col === 1 && first.role === "continuation"))) {
+        this.clearPreviousSpacer();
+      }
+      if (this.col + width === this.cols) this.clearWrappedHead();
+      if (first.role === "continuation") {
         row[this.col - 1] = this.blankCell(row[this.col - 1].bold, true);
       }
       if (row[this.col + width]?.role === "continuation") {
@@ -84,6 +105,8 @@ export class Terminal {
     let end = mode === 1 ? this.col + 1 : this.cols;
     if (row[start].role === "continuation") start--;
     if (row[end]?.role === "continuation") end++;
+    if (start === 0) this.clearPreviousSpacer();
+    if (end === this.cols) this.clearWrappedHead();
     for (let col = start; col < end; col++) row[col] = this.blankCell();
     this.anchor = null;
     this.wrap = false;

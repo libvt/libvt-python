@@ -1,7 +1,7 @@
 # Core
 
-Terminal emulation, published frames, scrollback observation, styles,
-graphics and Unicode text handling.
+Terminal emulation, published frames, scrollback observation, pane composition,
+styles, graphics and Unicode text handling.
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
@@ -25,6 +25,13 @@ graphics and Unicode text handling.
 :link-type: doc
 
 `libvt.observation` — wait on bounded frame streams and keep scrollback views.
+:::
+
+:::{grid-item-card} Surface & Diffs
+:link: surface
+:link-type: doc
+
+`libvt.surface` — compose clipped pane frames and emit minimal VT updates.
 :::
 
 :::{grid-item-card} Styles & Colors
@@ -56,6 +63,7 @@ graphics and Unicode text handling.
 terminal/index
 frames
 observation/index
+surface
 style/index
 graphics/index
 unicode/index

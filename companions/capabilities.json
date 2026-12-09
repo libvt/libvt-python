@@ -7,7 +7,7 @@
     "encoding": "UTF-8",
     "observation": "after the last input chunk",
     "coordinates": "zero-based display cells",
-    "width": "ASCII 1, CJK Unified Ideographs 2, U+0300–U+036F 0",
+    "width": "ASCII 1, CJK Unified Ideographs 2, U+0300\u2013U+036F 0",
     "style": "plain initially; first-row bold columns count leading cells",
     "schedules": [
       "as specified",
@@ -30,7 +30,9 @@
         "tests/styled-wide-cursor-reply-v1.json",
         "companions/fixtures/position-and-wide.json",
         "companions/fixtures/half-wide-pen.json",
-        "companions/fixtures/wide-margin-and-mark.json"
+        "companions/fixtures/wide-margin-and-mark.json",
+        "companions/fixtures/erase-wrapped-head.json",
+        "companions/fixtures/erase-wrapped-spacer.json"
       ]
     },
     {
@@ -71,6 +73,14 @@
       "id": "carriage-return-line-feed-scroll",
       "fixtures": [
         "companions/fixtures/cr-lf-scroll.json"
+      ]
+    },
+    {
+      "id": "erase-to-margin-and-whole-line",
+      "fixtures": [
+        "companions/fixtures/erase-wrapped-head.json",
+        "companions/fixtures/erase-wrapped-spacer.json",
+        "companions/fixtures/erase-unwritten-gap.json"
       ]
     }
   ]
