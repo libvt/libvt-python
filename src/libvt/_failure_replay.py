@@ -10,7 +10,7 @@ from .config import Config
 from .errors import CheckpointError
 from .frame import Frame, Position, Region, Size
 from .terminal import Terminal
-from .testing import _printable, golden, serialize_vt_snapshot
+from .testing import _golden, _printable, serialize_vt_snapshot
 
 _MAX_CELLS = 100_000
 _MAX_INPUT = 1_048_576
@@ -259,14 +259,19 @@ class AssertionView(t.NamedTuple):
     digest: bytes
 
     @staticmethod
-    def _digest(view: Region) -> bytes:
+    def _digest(
+        view: Region, *, legacy: bool = False, fill_spacers: bool = True
+    ) -> bytes:
         cursor = view.cursor
         extra = (
             view.lines,
             (cursor.blinking, cursor.pending_wrap) if cursor else None,
             tuple(sorted(view.modes)) if isinstance(view, Frame) else None,
         )
-        h = hashlib.sha256(golden(view, colors="resolved").serialize().encode())
+        picture = _golden(
+            view, (), True, "resolved", fill_spacers=fill_spacers, legacy=legacy
+        )
+        h = hashlib.sha256(picture.serialize().encode())
         h.update(repr(extra).encode())
         return h.digest()
 
@@ -341,4 +346,8 @@ class AssertionView(t.NamedTuple):
         for region in regions:
             if self._digest(region) == self.digest:
                 return region.text, 0
+            # Version one omitted gaps. Early writers also omitted wrap padding.
+            for fill in (True, False):
+                if self._digest(region, legacy=True, fill_spacers=fill) == self.digest:
+                    return region.text, 0
         return "Replayed frame differs from the artifact\n" + regions[0].text, 1

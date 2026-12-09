@@ -18,7 +18,7 @@ from syrupy.terminal import received_style, snapshot_style
 from .._presentation import ScrubberSpec, _Rule, compile_rules
 from .._visual_diff import format_vt_diff_lines
 from ..frame import Region
-from ..testing import Golden, VtScreenView, _serialize_view, golden
+from ..testing import Golden, VtScreenView, _prepared, _serialize_view, golden
 
 if t.TYPE_CHECKING:
     from syrupy.types import PropertyFilter, PropertyMatcher, PropertyPath
@@ -194,16 +194,24 @@ class VtSnapshotExtension(AmberSnapshotExtension):
         rules = compile_rules(scrubbers)
         return cls if rules == cls._scrubbers else _configured(cls, rules)
 
-    def _picture(self, value: object, *, nested: bool) -> str | None:
+    def _picture(self, value: object) -> str | None:
         if isinstance(value, Golden):
             return value.serialize()
         if isinstance(value, VtScreenView):
-            return _serialize_view(value, self._scrubbers)
-        region = _region(value)
-        if region is None:
-            return None
-        if self._scrubbers or nested:
-            return _serialize_view(region, self._scrubbers)
+            if (
+                value.diff is not None
+                or value.include_styles is not None
+                or value.include_cursor_shape is not None
+            ):
+                return _serialize_view(value, self._scrubbers)
+            region = _prepared(
+                value.target, value.region, self._scrubbers + value._rules
+            )
+        else:
+            source = _region(value)
+            if source is None:
+                return None
+            region = _prepared(source, None, self._scrubbers)
         return golden(region).serialize()
 
     def serialize(
@@ -236,7 +244,7 @@ class VtSnapshotExtension(AmberSnapshotExtension):
             value = apply(data, path) if apply is not None else data
             if not path and data is not root:
                 return value
-            picture = self._picture(value, nested=bool(path))
+            picture = self._picture(value)
             if picture is None:
                 return value
             if not path:
@@ -312,7 +320,7 @@ class VtSnapshotExtension(AmberSnapshotExtension):
             prefix = "".join(f"[{key}]" for key in path)
             indent = "  " * (len(path) + 1)
             for line in differences(after.get(path, ""), before.get(path, "")):
-                if line.startswith(("row ", "styles:", "header:")):
+                if line.startswith(("row ", "styles:", "header:", "cursor:")):
                     yield prefix + " " + line
                 elif line.startswith(("- ", "+ ", "  ")):
                     yield line[:2] + indent + line[2:]
