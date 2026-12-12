@@ -144,7 +144,7 @@ an attached client. Each pane keeps its own `OSC 8` identifiers.
 Replace `assert_screen_box` with {func}`~libvt.testing.assert_box` and
 include soft-wrap markers in the expected box. Use
 `assert term.frame == vt_snapshot` to compare the published cells. Direct
-frame comparisons use a `libvt-frame 1` header. Use
+frame comparisons use a `libvt-frame 2` header. Use
 {func}`~libvt.testing.vt_screen` for an explicit `size=` box. Regenerate
 changed and nested Amber files with `pytest --snapshot-update`, inspect
 the row, style and cursor changes and run `pytest` again.
@@ -158,6 +158,55 @@ The journal keeps original bytes, initial state and host permissions.
 A recording covers one `with` block. Mark a transient frame before an
 ordinary assertion if you need to replay it after subsequent output.
 See {doc}`failure replay <topics/failure-replay>`.
+
+### Saved displays and terminal state (#243)
+
+#### Choose what an assertion compares
+
+Pass a frame to `vt_snapshot` to compare the published cells, written
+spaces, styles and cursor. The same format applies to nested and scrubbed
+frames. Explicit gap records in earlier snapshots can still be compared.
+If an older row records only its extent, review where it contains typed
+spaces before accepting a new baseline.
+
+Pass the terminal itself to compare the active buffer and selected modes
+such as bracketed paste. For keyboard protocol settings, check
+`term.frame.input_state` directly.
+Use `vt_screen(frame, include_styles=True)` to keep an existing `size=`
+box for a frame. Set defaults on `VtSnapshotExtension.configure()` or
+override them for one capture with `vt_screen()`. See
+{doc}`visual snapshots <topics/visual-snapshots>`.
+
+#### Update path rules
+
+Replace `mask=[path_mask(path)]` with `mask=[path]` for a
+`pathlib.PurePath`. A string still means a regular expression. A shorter
+replacement can free wrapped rows and move later text and the cursor up.
+Windows paths match regardless of case or separator. A suffix such as
+`<TMP>\app.log` becomes `<TMP>/app.log`. A rule for `/tmp`, `/etc` or
+`/var` also matches its `/private` spelling. Review these changes in
+`pytest --snapshot-update` output and rerun without the flag.
+
+#### Read existing recordings
+
+Upgrade readers before producing format 2 checkpoints or journals.
+`Checkpoint.load(path).save(copy)` keeps the original format.
+A fresh checkpoint taken from the resumed terminal uses format 2.
+The replay command can still verify earlier saved displays.
+For the current document and header, see the
+{doc}`checkpoint format <topics/checkpoint-format>`.
+
+#### Retry a condition after a failure
+
+After a timeout, end of stream, predicate error or cancelled async wait,
+the next wait on an open, continuous observer sees the newest publication
+the failed wait examined. Older publications it read stay consumed.
+`wait_for_appearance()` compares that publication with its predecessor.
+A closed observer or a gap ends continuity.
+
+Inspect `WaitTimeout.timeout` for the caller's deadline in seconds. It can
+be `None` for a failure without a deadline. `RunTimeout.timeout` always
+holds the command deadline. See {doc}`session waits <topics/session-waits>`.
 
 ## libvt 0.0.1a6 (2026-12-05)
 
