@@ -68,6 +68,23 @@ def test_process_ack_and_rejected_resize() -> None:
         assert b"ACK:enip" in p.capture().raw_tail
 
 
+def test_a_session_wait_survives_a_wide_screen_with_full_scrollback() -> None:
+    """The private observer behind a wait is not ended by scrollback it shares."""
+    program = (
+        "import sys\n"
+        "for i in range(2200):\n"
+        "    print('line', i)\n"
+        "print('READY', flush=True)\n"
+        "input()\n"
+        "print('DONE', flush=True)\n"
+        "input()\n"
+    )
+    with vt.spawn([sys.executable, "-u", "-c", program], rows=24, cols=250) as p:
+        p.wait_for("READY", timeout=10)
+        p.send_line("go")
+        p.wait_for("DONE", timeout=10)
+
+
 @pytest.mark.skipif(
     os.name != "posix", reason="POSIX descendant owns an inherited slave"
 )

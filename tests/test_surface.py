@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
-from libvt import Terminal
-from libvt.frame import Cell, Position, Rect
-from libvt.style import Style
+from libvt import Config, Terminal
+from libvt.frame import Cell, Frame, Position, Rect, Row
+from libvt.style import AnsiColor, Style
 from libvt.surface import Surface, diff_vt
 
 
@@ -535,3 +537,156 @@ def test_inserting_at_the_next_row_keeps_the_previous_wide_spacer(
             assert replica.frame is before
     assert replica.frame.grid == target.grid
     assert replica.frame.cursor == target.cursor
+
+
+def test_wrapped_glyph_at_a_pane_edge_leaves_the_next_pane_in_place() -> None:
+    """A spacer copied into a composed row reads and replays as a blank."""
+    left = Terminal(rows=2, cols=4)
+    left.feed_text("abc\x1b[44m界")
+    spacer = left.frame[0, 3]
+    assert spacer.role == "spacer" and spacer.style.bg == AnsiColor.BLUE
+    right = Terminal(rows=2, cols=4)
+    right.feed(b"XYZW")
+    bar = Terminal(rows=2, cols=1)
+    bar.feed_text("│\r\n│")
+    surface = Surface(2, 9)
+    surface.blit(left.frame, Position(0, 0))
+    surface.blit(dataclasses.replace(bar.frame, cursor=None), Position(0, 4))
+    surface.blit(right.frame, Position(0, 5))
+    first = surface.to_frame()
+    assert first[0, 3] == Cell(style=Style(bg=AnsiColor.BLUE))
+    assert "".join(c.text for c in first[0]) == "abc │XYZW"
+    assert first[1, 0].width == 2
+    receiver = Terminal(rows=2, cols=9, config=Config(scrollback=0))
+    receiver.feed(diff_vt(None, first))
+    assert receiver.frame.grid == first.grid
+    right.feed(b"\x1b[1;1Hxy")
+    surface.blit(right.frame, Position(0, 5))
+    second = surface.to_frame()
+    receiver.feed(diff_vt(first, second))
+    assert receiver.frame.grid == second.grid
+
+
+def test_a_full_width_wrap_replays_until_the_surface_cuts_off_its_next_row() -> None:
+    """A spacer head stays while a row below can continue it, else it is a blank."""
+    pane = Terminal(rows=3, cols=5)
+    pane.feed_text("abcd界XY")
+    assert pane.frame[0].wrapped and pane.frame[0, 4].role == "spacer"
+    tall, short = Surface(3, 5), Surface(1, 5)
+    tall.blit(pane.frame)
+    short.blit(pane.frame)
+    kept, cut = tall.to_frame(), short.to_frame()
+    assert kept[0].wrapped and kept[0, 4].role == "spacer"
+    assert not cut[0].wrapped and cut[0, 4] == Cell()
+    for frame in (kept, cut):
+        receiver = Terminal(rows=frame.rows, cols=5, config=Config(scrollback=0))
+        receiver.feed(diff_vt(None, frame))
+        assert receiver.frame.grid == frame.grid
+
+
+def _hand_built(*cells: Cell) -> Frame:
+    """Build a one-row frame of cells that a terminal never produces together."""
+    base = Terminal(rows=1, cols=len(cells)).frame
+    return dataclasses.replace(base, grid=(Row(cells),), cursor=None)
+
+
+def _text(text: str) -> tuple[Cell, ...]:
+    return tuple(Cell(c, 1, "normal", Style(), written=True) for c in text)
+
+
+_SPACER = Cell("", 0, "spacer", Style(bg=AnsiColor.RED), written=True)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # full repaint of a row with a spacer in the middle
+        (None, (*_text("ab"), _SPACER, *_text("cd"))),
+        # one changed interval that covers the spacer and the glyph after it
+        (_text("abxcd"), (*_text("ab"), _SPACER, *_text("Xd"))),
+        # a row with less text than before is rebuilt from the left edge
+        (_text("abcdefg"), (*_text("ab"), _SPACER, *_text("X"), *_text("  "), Cell())),
+        # the last column of a row that no wrap continues
+        (None, (*_text("abc"), _SPACER)),
+        (_text("abcde"), (*_text("abcd"), _SPACER)),
+    ],
+    ids=["full", "interval", "rebuild", "full-last-column", "interval-last-column"],
+)
+def test_vt_paints_a_spacer_that_is_not_a_wrap_head_as_a_blank(
+    before: tuple[Cell, ...] | None, after: tuple[Cell, ...]
+) -> None:
+    """A width-zero cell occupies one column, so no later cell moves."""
+    target = _hand_built(*after)
+    receiver = Terminal(rows=1, cols=len(after), config=Config(scrollback=0))
+    prior = None
+    if before is not None:
+        prior = _hand_built(*before)
+        receiver.feed(diff_vt(None, prior))
+        assert receiver.frame.grid == prior.grid
+    receiver.feed(diff_vt(prior, target))
+    shown = tuple(
+        Cell(style=Style(bg=c.style.bg)) if c.role == "spacer" else c for c in after
+    )
+    assert receiver.frame.grid[0].cells == shown
+
+
+_ODD_PANE = "\x1b[?69h\x1b[1;4s\x1b[1;5H世\x1b[1;6H字\x1b[1;1Hgcc❤️"
+
+
+def _odd_pane() -> Frame:
+    """Return a terminal frame whose first row ends in a wide glyph and a spacer."""
+    pane = Terminal(rows=2, cols=6)
+    pane.feed_text(_ODD_PANE)
+    row = pane.frame.grid[0]
+    assert (row[4].width, row[5].role, row.wrapped) == (2, "spacer", False)
+    return pane.frame
+
+
+def _replayed(first: Frame | None, second: Frame) -> Frame:
+    receiver = Terminal(rows=second.rows, cols=second.cols, config=Config(scrollback=0))
+    if first is not None:
+        receiver.feed(diff_vt(None, first))
+    receiver.feed(diff_vt(first, second))
+    return receiver.frame
+
+
+def test_blit_keeps_a_wide_glyph_and_its_spacer_together() -> None:
+    """A copy holds both halves of the glyph or neither, whatever it overwrites."""
+    pane = _odd_pane()
+    surface = Surface(2, 9)
+    surface.blit(pane, Position(0, 2))
+    kept = surface.to_frame()
+    assert (kept[0, 6].width, kept[0, 7].role) == (2, "spacer")
+    assert _replayed(None, kept).lines == kept.lines == ("  gcc 世", "  ❤️")
+    whole = Surface(2, 6)
+    whole.blit(pane)
+    assert _replayed(None, whole.to_frame()).lines == pane.lines
+    for cut, erased_at in ((Rect(0, 0, 2, 5), 6), (Rect(0, 5, 2, 1), 7)):
+        part = Surface(2, 9)
+        part.blit(pane, Position(0, 2), cut)
+        row = part.to_frame()[0]
+        assert not any(c.width == 2 or c.role == "spacer" for c in row)
+        assert row[erased_at] == Cell()
+    narrow = Terminal(rows=2, cols=1)
+    narrow.feed(b"x")
+    for col in (6, 7):
+        surface = Surface(2, 9)
+        surface.blit(pane, Position(0, 2))
+        surface.blit(narrow.frame, Position(0, col))
+        row = surface.to_frame()[0]
+        assert not any(c.width == 2 or c.role == "spacer" for c in row)
+        assert row[col].text == "x"
+
+
+def test_blit_keeps_a_wrapped_wide_glyph_whole_on_the_bottom_row() -> None:
+    """The bottom row loses its wrap but not the second half of its last glyph."""
+    pane = Terminal(rows=2, cols=6)
+    pane.feed_text("\x1b[?69h\x1b[1;4s\x1b[1;5H世\x1b[1;6H字")
+    row = pane.frame.grid[0]
+    assert row.wrapped and (row[4].width, row[5].role) == (2, "spacer")
+    surface = Surface(1, 6)
+    surface.blit(pane.frame)
+    composite = surface.to_frame()
+    assert not composite[0].wrapped
+    assert (composite[0, 4].width, composite[0, 5].role) == (2, "spacer")
+    assert _replayed(None, composite).lines == composite.lines == ("    世",)
