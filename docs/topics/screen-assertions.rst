@@ -18,6 +18,28 @@ Assert a wrapped row
 ``W`` marks a soft-wrapped row. A wide glyph in the interior occupies two
 columns. Borders drawn by the application remain ordinary interior cells.
 
+Compare two captured frames
+---------------------------
+
+In pytest, use ``assert before == after`` to compare two frames, regions
+or goldens. The failure names the first differing cells by row and
+column. It includes their styles and a boxed diff. A change outside the
+cells, such as a new title, appears by field name.
+
+>>> from libvt import Terminal
+>>> term = Terminal(rows=1, cols=6)
+>>> term.feed(b"ready")
+>>> before = term.frame
+>>> term.feed(b"\r\x1b[31mready")
+>>> before.lines == term.frame.lines
+True
+>>> before == term.frame
+False
+
+To compare only the text, pass the expected rows to
+:func:`~libvt.testing.assert_screen`. To check a saved reference, see
+:doc:`visual-snapshots`.
+
 Read the first difference
 -------------------------
 

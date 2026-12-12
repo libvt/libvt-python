@@ -126,7 +126,9 @@ class AsyncObserver:
                 try:
                     f = await self._next(deadline, scan)
                 except (WaitTimeout, EndOfStream) as error:
-                    error.condition = condition
+                    error._awaiting(
+                        condition, timeout, appearance=start == "appearance"
+                    )
                     raise
                 hit = self._o._matches(f, condition)
                 if hit and (start != "appearance" or not previous):
@@ -263,7 +265,7 @@ class _AsyncHandle:
                     pass
             if deadline is not None and time.monotonic() >= deadline:
                 msg = "close"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
 
     async def wait_eof(self, *, timeout: float | None = None) -> Frame:
@@ -277,7 +279,7 @@ class _AsyncHandle:
         while self._owner._reason == "open":
             if end is not None and time.monotonic() >= end:
                 msg = "eof"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
         return self._owner.wait_eof(timeout=0)
 
@@ -376,7 +378,7 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
                 if p._drained(target):
                     return
                 if end is not None and time.monotonic() >= end:
-                    raise p._drain_timeout()
+                    raise p._drain_timeout(timeout)
             await asyncio.sleep(0.002)
 
     async def set_theme(self, theme: Theme) -> None:
@@ -400,12 +402,13 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
         end = _deadline(timeout)
         while True:
             with self._process._cv:
-                if (
-                    self._process._exit_notified
-                    or self._process._child_error
-                    or (end is not None and time.monotonic() >= end)
-                ):
+                if self._process._exit_notified or self._process._child_error:
                     return self._process.wait_exit(timeout=0)
+                if end is not None and time.monotonic() >= end:
+                    phase = "exit"
+                    raise WaitTimeout(
+                        phase, self.frame, self.capture(), timeout=timeout
+                    )
             await asyncio.sleep(0.002)
 
     async def terminate(self) -> None:
@@ -592,7 +595,9 @@ class AsyncReadSession(_AsyncHandle):
                     await asyncio.shield(self._close_task)
             except TimeoutError as exc:
                 msg = "close"
-                raise WaitTimeout(msg, self.frame, self.capture()) from exc
+                raise WaitTimeout(
+                    msg, self.frame, self.capture(), timeout=timeout
+                ) from exc
         try:
             return self._owner.wait_closed(timeout=0)
         except BackendError:
@@ -645,7 +650,7 @@ class AsyncWriteSession(AsyncReadSession, _AsyncInput):
                 raise ClosedSession(msg)
             if end is not None and time.monotonic() >= end:
                 msg = "drain"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
 
 

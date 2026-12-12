@@ -494,7 +494,7 @@ class Session:
             if not _wait_condition(
                 self._cv, lambda: check() or self._failure or self._closed, timeout
             ):
-                raise WaitTimeout(phase, self.frame, self.capture())
+                raise WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
             if self._failure:
                 raise self._failure
             if not check():
@@ -519,10 +519,14 @@ class Session:
         with self._cv:
             if not _wait_condition(self._cv, self._closed_ready, timeout):
                 phase = "close"
-                raise WaitTimeout(phase, self.frame, self.capture())
+                raise WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
             if self._failure:
                 raise self._failure
-        return self._closed_capture(deadline)
+        try:
+            return self._closed_capture(deadline)
+        except WaitTimeout as error:
+            error._set_timeout(timeout)
+            raise
 
     def _closed_capture(self, _deadline: float | None, /) -> Capture:
         with self._cv:
@@ -948,9 +952,9 @@ class Process(Session):
         """Queue a single logical line and Enter together."""
         self._submit(_line(text, sanitize))
 
-    def _drain_timeout(self) -> WaitTimeout:
+    def _drain_timeout(self, timeout: float | None = None) -> WaitTimeout:
         phase = "drain"
-        return WaitTimeout(phase, self.frame, self.capture())
+        return WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
 
     def _drained(self, target: int) -> bool:
         if self._written >= target:
@@ -971,7 +975,7 @@ class Process(Session):
         with self._cv:
             target = self._admitted
             if not _wait_condition(self._cv, lambda: self._drained(target), timeout):
-                raise self._drain_timeout()
+                raise self._drain_timeout(timeout)
 
     def _input_chunks(self, value: bytes | str) -> tuple[int, abc.Iterator[bytes]]:
         with self._cv:
@@ -1023,7 +1027,7 @@ class Process(Session):
                 self._cv, lambda: self._exit_notified or self._child_error, timeout
             ):
                 msg = "exit"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             if self._child_error:
                 raise BackendError(
                     self.backend.name, "wait_exit", self.capture()

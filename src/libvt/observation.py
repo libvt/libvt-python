@@ -494,7 +494,9 @@ class Observer:
                         scan,
                     )
                 except (WaitTimeout, EndOfStream) as error:
-                    error.condition = condition
+                    error._awaiting(
+                        condition, timeout, appearance=start == "appearance"
+                    )
                     raise
                 hit = self._matches(frame, condition)
                 if hit and (start != "appearance" or not previous):

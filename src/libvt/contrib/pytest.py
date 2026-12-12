@@ -7,6 +7,7 @@ import hashlib
 import math
 import os
 import re
+import sys
 import typing as t
 from collections import abc
 
@@ -23,6 +24,7 @@ __all__ = [
     "TerminalFactory",
     "TmuxServer",
     "pytest_addoption",
+    "pytest_assertrepr_compare",
     "pytest_configure",
     "pytest_runtest_makereport",
     "vt_async_spawn",
@@ -125,6 +127,37 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_assertrepr_compare(
+    config: pytest.Config, op: str, left: object, right: object
+) -> list[str] | None:
+    """Explain a failed ``==`` between two frames, regions or goldens by their cells.
+
+    The default explanation prints the dataclass fields. This one names the rows
+    and cells that differ, with styles, then a boxed difference. It answers only
+    when both operands are libvt pictures, so a comparison with a Syrupy
+    snapshot, or in a session that never loaded a frame, is left alone.
+    """
+    if op != "==":
+        return None
+    # An operand can only be a picture once its module is loaded: import nothing here.
+    region = getattr(sys.modules.get("libvt.frame"), "Region", None)
+    golden = getattr(sys.modules.get("libvt.testing"), "Golden", None)
+    if not any(
+        kind is not None
+        and issubclass(type(left), kind)
+        and issubclass(type(right), kind)
+        for kind in (region, golden)
+    ):
+        return None
+    try:
+        from ..testing import _explain_difference
+
+        return _explain_difference(left, right)
+    except Exception:  # noqa: BLE001 - a failed explanation must not hide the assertion
+        return None
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Enable the optional snapshot fixture when Syrupy is present."""
     if config.pluginmanager.hasplugin("syrupy") and not config.pluginmanager.hasplugin(
@@ -137,14 +170,17 @@ class _Snapshots:
     @pytest.hookimpl(tryfirst=True)
     def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
         """Mark a test that imports the optional fixture under a local alias."""
-        from ._snapshot_fixture import _explicit_assertion
-
+        # A test module can only name the fixture after importing it.
+        module = sys.modules.get("libvt.contrib._snapshot_fixture")
+        if module is None:
+            return
+        explicit = module._explicit_assertion
         for item in items:
             if not isinstance(item, pytest.Function):
                 continue
             for name in item.fixturenames:
                 definitions = item._fixtureinfo.name2fixturedefs.get(name, ())
-                if definitions and definitions[-1].func is _explicit_assertion:
+                if definitions and definitions[-1].func is explicit:
                     item.add_marker("syrupy_snapshot")
                     break
 
@@ -198,11 +234,21 @@ def pytest_runtest_makereport(
     folder = item.config.getoption("--vt-replay-dir")
     if not folder or not records:
         return
-    from ..errors import ScreenMismatch
+    from ..errors import EndOfStream, ProtocolError, ScreenMismatch, WaitTimeout
+
+    def diagnostic(error: BaseException) -> str:
+        name = type(error).__name__
+        try:
+            message = str(error)
+        except Exception:  # noqa: BLE001 - a broken __str__ cannot abort pytest
+            return name
+        return f"{name}: {message}" if message else name
 
     def assertions(error: BaseException) -> abc.Iterator[ScreenMismatch]:
         if isinstance(error, ScreenMismatch) and error.actual is not None:
             yield error
+        elif isinstance(error, (WaitTimeout, EndOfStream)):
+            yield ScreenMismatch(diagnostic(error), actual=error.frame)
         elif isinstance(error, BaseExceptionGroup):
             for inner in error.exceptions:
                 yield from assertions(inner)
@@ -216,8 +262,11 @@ def pytest_runtest_makereport(
                 for owner, rec in records
                 if owner.frame.revision._same_source(failed.actual.revision)
             )
+    reason = None
     if not selected:
         selected.extend((owner, rec, None) for owner, rec in records)
+        if call.excinfo is not None:
+            reason = diagnostic(call.excinfo.value)
     destination = item.config.invocation_params.dir / folder
     worker = getattr(item.config, "workerinput", {}).get("workerid", "local")
     identity = hashlib.sha256(item.nodeid.encode()).hexdigest()[:12]
@@ -232,6 +281,15 @@ def pytest_runtest_makereport(
         path = destination / f"{worker}-{name}-{identity}{stage}-{index}.vtr"
         try:
             with getattr(owner, "_cv", contextlib.nullcontext()):
+                if failed is None and reason is not None:
+                    if call.excinfo and isinstance(call.excinfo.value, ProtocolError):
+                        # Stop at the publication before the rejected input.
+                        failed = ScreenMismatch(reason, actual=owner.frame)
+                    else:
+                        frame, ends = owner._assertion_point()
+                        failed = ScreenMismatch(
+                            reason, actual=frame, _journal_ends=ends
+                        )
                 if failed is not None:
                     rec._save_assertion(path, failed)
                 elif rec.complete:

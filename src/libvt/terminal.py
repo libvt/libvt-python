@@ -16,7 +16,7 @@ import zlib
 from collections import abc
 from dataclasses import dataclass
 
-from . import _clipboard, _implementation, _notifications, events, parser
+from . import _clipboard, _implementation, _notifications, _short_repr, events, parser
 from ._buffers import wire_bytes
 from .config import (
     _DEFAULT_CONFIG,
@@ -209,6 +209,7 @@ class _Restored:
 class Terminal:
     """A clockless emulator with independent working and published buffers."""
 
+    __repr__ = _short_repr.terminal_repr
     _native_status: bool = False
     _recorded_clipboard_targets: frozenset[str] = frozenset()
     _bulk_input: abc.Callable[[Terminal, bytes], int] | None = None

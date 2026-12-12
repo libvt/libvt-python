@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import importlib.util
+import sys
 import typing as t
 
 from ._plugin_names import PluginEntryPoint
@@ -26,6 +26,7 @@ def get_vt_snapshot_extension() -> type[VtSnapshotExtension]:
 
 
 def __getattr__(name: str) -> object:
+    """Keep the adapter out of the names pytest reads during registration."""
     if name == "VtSnapshotExtension":
         return get_vt_snapshot_extension()
     if name == "vt_snapshot":
@@ -36,8 +37,9 @@ def __getattr__(name: str) -> object:
 
 
 def __dir__() -> list[str]:
+    """Show the extension once loaded, without making pytest import it on startup."""
     names = set(globals())
-    if importlib.util.find_spec("syrupy") is not None:
+    if "libvt.contrib._amber" in sys.modules:
         names.add("VtSnapshotExtension")
     return sorted(names)
 

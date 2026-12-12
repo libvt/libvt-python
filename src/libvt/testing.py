@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import itertools
 import json
 import pathlib
 import re
@@ -15,7 +16,7 @@ from collections import abc
 from dataclasses import dataclass
 from typing import Literal
 
-from . import _scripted, recorder as _recorder
+from . import _scripted, _short_repr, recorder as _recorder
 from ._presentation import (
     MaskSpec,
     ScrubberSpec,
@@ -33,7 +34,7 @@ from ._visual_diff import (
 )
 from .config import UnicodeBehavior
 from .errors import ScreenMismatch
-from .frame import Frame, FrameSource, Region, Row, Run, _display_glyph
+from .frame import Cell, Cursor, Frame, FrameSource, Region, Row, Run, _display_glyph
 from .style import AnsiColor, Color, Indexed
 from .unicode import graphemes, joins, width
 
@@ -56,6 +57,7 @@ def _printable(s: str) -> str:
         f"\\u{ord(c):04x}"
         if ord(c) < 32
         or 127 <= ord(c) < 160
+        or 0xD800 <= ord(c) <= 0xDFFF
         or unicodedata.bidirectional(c)
         in {"LRE", "RLE", "LRO", "RLO", "PDF", "FSI", "LRI", "RLI", "PDI"}
         else c
@@ -499,6 +501,194 @@ def diff(before: Actual | Golden, after: Actual | Golden) -> str:
             tofile="observed",
             lineterm="",
         )
+    )
+
+
+_EXPLAIN_CELLS = 3
+_EXPLAIN_FIELD = 60
+
+
+def _field_text(value: object, other: object, width: int = _EXPLAIN_FIELD) -> str:
+    """Keep the first difference in view when both values share a long prefix."""
+    text = repr(value)
+    if len(text) <= width:
+        return text
+    peer = repr(other)
+    if text[:width] != peer[:width] or text == peer:
+        return text[:width] + "…"
+    index = next(
+        (i for i, (a, b) in enumerate(zip(text, peer, strict=False)) if a != b),
+        min(len(text), len(peer)),
+    )
+    start = index - width // 2
+    end = start + width
+    return "…" + text[start:end] + ("…" if end < len(text) else "")
+
+
+def _glyph(cell: Cell, other: Cell) -> str:
+    """Name a cell by its text, then any width, role, style or link not plain."""
+    notes = []
+    if cell.width != 1:
+        notes.append(f"width={cell.width}")
+    if cell.role != "normal":
+        notes.append(f"role={cell.role}")
+    if style := _short_repr._style(cell.style):
+        notes.append(style)
+    if cell.hyperlink is not None:
+        peer = other.hyperlink
+        notes.append(
+            "link=" + _field_text(cell.hyperlink.uri, peer.uri if peer else None, 56)
+        )
+        if cell.hyperlink.id is not None:
+            notes.append(
+                "id=" + _field_text(cell.hyperlink.id, peer.id if peer else None, 32)
+            )
+    if not cell.written:
+        notes.append("unwritten")
+    if cell.protected:
+        notes.append("protected")
+    return _field_text(cell.text, other.text, 32) + (
+        f" [{' '.join(notes)}]" if notes else ""
+    )
+
+
+def _where(cursor: Cursor | None) -> str:
+    if cursor is None:
+        return "none"
+    text = f"({cursor.position.row}, {cursor.position.col}) {cursor.shape}"
+    if not cursor.visible:
+        text += " hidden"
+    if cursor.blinking:
+        text += " blinking"
+    if cursor.pending_wrap:
+        text += " pending-wrap"
+    return text
+
+
+def _first_differences(left: Region, right: Region) -> tuple[list[str], bool]:
+    """Find the first differing cells and wrap flags, and whether more follow."""
+    found: list[str] = []
+    for y, (a, b) in enumerate(zip(left.grid, right.grid, strict=False)):
+        if a == b:
+            continue
+        for x, (p, q) in enumerate(zip(a.cells, b.cells, strict=False)):
+            if p != q:
+                if len(found) == _EXPLAIN_CELLS:
+                    return found, True
+                found.append(
+                    f"row {y}, col {x}: left {_glyph(p, q)}, right {_glyph(q, p)}"
+                )
+        if a.wrapped != b.wrapped:
+            if len(found) == _EXPLAIN_CELLS:
+                return found, True
+            was = "soft-wrapped" if a.wrapped else "not wrapped"
+            found.append(
+                f"row {y}: left {was}, right "
+                + ("soft-wrapped" if b.wrapped else "not wrapped")
+            )
+    return found, False
+
+
+def _history_difference(left: tuple[Row, ...], right: tuple[Row, ...]) -> str:
+    if len(left) != len(right):
+        return f"history rows: left {len(left)}, right {len(right)}"
+    for y, (a, b) in enumerate(zip(left, right, strict=True)):
+        if a == b:
+            continue
+        for x, (p, q) in enumerate(zip(a, b, strict=False)):
+            if p != q:
+                return (
+                    f"history row {y}, col {x}: "
+                    f"left {_glyph(p, q)}, right {_glyph(q, p)}"
+                )
+        return f"history row {y}: left {a!r}, right {b!r}"
+    return "history differs"
+
+
+def _other_fields(left: Region, right: Region) -> list[str]:
+    """Describe differing compared fields that the cells and cursor do not show."""
+    both = isinstance(left, Frame) and isinstance(right, Frame)
+    found = []
+    for field in dataclasses.fields(Frame if both else Region):
+        if not field.compare or field.name in {"grid", "cols", "cursor"}:
+            continue
+        a, b = getattr(left, field.name), getattr(right, field.name)
+        if a == b:
+            continue
+        if field.name == "history":
+            found.append(_history_difference(a, b))
+        elif field.name == "appearance":
+            found.append("appearance differs")
+        else:
+            found.append(
+                f"{field.name}: left {_field_text(a, b)}, right {_field_text(b, a)}"
+            )
+    return found
+
+
+def _explain_pair(
+    names: str, left: str, right: str, found: abc.Sequence[str]
+) -> list[str]:
+    lines = [names + ": " + found[0] if found else names]
+    lines.extend(f"  {line}" for line in found[1:])
+    diff_lines = format_vt_diff_lines(left, right)
+    if diff_lines:
+        lines.append("  diff (- right, + left):")
+        lines.extend("    " + line for line in diff_lines)
+    return lines
+
+
+def _explain_difference(left: object, right: object) -> list[str] | None:
+    """Explain two unequal frames, regions or goldens, or give None for anything else.
+
+    Lines come in the order a reader needs them, since pytest cuts a long
+    explanation after a few lines: what differs, the first cells with their
+    styles, then the boxed text difference.
+    """
+    if isinstance(left, Golden) and isinstance(right, Golden):
+        one, two = left.serialize(), right.serialize()
+        if one == two:
+            return None
+        if one + "\n" == two or two + "\n" == one:
+            side = "left" if len(one) > len(two) else "right"
+            return [f"Golden == Golden: extra trailing newline on the {side}"]
+        n = sum(
+            a != b
+            for a, b in itertools.zip_longest(
+                one.splitlines(keepends=True), two.splitlines(keepends=True)
+            )
+        )
+        count = f"{n} line differs" if n == 1 else f"{n} lines differ"
+        return _explain_pair("Golden == Golden", one, two, [count])
+    if not (isinstance(left, Region) and isinstance(right, Region)):
+        return None
+    names = (
+        f"{'Frame' if isinstance(left, Frame) else 'Region'} == "
+        f"{'Frame' if isinstance(right, Frame) else 'Region'}"
+    )
+    found = []
+    if left.size != right.size:
+        found.append(
+            f"size differs: left {left.rows}x{left.cols}, "
+            f"right {right.rows}x{right.cols}"
+        )
+    elif (n := sum(a != b for a, b in zip(left.grid, right.grid, strict=True))) > 0:
+        found.append(f"{n} of {left.rows} rows differ")
+    if left.cursor != right.cursor:
+        found.append(
+            f"cursor differs: left {_where(left.cursor)}, right {_where(right.cursor)}"
+        )
+    cells, more = _first_differences(left, right)
+    found.extend(cells)
+    if more:
+        found.append("and more differing cells")
+    found.extend(_other_fields(left, right))
+    if isinstance(left, Frame) != isinstance(right, Frame) and not found:
+        found.append("the types differ")
+    if not found:
+        return None
+    return _explain_pair(
+        names, golden(left).serialize(), golden(right).serialize(), found
     )
 
 

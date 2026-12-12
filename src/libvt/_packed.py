@@ -622,9 +622,6 @@ class PackedRow(Row):
             and all(a == b for a, b in zip(self, other, strict=True))
         )
 
-    def __repr__(self) -> str:
-        return repr(Row(self.cells, self.wrapped, self.identity))
-
     def __hash__(self) -> int:
         return hash((self.cells, self.wrapped))
 

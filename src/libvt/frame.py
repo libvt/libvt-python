@@ -10,6 +10,7 @@ import typing as t
 from collections import abc
 from dataclasses import dataclass, field
 
+from . import _short_repr
 from .config import Theme, UnicodeBehavior
 from .status import ProgramStatus
 from .style import Appearance, Hyperlink, Style
@@ -100,6 +101,7 @@ class Revision:
 class Cell:
     """One captured display column, with its grapheme, width, style and link."""
 
+    __repr__ = _short_repr.cell_repr
     text: str = " "
     width: int = 1
     role: str = "normal"
@@ -157,6 +159,7 @@ class Run:
 class Row:
     """An immutable sequence of display columns and its soft-wrap boundary."""
 
+    __repr__ = _short_repr.row_repr
     cells: tuple[Cell, ...]
     wrapped: bool = False
     identity: int = field(default=0, compare=False)
@@ -476,6 +479,7 @@ class _Snapshot(t.Protocol):
 class Region(_Backed):
     """An immutable rectangular selection in local display coordinates."""
 
+    __repr__ = _short_repr.region_repr
     grid: tuple[Row, ...]
     cols: int
     cursor: Cursor | None = None
@@ -772,6 +776,7 @@ class Region(_Backed):
 class Frame(Region):
     """One immutable publication of a terminal viewport and its metadata."""
 
+    __repr__ = _short_repr.frame_repr
     history: tuple[Row, ...] = ()
     cell_pixels: CellPixels | None = None
     buffer_kind: str = "primary"

@@ -10,6 +10,27 @@ format, including inside lists and mappings. Scrubbers replace selected
 text before formatting the rows, including text that a soft wrap split
 across rows.
 
+Use ``assert term.frame == vt_snapshot`` to compare styled cells,
+cursor shape and the positions of written spaces. Passing the terminal
+itself keeps the ``size=`` format, including its active buffer and
+selected modes such as bracketed paste. Check ``term.frame.input_state``
+directly for keyboard protocol settings. The pytest plugin loads the
+Amber adapter on demand.
+
+>>> from libvt import Terminal
+>>> from libvt.contrib.syrupy import VtSnapshotExtension
+>>> term = Terminal(rows=1, cols=6)
+>>> term.feed(b"ready")
+>>> extension = VtSnapshotExtension()
+>>> before = extension.serialize(term)
+>>> term.feed(b"\x1b[?2004h")
+>>> extension.serialize(term) == before
+False
+>>> "BRACKETED_PASTE" in extension.serialize(term)
+True
+>>> extension.serialize(term.frame).splitlines()[0]
+'libvt-frame 2 1x6'
+
 Mask a machine-specific path
 ----------------------------
 
