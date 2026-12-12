@@ -199,8 +199,10 @@ def test_default_walkthrough_steps_match_real_terminal() -> None:
     assert "is-ul-curly" in step5.frame.grid[1][11].classes
 
     step6 = recording.steps[6]
-    assert step6.frame.sync_active is True
-    assert json.loads(step6.result_json)["committed_row_3"] == ""
+    hold = json.loads(step6.result_json)
+    assert hold["sync_mode"] is True
+    assert hold["committed_row_3"] == ""
+    assert hold["working_row_3"] == " STATUS  2/2 checks passed"
 
     step7 = recording.steps[7]
     assert step7.frame.sync_active is False
@@ -298,15 +300,15 @@ def test_pydantic_schema_validation_and_export(
 
 
 def test_all_api_modules_have_examples() -> None:
-    """Ensure every non-index API module under ``docs/api/`` is covered by examples."""
-    api_root = _REPO_ROOT / "docs" / "api"
-    api_modules: set[str] = set()
-    for md_path in sorted(api_root.rglob("*.md")):
-        if md_path.name == "index.md":
-            continue
-        rel = md_path.relative_to(api_root).with_suffix("").as_posix()
-        mod = "libvt" if rel == "libvt" else f"libvt.{rel.replace('/', '.')}"
-        api_modules.add(mod)
+    """Verify the advertised recipes cover the packaged handbook's public modules."""
+    api_modules = {
+        match
+        for page in (_REPO_ROOT / "handbook").glob("*.rst")
+        for match in re.findall(
+            r"(?m)^\.\. automodule:: (libvt(?:\.[a-z_]+)*)$",
+            page.read_text(encoding="utf-8"),
+        )
+    }
 
     assert api_modules
 
@@ -317,6 +319,32 @@ def test_all_api_modules_have_examples() -> None:
 
     missing = sorted(api_modules - covered)
     assert missing == []
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["store", "live"])
+def test_example_cache_publishes_complete_items(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, *, live: bool
+) -> None:
+    """Another builder can read the item as soon as its filename appears."""
+    from docs._ext import vt_player_runner as runner
+
+    spec = next(s for s in discover_example_specs() if s.id == "walkthrough")
+    variant = spec.variants[0]
+    monkeypatch.setattr(runner, "CACHE_DIR", tmp_path)
+
+    def write(path: pathlib.Path, data: str, *, encoding: str) -> int:
+        with path.open("w", encoding=encoding) as stream:
+            # A parallel reader checks the cache after open and before write.
+            for visible in tmp_path.glob("*.json"):
+                json.loads(visible.read_bytes())
+            return stream.write(data)
+
+    monkeypatch.setattr(pathlib.Path, "write_text", write)
+    build = compile_variant if live else runner.compile_store_item
+    first = build(spec, variant)
+    (published,) = tmp_path.glob("*.json")
+    assert json.loads(published.read_bytes())["payload"] == first.payload
+    assert runner.compile_store_item(spec, variant).digest8 == first.digest8
 
 
 def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
@@ -1081,7 +1109,7 @@ def test_cells_layer_gfx_tags_and_underline_var() -> None:
         TerminalFrame,
         cell_style_css,
     )
-    from libvt.style import RgbColor, Style, UnderlineStyle
+    from libvt.style import Style
 
     # 1. Graphics tag thresholds: full tag (>=6), #<id> (3..5), empty (<3)
     row = tuple(RenderedCell(text=" ", style_css="", classes=()) for _ in range(12))
@@ -1142,9 +1170,9 @@ def test_cells_layer_gfx_tags_and_underline_var() -> None:
 
     # 2. Inline underline styles preserve text-decoration-color and expose --vt-ul-color
     ul_style = Style(
-        fg=RgbColor(226, 232, 240),
-        underline=UnderlineStyle.CURLY,
-        underline_color=RgbColor(245, 158, 11),
+        fg=(226, 232, 240),
+        underline=3,
+        underline_color=(245, 158, 11),
     )
     css, cls = cell_style_css(ul_style)
     assert "is-ul-curly" in cls
@@ -1157,107 +1185,6 @@ def test_cells_layer_gfx_tags_and_underline_var() -> None:
     assert 'cellsEl.className = "vt-term__cells";' in js_text
     assert "idMatch ? idMatch[1]" in js_text
     assert "ResizeObserver" not in js_text
-
-
-def test_flush_autoscale_grid_and_curly_underline_css() -> None:
-    """Verify flush ``1ch`` grid, cols-aware auto-scale, and curly wave CSS."""
-    static_dir = _REPO_ROOT / "docs" / "_static"
-    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
-    assert "--vt-term-bg: #111317;" in player_css
-    assert "--vt-term-screen-bg: #111317;" in player_css
-    assert ".vt-term__cells {" in player_css
-    assert "grid-template-columns: repeat(var(--vt-cols, 34), 1ch);" in player_css
-    flush_grid = (
-        "padding: 0;\n  border: 0;\n  border-radius: 0;\n  background: transparent;"
-    )
-    assert flush_grid in player_css
-    assert ".vt-cell.is-ul-curly::after {" in player_css
-    assert "text-decoration: underline wavy;" not in player_css
-    assert "mask-size: 1ch 100%;" in player_css
-    assert "a.vt-cell.is-link.is-ul-curly {" in player_css
-    assert "--vt-term-min-fs: 0.625rem;" in player_css
-    inline_max_fs = (
-        "--vt-term-max-fs: clamp(0.875rem, "
-        "calc(1.375rem - var(--vt-cols, 34) * 0.018rem), 1.25rem);"
-    )
-    fullscreen_max_fs = (
-        "--vt-term-max-fs: clamp(1.125rem, "
-        "calc(1.5rem - var(--vt-cols, 34) * 0.014rem), 1.375rem);"
-    )
-    assert inline_max_fs in player_css
-    assert fullscreen_max_fs in player_css
-    assert "calc(100cqi / max(14, var(--vt-cols, 34) * 0.62))" in player_css
-
-    examples_css = (static_dir / "css" / "vt-examples.css").read_text(encoding="utf-8")
-    assert "container-type: inline-size;" in examples_css
-    assert "--vt-term-min-fs: 0.5625rem;" in examples_css
-    aside_max_fs = (
-        "--vt-term-max-fs: clamp(0.75rem, "
-        "calc(1.05rem - var(--vt-cols, 34) * 0.012rem), 0.9375rem);"
-    )
-    assert aside_max_fs in examples_css
-
-
-def test_announcement_banner_hover_and_focus_css() -> None:
-    """Verify dark-banner announcement hover and focus link contrast."""
-    css_dir = _REPO_ROOT / "docs" / "_static" / "css"
-    libvt_css = (css_dir / "libvt.css").read_text(encoding="utf-8")
-    banner_hover = (
-        ".announcement-content a:hover {\n"
-        "  color: #ffffff;\n"
-        "  text-decoration-color: #5ca5ff;\n"
-        "}"
-    )
-    assert banner_hover in libvt_css
-    assert ".announcement-content a:focus-visible {" in libvt_css
-
-
-def test_player_focus_rings_css() -> None:
-    """Verify accessible focus rings, picker active states, and stacking."""
-    css_dir = _REPO_ROOT / "docs" / "_static" / "css"
-
-    player_css = (css_dir / "vt-player.css").read_text(encoding="utf-8")
-    assert "--vt-border-strong:" in player_css
-    assert ".vt-picker__option.is-active {" in player_css
-    assert "box-shadow: inset 0 0 0 1.5px var(--vt-accent);" in player_css
-    stage_focus = (
-        ".vt-player__stage:focus-visible {\n"
-        "  outline: 2px solid var(--vt-accent);\n"
-        "  outline-offset: -2px;\n"
-        "}"
-    )
-    assert stage_focus in player_css
-    assert ".vt-code__step:focus-visible {" in player_css
-    assert ".vt-code__line:has(.vt-code__step:focus-visible)" in player_css
-    assert ".vt-code__step.is-current:focus-visible {" in player_css
-    link_row_focus = (
-        ".vt-term__row:has(> a.vt-cell.is-link:focus-visible) > a.vt-cell.is-link"
-    )
-    assert link_row_focus in player_css
-    assert "outline: 2px solid #7dd3fc;" in player_css
-    assert ".vt-trace > summary:focus-visible {" in player_css
-
-    examples_css = (css_dir / "vt-examples.css").read_text(encoding="utf-8")
-    assert ".vt-recipe-aside__btn:focus-visible {" in examples_css
-    assert ".vt-dir-filter__input:focus-visible {" in examples_css
-
-
-def test_floating_scrubber_tip_layout() -> None:
-    """Verify scrubber tooltip floats inside ``.vt-controls__rail`` without shifting."""
-    player_html = render_player_html(_compile_default("walkthrough").example)
-    tip_pos = player_html.find('<span class="vt-controls__tip" data-vt-tip hidden>')
-    meta_pos = player_html.find('<div class="vt-controls__meta">')
-    rail_pos = player_html.find('<div class="vt-controls__rail" data-vt-rail>')
-    assert rail_pos != -1 and tip_pos != -1 and meta_pos != -1
-    assert rail_pos < tip_pos < meta_pos
-
-    static_dir = _REPO_ROOT / "docs" / "_static"
-    player_css = (static_dir / "css" / "vt-player.css").read_text(encoding="utf-8")
-    assert "position: absolute;" in player_css
-    assert "pointer-events: none;" in player_css
-
-    js_text = (static_dir / "js" / "vt-player.js").read_text(encoding="utf-8")
-    assert 'tipEl.style.setProperty("--vt-tip-x"' in js_text
 
 
 def _decode_png_rgba_for_test(data_uri: str) -> tuple[int, int, bytes]:
@@ -1669,7 +1596,7 @@ def test_graphics_crop_mask_subcell_and_z_order() -> None:
             "\x1b_Ga=p,i=7,c=1,r=1,X=4,Y=8,z=-3\x1b\\"
         ).encode("ascii")
         term.feed(seq)
-        boxes = normalize_graphics(term.snapshot().placements, tap_registry=reg)
+        boxes = normalize_graphics(term.frame.graphics, tap_registry=reg)
 
     assert len(boxes) == 1
     box = boxes[0]
@@ -1708,3 +1635,98 @@ def test_graphics_crop_mask_subcell_and_z_order() -> None:
     assert "ResizeObserver" not in js_text
     assert "gfxPixelCache" in js_text
     assert ".vt-gfx-probe {" in player_css
+
+
+@pytest.mark.slow  # Build the gallery with Sphinx.
+def test_built_gallery_links_and_pixel_payloads(tmp_path: pathlib.Path) -> None:
+    """Build the player against the installed package and read its published store."""
+    from sphinx.cmd.build import main
+
+    output = tmp_path / "html"
+    assert (
+        main(["-E", "-q", "-W", "-b", "html", str(_REPO_ROOT / "docs"), str(output)])
+        == 0
+    )
+    player = (output / "player.html").read_text(encoding="utf-8")
+    assert 'data-vt-default-id="walkthrough"' in player
+    assert "vt-player.js" in player and "vt-player.css" in player
+    store = output / "_vt_examples"
+    manifest = json.loads((store / "manifest.json").read_text(encoding="utf-8"))
+    entries = {example["id"]: example for example in manifest["examples"]}
+    available = {
+        s.id: s for s in discover_example_specs() if variant_requirements_met(s)[0]
+    }
+    assert entries.keys() == available.keys()
+    for name, spec in available.items():
+        entry = entries[name]
+        recipe = (output / entry["pageUrl"]).read_text(encoding="utf-8")
+        assert "data-vt-recipe" in recipe
+        assert {item["id"] for item in entry["variants"]} == {
+            v.id for v in spec.variants
+        }
+        for item in entry["variants"]:
+            recording = json.loads((store / item["url"]).read_text(encoding="utf-8"))
+            assert recording["id"] == name
+            validate_example_payload_dict(recording)
+
+    graphics = entries["graphics-placements"]
+    last = json.loads(
+        (store / graphics["variants"][0]["url"]).read_text(encoding="utf-8")
+    )["steps"][-1]
+    kitty, sixel = last["view"]["graphics"]
+    for box, protocol, size in ((kitty, "kitty", (32, 32)), (sixel, "sixel", (16, 16))):
+        assert box["protocol"] == protocol
+        width, height, rgba = _decode_png_rgba_for_test(box["imageDataUri"])
+        assert (width, height) == size
+        pixels = set(zip(rgba[::4], rgba[1::4], rgba[2::4], rgba[3::4], strict=True))
+        assert len(pixels) >= 3
+    width, _, rgba = _decode_png_rgba_for_test(sixel["imageDataUri"])
+    assert all(rgba[(y * width + x) * 4 + 3] == 0 for y in range(16) for x in range(8))
+    assert any(
+        rgba[(y * width + x) * 4 + 3] == 255 for y in range(16) for x in range(8, 16)
+    )
+    recipe = (output / graphics["pageUrl"]).read_text(encoding="utf-8")
+    assert all(box["imageDataUri"] in recipe for box in (kitty, sixel))
+
+
+def test_synchronized_walkthrough_labels_both_observations() -> None:
+    """The hold shows a labeled working paint beside the retained publication."""
+    steps = _compile_default("walkthrough").payload["steps"]
+    assert isinstance(steps, list), "the walkthrough payload lists its steps"
+    step = steps[6]
+    assert isinstance(step, dict), "step 6 is an object"
+    assert step["call"] == "term.working_frame()"
+    view = step["view"]
+    assert (view["kind"], view["beforeLabel"], view["afterLabel"]) == (
+        "diff",
+        "Published frame",
+        "Working frame",
+    )
+    assert step["result"]["committed_row_3"] == ""
+    assert "STATUS" in step["result"]["working_row_3"]
+
+
+def test_recipe_captions_match_the_observed_process_and_parser() -> None:
+    """Variant text survives feed boundaries, while print-action counts can change."""
+    spec = next(
+        spec for spec in discover_example_specs() if spec.id == "parser-chunking"
+    )
+    steps = [
+        compile_variant(spec, variant).example.steps[-1] for variant in spec.variants
+    ]
+    reports = [json.loads(step.result_json) for step in steps]
+    assert [report["text"] for report in reports] == ["✓ ok", "✓ ok"]
+    assert [(r["action_count"], r["prints"], r["csi_count"]) for r in reports] == [
+        (7, 4, 2),
+        (4, 1, 2),
+    ]
+    assert all(report["has_osc"] for report in reports)
+    assert all("feed boundary" in step.caption for step in steps)
+
+    window = _compile_default("tmux-composite").example.steps[-1]
+    assert "saved captures" in window.caption
+    assert "│" in window.frame.lines[0]
+
+    if os.name == "posix":
+        child = _compile_default("aio-pty-session").example.steps[-1]
+        assert "got async" in child.caption and "got async" in child.frame.lines

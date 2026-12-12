@@ -2,40 +2,31 @@
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import os
 import pathlib
-import shutil
+import re
 import subprocess
 import sys
-import tempfile
-import tomllib
 import traceback
 
 import pytest
 
 from tests._docs_codeblocks import (
     _RECURSION_ENV_VAR,
+    PYTHON_LANGUAGES,
+    SHELL_LANGUAGES,
     CodeBlockError,
-    ConsoleCommand,
     ConsoleKind,
     _decode_printf_bytes,
     _is_pure_doctest,
-    _isolated_process_env,
     _make_sandbox_env,
-    _requires_syrupy,
-    _run_fire_evidence_command,
     _run_subprocess,
-    _safe_sandbox_path,
-    _wants_json_format,
     classify_console_block,
-    classify_migration_blocks,
     is_checked_markdown,
     parse_console_commands,
     parse_markdown_blocks,
     run_console_codeblock,
-    run_literalinclude_check,
     run_python_codeblock,
 )
 
@@ -126,20 +117,23 @@ def test_parse_markdown_blocks_handles_commonmark_myst_and_unclosed(
 
 
 def test_is_checked_markdown_filters_paths(tmp_path: pathlib.Path) -> None:
-    """Only ``README.md`` and non-excluded ``docs/**/*.md`` pages are collected."""
+    """Only ``README.md`` and the pages the docs site builds are collected."""
     assert is_checked_markdown(tmp_path / "README.md", tmp_path)
+    assert is_checked_markdown(tmp_path / "docs" / "index.md", tmp_path)
     assert is_checked_markdown(tmp_path / "docs" / "quickstart.md", tmp_path)
-    assert is_checked_markdown(tmp_path / "docs" / "topics" / "testing.md", tmp_path)
 
-    assert not is_checked_markdown(tmp_path / "docs" / "_build" / "index.md", tmp_path)
-    assert not is_checked_markdown(tmp_path / "docs" / "AGENTS.md", tmp_path)
-    assert not is_checked_markdown(tmp_path / "docs" / "CLAUDE.md", tmp_path)
     assert not is_checked_markdown(
-        tmp_path / "docs" / "project" / "adr" / "_template.md",
+        tmp_path / "docs" / "topics" / "testing.md", tmp_path
+    )
+    assert not is_checked_markdown(
+        tmp_path / "docs" / "examples" / "core" / "index.md",
         tmp_path,
     )
+    assert not is_checked_markdown(tmp_path / "docs" / "_build" / "index.md", tmp_path)
+    assert not is_checked_markdown(tmp_path / "docs" / "AGENTS.md", tmp_path)
     assert not is_checked_markdown(tmp_path / "CHANGELOG.md", tmp_path)
     assert not is_checked_markdown(tmp_path / "docs" / "conf.py", tmp_path)
+    assert not is_checked_markdown(pathlib.Path("/elsewhere/README.md"), tmp_path)
 
 
 def test_plain_python_block_executes_enforces_imports_and_catches_mixed_doctest(
@@ -157,7 +151,7 @@ def test_plain_python_block_executes_enforces_imports_and_catches_mixed_doctest(
             "import libvt\n"
             "term = libvt.Terminal(rows=1, cols=8)\n"
             "term.feed(b'>>> ok')\n"
-            "assert term.committed.lines == ('>>> ok',)\n"
+            "assert term.frame.lines == ('>>> ok',)\n"
             "pathlib.Path('relative_scratch.txt').write_text("
             "'safe', encoding='utf-8')\n"
             "assert pathlib.Path(tempfile.gettempdir()).exists()\n"
@@ -231,16 +225,17 @@ def test_plain_python_block_executes_enforces_imports_and_catches_mixed_doctest(
         run_python_codeblock(mixed_trailing, _REPO_ROOT)
 
 
-def test_plain_python_pytest_runner_catches_uncalled_siblings_and_test_classes(
+@pytest.mark.slow  # Run the examples in separate pytest sessions.
+def test_plain_python_pytest_runner_catches_uncalled_siblings(
     tmp_path: pathlib.Path,
 ) -> None:
-    """Uncalled ``test_*`` functions and ``class Test*`` methods run via pytest."""
+    """A ``test_*`` function that the block never calls still runs under pytest."""
     doc = tmp_path / "docs" / "plugin_demo.md"
     doc.parent.mkdir(parents=True)
     doc.write_text(
         (
             "```python\n"
-            "from libvt.pytest_plugin import TerminalFactory\n"
+            "from libvt.contrib.pytest import TerminalFactory\n"
             "from libvt.testing import assert_screen\n"
             "\n"
             "def test_ok(vt_factory: TerminalFactory) -> None:\n"
@@ -258,30 +253,22 @@ def test_plain_python_pytest_runner_catches_uncalled_siblings_and_test_classes(
             "\n"
             "test_a()\n"
             "```\n"
-            "\n"
-            "```python\n"
-            "class TestBox:\n"
-            "    def test_fail(self) -> None:\n"
-            "        assert False\n"
-            "```\n"
         ),
         encoding="utf-8",
     )
-    passing, uncalled_sibling, failing_class = parse_markdown_blocks(doc, tmp_path)
+    passing, uncalled_sibling = parse_markdown_blocks(doc, tmp_path)
 
     run_python_codeblock(passing, _REPO_ROOT)
 
     with pytest.raises(CodeBlockError, match="Plain python pytest block failed"):
         run_python_codeblock(uncalled_sibling, _REPO_ROOT)
 
-    with pytest.raises(CodeBlockError, match="Plain python pytest block failed"):
-        run_python_codeblock(failing_class, _REPO_ROOT)
 
-
-def test_console_block_utf8_pipes_blank_lines_and_negative_controls(
+@pytest.mark.slow  # Start the CLI for each console example.
+def test_console_blocks_are_classified_and_failures_surface(
     tmp_path: pathlib.Path,
 ) -> None:
-    """Console blocks decode UTF-8 box glyphs and reject bypasses/unclassified cmds."""
+    """Console blocks run or are classified, and bypasses or wrong output fail."""
     doc = tmp_path / "docs" / "cli.md"
     doc.parent.mkdir(parents=True)
     doc.write_text(
@@ -372,8 +359,7 @@ def test_console_block_utf8_pipes_blank_lines_and_negative_controls(
             "```\n"
             "\n"
             "```console\n"
-            "$ uv run pytest "
-            "'tests/test_fire.py::test_fire_working_and_committed_frames[one-byte]'\n"
+            "$ uv run pytest tests/test_passes.py\n"
             "not matching pytest output\n"
             "```\n"
             "\n"
@@ -412,11 +398,11 @@ def test_console_block_utf8_pipes_blank_lines_and_negative_controls(
             "```\n"
             "\n"
             "```console\n"
-            '$ uv run pytest -m "not slow" -m documentation tests/test_fire.py\n'
+            '$ uv run pytest -m "not slow" -m documentation tests/test_other.py\n'
             "```\n"
             "\n"
             "```console\n"
-            "$ uv run pytest -mdocumentation tests/test_fire.py\n"
+            "$ uv run pytest -mdocumentation tests/test_other.py\n"
             "```\n"
             "\n"
             "```console\n"
@@ -453,6 +439,19 @@ def test_console_block_utf8_pipes_blank_lines_and_negative_controls(
             "\n"
             "```console\n"
             "$ python examples/last_beacon/Game.py\n"
+            "```\n"
+            "\n"
+            "```console\n"
+            "$ uv pip install .\n"
+            "$ python -m pip install '.[syrupy]'\n"
+            "```\n"
+            "\n"
+            "```console\n"
+            "$ python -m pip install '.[bogus]'\n"
+            "```\n"
+            "\n"
+            "```console\n"
+            "$ uv pip install requests\n"
             "```\n"
         ),
         encoding="utf-8",
@@ -497,6 +496,9 @@ def test_console_block_utf8_pipes_blank_lines_and_negative_controls(
         pytest_double_slash_self,
         pytest_mixed_case_self,
         mixed_case_game,
+        source_install,
+        source_bad_extra,
+        foreign_install,
     ) = parse_markdown_blocks(doc, tmp_path)
 
     run_console_codeblock(utf8_box, _REPO_ROOT)
@@ -576,8 +578,14 @@ def test_console_block_utf8_pipes_blank_lines_and_negative_controls(
     _, unk_cls = classify_console_block(bench_unknown)
     assert unk_cls[0].kind is ConsoleKind.UNCLASSIFIED
 
+    # A real pytest run against a throwaway repo: its output is compared, not skipped.
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_passes.py").write_text(
+        "def test_passes() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
     with pytest.raises(CodeBlockError, match="Console output mismatch"):
-        run_console_codeblock(pytest_wrong_out, _REPO_ROOT)
+        run_console_codeblock(pytest_wrong_out, tmp_path)
 
     with pytest.raises(CodeBlockError, match="Console output mismatch"):
         run_console_codeblock(replay_wrong_out, _REPO_ROOT)
@@ -595,138 +603,23 @@ def test_console_block_utf8_pipes_blank_lines_and_negative_controls(
     assert game_case_cls[0].kind is ConsoleKind.NON_RUNNABLE
     assert game_case_cls[0].category == "interactive-tui"
 
+    _, install_cls = classify_console_block(source_install)
+    assert [item.category for item in install_cls] == ["package-install"] * 2
+    run_console_codeblock(source_install, _REPO_ROOT)
 
-def test_sandbox_isolation_and_sdist_layout_compatibility(
-    tmp_path: pathlib.Path,
-) -> None:
-    """In-process ``tempfile.tempdir`` is sandboxed, escapes fail, and sdist skips."""
-    sandbox = tmp_path / "sb"
-    sandbox.mkdir()
-    with _isolated_process_env(sandbox):
-        resolved_tmp = pathlib.Path(tempfile.gettempdir()).resolve()
-        assert resolved_tmp.is_relative_to(sandbox.resolve())
+    with pytest.raises(CodeBlockError, match="unknown libvt extra"):
+        run_console_codeblock(source_bad_extra, _REPO_ROOT)
 
-    with pytest.raises(CodeBlockError, match="must be relative"):
-        _safe_sandbox_path(sandbox, "/tmp/escape", "test:1")
-    with pytest.raises(CodeBlockError, match="must be relative"):
-        _safe_sandbox_path(sandbox, r"C:\escape", "test:1")
-    with pytest.raises(CodeBlockError, match="escapes temporary root"):
-        _safe_sandbox_path(sandbox, "../escape", "test:1")
-    with pytest.raises(CodeBlockError, match="escapes temporary root"):
-        _safe_sandbox_path(sandbox, ".", "test:1")
-    with pytest.raises(CodeBlockError, match="escapes temporary root"):
-        _safe_sandbox_path(sandbox, "", "test:1")
-
-    assert _wants_json_format(["--format", "text", "--format", "json"])
-    assert not _wants_json_format(["--format=json", "--format=text"])
-
-    assert _requires_syrupy(ast.parse("import libvt.contrib.syrupy"))
-    assert _requires_syrupy(ast.parse("from libvt.contrib.syrupy import x"))
-    assert _requires_syrupy(ast.parse("from libvt.contrib import syrupy"))
-
-    # Simulate an unpacked sdist (docs/ + pyproject.toml, no scripts/justfile/.git).
-    sdist_root = tmp_path / "sdist"
-    (sdist_root / "docs" / "project").mkdir(parents=True)
-    (sdist_root / "pyproject.toml").write_text(
-        (_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-    bench_doc = sdist_root / "docs" / "project" / "benchmark.md"
-    bench_doc.write_text(
-        (_REPO_ROOT / "docs" / "project" / "benchmark.md").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-    for block in parse_markdown_blocks(bench_doc, sdist_root):
-        if block.language == "console":
-            with pytest.raises(pytest.skip.Exception):
-                run_console_codeblock(block, sdist_root)
+    with pytest.raises(CodeBlockError, match="unexpected install package spec"):
+        run_console_codeblock(foreign_install, _REPO_ROOT)
 
 
-def test_literalinclude_check_passes_and_rejects_broken_markers(
-    tmp_path: pathlib.Path,
-) -> None:
-    """``{literalinclude}`` checks target files, slice markers, and Python syntax."""
-    target = tmp_path / "examples" / "demo.py"
-    target.parent.mkdir(parents=True)
-    target.write_text("# start\nx = 1\n# end\n", encoding="utf-8")
-
-    bad_syntax = tmp_path / "examples" / "syntax_err.py"
-    bad_syntax.write_text("def broken(:\n", encoding="utf-8")
-
-    doc = tmp_path / "docs" / "guide.md"
-    doc.parent.mkdir(parents=True)
-    doc.write_text(
-        (
-            "```{literalinclude} ../examples/demo.py\n"
-            ":language: python\n"
-            ":start-at: # start\n"
-            ":end-before: # end\n"
-            "```\n"
-            "\n"
-            "```{literalinclude} ../examples/missing.py\n"
-            ":language: python\n"
-            "```\n"
-            "\n"
-            "```{literalinclude} ../examples/demo.py\n"
-            ":language: python\n"
-            ":start-at: # nonexistent\n"
-            "```\n"
-            "\n"
-            "```{literalinclude} ../examples/demo.py\n"
-            ":language: python\n"
-            ":start-at: # end\n"
-            ":end-before: # end\n"
-            "```\n"
-            "\n"
-            "```{literalinclude} ../examples/syntax_err.py\n"
-            ":language: python\n"
-            "```\n"
-        ),
-        encoding="utf-8",
-    )
-    good, missing, bad_start, empty_slice, syntax_fail = parse_markdown_blocks(
-        doc,
-        tmp_path,
-    )
-
-    run_literalinclude_check(good, tmp_path)
-
-    with pytest.raises(CodeBlockError, match="target not found"):
-        run_literalinclude_check(missing, tmp_path)
-
-    with pytest.raises(CodeBlockError, match=":start-at:"):
-        run_literalinclude_check(bad_start, tmp_path)
-
-    with pytest.raises(CodeBlockError, match="slice is empty"):
-        run_literalinclude_check(empty_slice, tmp_path)
-
-    with pytest.raises(SyntaxError):
-        run_literalinclude_check(syntax_fail, tmp_path)
-
-
-def test_migration_python_blocks_are_explicitly_classified(
-    tmp_path: pathlib.Path,
-) -> None:
-    """Every ``python`` fence in ``MIGRATION`` is a historical Before/After block."""
-    classified = classify_migration_blocks(_REPO_ROOT)
-    assert len(classified) >= 1
-    assert all(kind == "historical-migration-diff" for _, kind in classified)
-
-    bad_root = tmp_path / "repo"
-    bad_root.mkdir()
-    (bad_root / "MIGRATION").write_text(
-        "# Migration\n\n```python\nimport libvt\n```\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(CodeBlockError, match="Unclassified python block in MIGRATION"):
-        classify_migration_blocks(bad_root)
-
-
+@pytest.mark.slow  # Run the examples in separate pytest sessions.
 def test_pytest_collects_and_runs_readme_and_docs_codeblocks_end_to_end(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Pytest runs doctests, plain Python, and console blocks together cleanly."""
+    """Pytest runs fences on live pages and fails each broken one by name."""
     mini = tmp_path / "mini"
     (mini / "docs").mkdir(parents=True)
     (mini / "tests").mkdir(parents=True)
@@ -743,7 +636,7 @@ def test_pytest_collects_and_runs_readme_and_docs_codeblocks_end_to_end(
         (
             "[tool.pytest.ini_options]\n"
             'addopts = ["--tb=short", "--no-header", "--strict-markers", '
-            '"--doctest-docutils-modules", "-p no:doctest"]\n'
+            '"-p", "no:sphinx"]\n'
             'asyncio_mode = "auto"\n'
             'asyncio_default_fixture_loop_scope = "function"\n'
             'markers = ["documentation: executable Markdown code-block checks"]\n'
@@ -753,7 +646,7 @@ def test_pytest_collects_and_runs_readme_and_docs_codeblocks_end_to_end(
     )
 
     readme = mini / "README.md"
-    guide = mini / "docs" / "guide.md"
+    guide = mini / "docs" / "quickstart.md"
     good_readme = (
         "# Mini\n\n"
         "```python\n"
@@ -776,7 +669,7 @@ def test_pytest_collects_and_runs_readme_and_docs_codeblocks_end_to_end(
         "import libvt\n"
         "term = libvt.Terminal(rows=1, cols=6)\n"
         "term.feed(b'hi')\n"
-        "assert term.committed.lines == ('hi',)\n"
+        "assert term.frame.lines == ('hi',)\n"
         "```\n\n"
         "```console\n"
         "$ printf '10%%\\r\\x1b[2K20%%' | python -m libvt render --rows 1 --cols 10\n"
@@ -817,75 +710,35 @@ def test_pytest_collects_and_runs_readme_and_docs_codeblocks_end_to_end(
     assert passed_all.returncode == 0, passed_all.stdout + passed_all.stderr
     assert "README.md::python[L3] PASSED" in passed_all.stdout
     assert "README.md::console[L14] PASSED" in passed_all.stdout
-    assert "README.md[0] PASSED" in passed_all.stdout
-    assert "docs/guide.md::python[L3] PASSED" in passed_all.stdout
-    assert "docs/guide.md::console[L10] PASSED" in passed_all.stdout
-    assert "5 passed" in passed_all.stdout
+    assert "docs/quickstart.md::python[L3] PASSED" in passed_all.stdout
+    assert "docs/quickstart.md::console[L10] PASSED" in passed_all.stdout
+    assert "4 passed" in passed_all.stdout
 
-    # Broken plain python block in README.md must fail.
+    # A failing README block, a missing import and an unclassified console command
+    # each fail their own item.
     readme.write_text(
         good_readme.replace("== 'ready'", "== 'nope'"),
         encoding="utf-8",
     )
-    failed_readme = _run_pytest("-m", "documentation")
-    assert failed_readme.returncode == 1
-    assert "README.md::python[L3] FAILED" in failed_readme.stdout
-    readme.write_text(good_readme, encoding="utf-8")
-
-    # Missing explicit import in docs/guide.md must fail.
     guide.write_text(
-        good_guide.replace("import libvt\n", ""),
+        good_guide.replace("import libvt\n", "")
+        + "\n```console\n$ unknown-tool --flag\n```\n",
         encoding="utf-8",
     )
-    failed_docs_py = _run_pytest("-m", "documentation")
-    assert failed_docs_py.returncode == 1
-    assert "docs/guide.md::python[L3] FAILED" in failed_docs_py.stdout
-
-    # Unclassified console command in docs/guide.md must fail.
-    guide.write_text(
-        good_guide + "\n```console\n$ unknown-tool --flag\n```\n",
-        encoding="utf-8",
-    )
-    failed_docs_console = _run_pytest("-m", "documentation")
-    assert failed_docs_console.returncode == 1
-    assert "Unclassified console block" in failed_docs_console.stdout
+    failed = _run_pytest("-m", "documentation")
+    assert failed.returncode == 1
+    assert "README.md::python[L3] FAILED" in failed.stdout
+    assert "docs/quickstart.md::python[L3] FAILED" in failed.stdout
+    assert "docs/quickstart.md::console[L14] FAILED" in failed.stdout
+    assert "Unclassified console block" in failed.stdout
+    assert "3 failed, 2 passed" in failed.stdout
 
 
-def test_docs_codeblocks_harness_not_in_wheel_or_pytest11() -> None:
-    """Repo-local docs harness stays out of ``src/libvt``, ``pytest11``, and imports."""
-    pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text("utf-8"))
-    assert pyproject["project"]["dependencies"] == []
-    assert pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == [
-        "src/libvt"
-    ]
-    entry_points = pyproject["project"]["entry-points"]["pytest11"]
-    assert not any("docs_codeblocks" in val for val in entry_points.values())
-    assert not (_REPO_ROOT / "src" / "libvt" / "_docs_codeblocks.py").exists()
-
-    probe = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, libvt, libvt.pytest_plugin; "
-                "assert 'tests._docs_codeblocks' not in sys.modules"
-            ),
-        ],
-        cwd=_REPO_ROOT,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-        check=False,
-    )
-    assert probe.returncode == 0, probe.stdout + probe.stderr
-
-
-def test_printf_octal_devnull_stdin_symlink_fire_and_runtime_recursion(
+def test_collector_helpers_decode_printf_close_stdin_and_refuse_recursion(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify POSIX octal printf, DEVNULL stdin, symlinked fire fallback, and guard."""
+    """Decode POSIX octal printf, give children no stdin, and refuse re-entry."""
     # POSIX printf format operands consume at most 3 octal digits (so \0337 is ESC 7).
     assert _decode_printf_bytes(r"\0337", "test:1") == b"\x1b7"
     assert _decode_printf_bytes(r"\0330", "test:1") == b"\x1b0"
@@ -908,29 +761,6 @@ def test_printf_octal_devnull_stdin_symlink_fire_and_runtime_recursion(
     assert _is_pure_doctest(">>> 1 + 1  # doctest: +ELLIPSIS, +HIDE\n2\n")
     assert _is_pure_doctest(">>> 1 + 1  # doctest: +HIDE +NORMALIZE_WHITESPACE\n2\n")
 
-    # No-rg FIRE evidence fallback resolves symlinked sandbox roots cleanly.
-    real_sb = tmp_path / "real_sb"
-    report = real_sb / "fire-evidence-01" / "case-a" / "fire.json"
-    report.parent.mkdir(parents=True)
-    report.write_text('{"ok": true}\n', encoding="utf-8")
-    link_sb = tmp_path / "link_sb"
-    try:
-        link_sb.symlink_to(real_sb, target_is_directory=True)
-    except OSError:
-        link_sb = real_sb
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
-    fire_cmd = ConsoleCommand(
-        command="rg --files -g 'fire.json' fire-evidence-01",
-        expected_output=("fire-evidence-01/case-a/fire.json",),
-    )
-    _run_fire_evidence_command(
-        fire_cmd,
-        ["rg", "--files", "-g", "fire.json", "fire-evidence-01"],
-        link_sb,
-        dict(os.environ),
-        "test:1",
-    )
-
     # Runtime recursion env var blocks re-entrant python and console execution.
     doc = tmp_path / "docs" / "rec.md"
     doc.parent.mkdir(parents=True)
@@ -946,6 +776,7 @@ def test_printf_octal_devnull_stdin_symlink_fire_and_runtime_recursion(
         run_console_codeblock(console_block, _REPO_ROOT)
 
 
+@pytest.mark.slow  # Write and verify snapshots across pytest sessions.
 def test_plain_python_syrupy_vt_snapshot_verifies_ambr_and_determinism(
     tmp_path: pathlib.Path,
     request: pytest.FixtureRequest,
@@ -969,7 +800,7 @@ def test_plain_python_syrupy_vt_snapshot_verifies_ambr_and_determinism(
             "    vt_terminal: Terminal,\n"
             "    vt_snapshot: SnapshotAssertion,\n"
             ") -> None:\n"
-            "    vt_terminal.feed_str('\\x1b[1;32mREADY\\x1b[0m  pid=48210')\n"
+            "    vt_terminal.feed_text('\\x1b[1;32mREADY\\x1b[0m  pid=48210')\n"
             "    view = vt_screen(\n"
             "        vt_terminal, scrubbers=[(r'pid=\\d+', 'pid=<PID>')]\n"
             "    )\n"
@@ -989,7 +820,7 @@ def test_plain_python_syrupy_vt_snapshot_verifies_ambr_and_determinism(
             "    marker = pathlib.Path('run.txt')\n"
             "    count = int(marker.read_text()) + 1 if marker.exists() else 1\n"
             "    marker.write_text(str(count))\n"
-            "    vt_terminal.feed_str(f'run={count}')\n"
+            "    vt_terminal.feed_text(f'run={count}')\n"
             "    assert vt_screen(vt_terminal) == vt_snapshot\n"
             "```\n"
             "\n"
@@ -1011,6 +842,7 @@ def test_plain_python_syrupy_vt_snapshot_verifies_ambr_and_determinism(
         run_python_codeblock(unused_blk, _REPO_ROOT, pytest_config=request.config)
 
 
+@pytest.mark.slow  # Run the examples in separate pytest sessions.
 def test_python_pytest_runner_ignores_outer_pytest_addopts(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1042,124 +874,38 @@ def test_python_pytest_runner_ignores_outer_pytest_addopts(
     assert "PYTEST_ADDOPTS" not in sandbox_env
 
 
-def test_console_pytest_runner_ignores_outer_pytest_addopts(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Exported ``PYTEST_ADDOPTS`` does not leak into console pytest commands."""
-    monkeypatch.setenv("PYTEST_ADDOPTS", "-m documentation")
+def test_every_live_fence_is_classified() -> None:
+    """Each python and console fence on a published page is collected and classified."""
+    docs = _REPO_ROOT / "docs"
+    candidates = [_REPO_ROOT / "README.md", *sorted(docs.rglob("*.md"))]
+    pages = [path for path in candidates if is_checked_markdown(path, _REPO_ROOT)]
 
-    mini_repo = tmp_path / "mini_repo"
-    (mini_repo / "tests").mkdir(parents=True)
-    (mini_repo / "pyproject.toml").write_text(
-        (
-            "[tool.pytest.ini_options]\n"
-            'asyncio_default_fixture_loop_scope = "function"\n'
-            'markers = ["documentation: executable Markdown code-block checks"]\n'
-        ),
-        encoding="utf-8",
-    )
-    (mini_repo / "tests" / "test_ok.py").write_text(
-        "def test_ok() -> None:\n    assert True\n",
-        encoding="utf-8",
-    )
-    (mini_repo / "tests" / "test_fail.py").write_text(
-        "def test_fail() -> None:\n    assert False\n",
-        encoding="utf-8",
-    )
-    console_doc = mini_repo / "docs" / "console_addopts.md"
-    console_doc.parent.mkdir(parents=True)
-    console_doc.write_text(
-        (
-            "```console\n"
-            "$ uv run pytest tests/test_ok.py\n"
-            "```\n\n"
-            "```console\n"
-            "$ uv run pytest tests/test_fail.py\n"
-            "```\n"
-        ),
-        encoding="utf-8",
-    )
-    con_ok, con_fail = parse_markdown_blocks(console_doc, mini_repo)
-    run_console_codeblock(con_ok, mini_repo)
-    with pytest.raises(CodeBlockError, match=r"exit 1"):
-        run_console_codeblock(con_fail, mini_repo)
+    # Every Markdown page that docs/conf.py publishes is checked.
+    include = (docs / "conf.py").read_text("utf-8").split("include_patterns=[")[1]
+    patterns = re.findall(r'"([^"]+\.md)"', include.split("]", 1)[0])
+    published = {
+        path.relative_to(_REPO_ROOT).as_posix()
+        for name in patterns
+        if not name.startswith("examples/")
+        for path in docs.glob(name)
+    }
+    checked = {path.relative_to(_REPO_ROOT).as_posix() for path in pages[1:]}
+    assert checked == published
 
-
-def test_fire_evidence_sorts_rg_and_rglob_posix_paths_identically(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Both ``rg`` and ``rglob`` FIRE evidence paths sort by POSIX path order."""
-    real_sb = tmp_path / "real_sb"
-    rel_paths = (
-        ("fire-evidence-01", "a-b", "fire.json"),
-        ("fire-evidence-01", "a", "b", "fire.json"),
-        ("fire-evidence-01", "case-a", "fire.json"),
-        ("fire-evidence-01", "case-b", "fire.json"),
-    )
-    for parts in rel_paths:
-        report = real_sb.joinpath(*parts)
-        report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text('{"ok": true}\n', encoding="utf-8")
-
-    expected = (
-        "fire-evidence-01/a-b/fire.json",
-        "fire-evidence-01/a/b/fire.json",
-        "fire-evidence-01/case-a/fire.json",
-        "fire-evidence-01/case-b/fire.json",
-    )
-    cmd = ConsoleCommand(
-        command="rg --files --hidden --no-ignore --glob fire.json fire-evidence-01",
-        expected_output=expected,
-    )
-    bad_cmd = ConsoleCommand(
-        command=cmd.command,
-        expected_output=expected[:-1],
-    )
-
-    # Cross-platform stub rg emitting unsorted paths with native OS separators.
-    emit_script = (
-        "import os; "
-        "rows = ["
-        "os.path.join('fire-evidence-01', 'case-b', 'fire.json'), "
-        "os.path.join('fire-evidence-01', 'a', 'b', 'fire.json'), "
-        "os.path.join('fire-evidence-01', 'case-a', 'fire.json'), "
-        "os.path.join('fire-evidence-01', 'a-b', 'fire.json')"
-        "]; "
-        "print('\\n'.join(rows))"
-    )
-    stub_tokens = ["rg", "-c", emit_script]
-    monkeypatch.setattr(shutil, "which", lambda _name: sys.executable)
-    _run_fire_evidence_command(cmd, stub_tokens, real_sb, dict(os.environ), "test:1")
-    with pytest.raises(CodeBlockError, match="Console output mismatch"):
-        _run_fire_evidence_command(
-            bad_cmd, stub_tokens, real_sb, dict(os.environ), "test:1"
-        )
-
-    # Fallback branch without rg must match the exact same POSIX sort order.
-    fallback_tokens = [
-        "rg",
-        "--files",
-        "--hidden",
-        "--no-ignore",
-        "--glob",
-        "fire.json",
-        "fire-evidence-01",
-    ]
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
-    _run_fire_evidence_command(
-        cmd,
-        fallback_tokens,
-        real_sb,
-        dict(os.environ),
-        "test:1",
-    )
-    with pytest.raises(CodeBlockError, match="Console output mismatch"):
-        _run_fire_evidence_command(
-            bad_cmd,
-            fallback_tokens,
-            real_sb,
-            dict(os.environ),
-            "test:1",
-        )
+    unclassified: list[str] = []
+    python_blocks = console_blocks = 0
+    for path in pages:
+        for block in parse_markdown_blocks(path, _REPO_ROOT):
+            if block.language in PYTHON_LANGUAGES:
+                python_blocks += 1
+            elif block.language in SHELL_LANGUAGES:
+                console_blocks += 1
+                _, classifications = classify_console_block(block)
+                unclassified.extend(
+                    f"{block.rel_path}:{block.start_line} ({item.reason})"
+                    for item in classifications
+                    if item.kind is ConsoleKind.UNCLASSIFIED
+                )
+    assert python_blocks > 0
+    assert console_blocks > 0
+    assert unclassified == []

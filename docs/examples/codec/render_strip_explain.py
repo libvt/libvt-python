@@ -16,8 +16,10 @@
 import libvt
 from libvt.codec import explain
 
-# @step: tip="Inspect raw VT byte stream", caption="Shows printable text plus CR, CSI 2K (EL), and SGR color tokens.", call="explain(raw)", returns="list[ExplainedSpan]"
+# @step: tip="Inspect raw VT byte stream", caption="Shows printable text plus CR, CSI 2K (EL), and SGR color tokens.", call="explain(raw)", returns="tuple[ExplainedSpan, ...]"
 raw = b"Loading 10%\r\x1b[2K\x1b[32mDone\x1b[0m"
+spans = explain(raw)
+assert spans and isinstance(spans, tuple)
 preview_term = libvt.Terminal(rows=1, cols=20)
 preview_term.feed(b"Loading 10%")
 # @capture: view="bytes", title="Input bytes -> explain() tokens", trace=raw, chunks=[{"label": "raw stream", "bytes": raw}], result={"raw": repr(raw)}
@@ -27,10 +29,10 @@ rendered = libvt.render(raw, rows=1, cols=20)
 assert rendered == "Done"
 emulated = libvt.Terminal(rows=1, cols=20)
 emulated.feed(raw)
-# @capture: target=emulated, trace=raw, result={"rendered": rendered}
+# @capture: target=emulated.frame, trace=raw, result={"rendered": rendered}
 
-# @step: tip="Strip escapes vs disassemble VT", caption="strip() concatenates printable text; explain() lists mnemonics.", call="strip(raw) & explain(raw)", returns="list[str]"
+# @step: tip="Strip escapes vs disassemble VT", caption="strip() concatenates printable text. Compare it with the control mnemonics from explain().", call="libvt.strip(raw)", returns="str"
 stripped = libvt.strip(raw)
 tokens = [s.mnemonic for s in explain(raw)]
 assert stripped == "Loading 10%Done"
-# @capture: target=emulated, trace=raw, result={"stripped": stripped, "tokens": tokens}
+# @capture: target=emulated.frame, trace=raw, result={"stripped": stripped, "tokens": tokens}

@@ -1,12 +1,13 @@
 [project]
 name = "libvt"
-version = "0.0.1a8"
+version = "0.0.1a8+published.1"
 description = "Headless terminal emulator and VT parser for Python."
 requires-python = ">=3.12,<4.0"
 authors = [
   {name = "Tony Narlock", email = "tony@git-pull.com"}
 ]
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
   "License :: OSI Approved :: MIT License",
@@ -31,6 +32,8 @@ readme = "README.md"
 dependencies = []
 
 [project.optional-dependencies]
+accelerator = []
+tmux = []
 pytest = [
   "pytest>=8.0",
 ]
@@ -47,8 +50,9 @@ Changelog = "https://libvt.git-pull.com/history.html"
 Issues = "https://github.com/libvt/libvt-python/issues"
 
 [project.entry-points.pytest11]
-libvt = "libvt.pytest_plugin"
-libvt_syrupy = "libvt.contrib.syrupy:_pytest_plugin"
+libvt = "libvt.contrib.pytest:_entry_point"
+libvt_syrupy = "libvt.contrib.syrupy:_entry_point"
+
 
 [dependency-groups]
 dev = [
@@ -117,15 +121,17 @@ exclude = [
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "src/libvt",
-  "tests",
-  "docs",
-  "examples",
-  "CHANGES",
-  "MIGRATION",
-  "README.md",
-  "LICENSE",
-  "conftest.py",
+  "src/libvt", "tests", "handbook", "companions", "/examples", "CHANGES", "MIGRATION",
+  "README.md", "LICENSE", "conftest.py", "docs/__init__.py", "docs/conf.py", "docs/index.md",
+  "CONSTITUTION.md", "docs/project/*.md", "docs/redirects.txt", "tests/fixtures/pty_process_group.py",
+  "docs/quickstart.md", "docs/player.rst", "docs/migration.rst", "docs/manifest.json", "docs/_ext",
+  "docs/_intersphinx", "scripts/*.py",
+  "docs/examples/**/*.py", "docs/examples/**/*.json", "docs/topics/index.md", "docs/topics/*.rst",
+  "docs/topics/migrating-from-pyte.md", "docs/api/index.md", "docs/api/*.rst", "docs/history.md",
+  "docs/project/adr/*.md", "docs/_templates", "docs/_static/brand",
+  "docs/_static/img", "docs/_static/css", "docs/_static/js", "docs/_static/typefaces",
+  "tests/test_docs_vt_player.py",
+  "tests/test_docs_vt_examples.py", "tests/test_docs_api_reference.py",
 ]
 
 [tool.uv]
@@ -152,6 +158,9 @@ sphinx-gp-sitemap = false
 sphinx-gp-theme = false
 sphinx-ux-autodoc-layout = false
 sphinx-ux-badges = false
+
+[tool.ty.src]
+include = ["src", "tests", "companions", "examples", "handbook/conf.py", "docs/conf.py", "conftest.py"]
 
 [tool.ty.environment]
 python-version = "3.12"
@@ -262,31 +271,13 @@ convention = "numpy"
 "scripts/bench_vt.py" = ["T201"]
 
 [tool.pytest.ini_options]
-addopts = [
-  "--tb=short",
-  "--no-header",
-  "--showlocals",
-  "--doctest-docutils-modules",
-  "-p no:doctest",
-  "--strict-markers",
-  "--ignore=docs/conf.py",
-  "--ignore=docs/examples",
-]
-doctest_optionflags = [
-  "ELLIPSIS",
-  "NORMALIZE_WHITESPACE",
-]
-testpaths = [
-  "src/libvt",
-  "tests",
-  "docs",
-  "README.md",
-]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
+addopts = ["--tb=short", "--strict-markers", "-p", "no:sphinx", "-m", "not slow"]
+testpaths = ["tests", "README.md", "docs"]
 xfail_strict = true
 markers = [
-  "documentation: executable Markdown code-block and literalinclude checks",
-  "integration: integration tests (require optional system utilities)",
+  "slow: builds docs or packages, or tests examples and plugins in fresh processes",
+  "documentation: executable documentation",
   "ghostty: differential tests against compiled libghostty-vt 1.0 shared library",
+  "integration: native integration",
 ]
+asyncio_default_fixture_loop_scope = "function"

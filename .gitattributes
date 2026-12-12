@@ -1,0 +1,2 @@
+# The Unicode break-test data is checked against its published digest.
+tests/fixtures/GraphemeBreakTest-17.0.0.txt -text

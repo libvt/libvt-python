@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from libvt.pytest_plugin import TerminalFactory
+from libvt.contrib.pytest import TerminalFactory
 from libvt.testing import assert_screen
 
 

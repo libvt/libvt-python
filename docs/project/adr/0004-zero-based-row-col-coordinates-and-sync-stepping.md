@@ -2,6 +2,9 @@
 
 # ADR 0004: Zero-based (row, col) coordinates, resize reflow, and ?2026 stepping
 
+This historical record describes the original API. See the
+{doc}`migration guide </migration>` for current names and behavior.
+
 ## Status
 
 Accepted. 2026-11-21.

@@ -50,7 +50,7 @@ what actually happens rather than that something is "supported".
 ## Who you are writing for
 
 The default reader writes Python and feeds terminal byte streams into
-libvt's high-level API — `Terminal`, `Screen`, `Snapshot`, `Cell`, and
+libvt's high-level API — `Session`, `Terminal`, `Frame`, `Row`, `Cell`, and
 `assert_screen()`. They are comfortable in Python and terminal output
 concepts, without needing to know libvt's internals: packed 64-bit row
 arrays, CSI subparameter bitmasks, or incremental UTF-8 decoder state.
@@ -260,13 +260,10 @@ rather than guessing the form. `just build-docs` catches a broken
 cross-reference; the doctests do not, so build the docs before you
 commit.
 
-`docs/topics/sync-and-asyncio.md` is the worked example: a concrete
-contract up front (`term.committed` retains the previous frame while
-`term.snapshot()` exposes live changes), independent self-contained
-doctests, separate headings for waiting, write queues, resizing, and
-cleanup, explicit platform and thread-ownership boundaries, and `{class}`
-/ `{meth}` / `{func}` cross-references on first mention. Read it before
-reshaping another page.
+`docs/topics/publications.rst` is a worked example. It states the
+observation contract up front, shows a synchronized repaint in an
+independent doctest and links each operation to its API entry. Read it
+before reshaping another page.
 
 ## The changelog
 
@@ -735,6 +732,22 @@ comment is judged by it. Preserve exact counts, dates, and SHAs that
 serve as evidence in benchmark results, release notes, stack traces, or
 lockfiles — that evidence is immune to the brittle-references rule
 above.
+
+### Interface copy and controls
+
+Read the screen with a task in hand. Keep labels that help the reader
+choose a destination, operate a control, distinguish two states or recover
+from an error. Remove a heading's decorative prefix, a hint that repeats
+a button, build trivia on a task page and slogans. Use plain text for
+actions. Emoji and terminal colors belong in the output when they are
+part of the example.
+
+Use the project's existing theme. Give motion, gradients, blur, borders
+and shadows a visible job. Check what changes when the effect is removed.
+On an index, a card should lead somewhere distinct. A second card around
+the first adds another boundary to read. For a status badge, show the
+event or data that changes it. A playback position, synchronized redraw
+and connection failure can each change what a reader does.
 
 ### Durable source links
 

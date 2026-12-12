@@ -24,11 +24,15 @@ import contextlib
 import dataclasses
 import functools
 import html
+import io
 import json
 import pathlib
+import posixpath
 import re
+import tempfile
 import typing as t
 import weakref
+import zipfile
 from collections.abc import Mapping
 
 from docutils import nodes
@@ -57,7 +61,6 @@ if t.TYPE_CHECKING:
 
 _GENERATED_MARKER = "<!-- generated: vt_examples -->"
 _RECIPE_DESC_MAX = 200
-_API_ROOT = pathlib.Path(__file__).resolve().parents[1] / "api"
 _APP_RECIPE_MAPS: weakref.WeakKeyDictionary[
     object, dict[str, tuple[ExampleSpec, RecipeMeta]]
 ] = weakref.WeakKeyDictionary()
@@ -91,7 +94,7 @@ TOPICS: tuple[TopicSpec, ...] = (
     TopicSpec(
         slug="terminal-basics",
         nav_title="Terminal Basics",
-        seo_title="Terminal Emulation & Snapshot Recipes in Python",
+        seo_title="Terminal Emulation & Published Frame Recipes in Python",
         summary=(
             "Feed VT byte streams, inspect styled cells and cursors, handle "
             "alternate screens, search scrollback, and track dirty rows."
@@ -160,6 +163,178 @@ TOPICS: tuple[TopicSpec, ...] = (
     ),
 )
 
+_ACTION_TITLES = {
+    "walkthrough": "Emulate a terminal session",
+    "snapshots": "Retain a terminal frame",
+    "subprocess-pty": "Drive an interactive child",
+    "assert-screen-box": "Assert a screen in display columns",
+    "testing-diffs": "Scrub and compare two frames",
+    "render-strip-explain": "Render, strip and explain terminal bytes",
+    "tmux-composite": "Compose a split tmux window",
+    "alt-screen-tui": "Restore the primary screen after a TUI",
+    "scrollback-reflow": "Search scrollback across a resize",
+    "incremental-deltas": "Update only changed rows",
+    "input-protocols": "Encode keys, paste and focus",
+    "osc-events-export": "Read notifications and hyperlinks",
+    "views-slicing": "Slice a frame and inspect runs",
+    "style-sgr-palette": "Inspect SGR colors and underline styles",
+    "modes-dec-ansi": "Set and query terminal modes",
+    "parser-chunking": "Parse a split escape sequence",
+    "formatter-exports": "Export a frame as HTML, VT or text",
+    "profiles-comparison": "Compare terminal profiles",
+    "limits-and-errors": "Handle unsafe input and assertion failures",
+    "status-osc-7501": "Track reported tasks and progress",
+    "graphics-placements": "Locate SIXEL and Kitty images",
+    "recorder-replay": "Inspect recent bytes and replay a recording",
+    "pytest-fixtures": "Test with isolated terminal fixtures",
+    "syrupy-snapshots": "Store a terminal snapshot in Amber",
+    "aio-stream-transport": "Attach an asyncio reader and writer",
+    "aio-pty-session": "Run an async PTY child",
+    "tmux-profile": "Configure an inner tmux pane",
+    "tmux-control": "Read tmux control records",
+}
+
+_RECIPE_INTRO = {
+    "walkthrough": (
+        "Feed a styled wire trace to {py:meth}`~libvt.terminal.Terminal.feed`, "
+        "then read the cells and cursor from "
+        "{py:attr}`~libvt.terminal.Terminal.frame`."
+    ),
+    "snapshots": (
+        "Read a {py:class}`~libvt.frame.Frame` after a progress line repaints. "
+        "Inspect its cursor, bold color and the text in "
+        "{py:attr}`~libvt.frame.Row.runs`."
+    ),
+    "subprocess-pty": (
+        "Launch a terminal child with {py:func}`~libvt.session.spawn`. Submit a "
+        "line and read the reply from "
+        "{py:meth}`~libvt.session.Session.wait_for`."
+    ),
+    "assert-screen-box": (
+        "Pass a physical layout to {py:func}`~libvt.testing.assert_box` and "
+        "compare what the terminal wrote with "
+        "{py:func}`~libvt.testing.assert_screen`."
+    ),
+    "testing-diffs": (
+        "Prepare an expected screen with {py:func}`~libvt.testing.vt_screen` "
+        "and compare the serialized rows with "
+        "{py:func}`~libvt.testing.format_vt_diff_lines`."
+    ),
+    "render-strip-explain": (
+        "Compare the text returned by {py:func}`~libvt.terminal.render` and "
+        "{py:func}`~libvt.terminal.strip`, then inspect the control bytes with "
+        "{py:func}`~libvt.codec.explain`."
+    ),
+    "tmux-composite": (
+        "Parse a split with {py:func}`~libvt.contrib.tmux.parse_layout` and "
+        "paint two addressed pane frames with "
+        "{py:func}`~libvt.contrib.tmux.compose`."
+    ),
+    "alt-screen-tui": (
+        "Read {py:attr}`~libvt.frame.Frame.buffer_kind` as an application "
+        "enters the alternate screen, repaints and restores its original "
+        "viewport."
+    ),
+    "scrollback-reflow": (
+        "Track a scrollback position with "
+        "{py:meth}`~libvt.terminal.Terminal.open_view` and compare its rows "
+        "after {py:meth}`~libvt.terminal.Terminal.resize`."
+    ),
+    "incremental-deltas": (
+        "Save a {py:class}`~libvt.frame.Frame` and use "
+        "{py:meth}`~libvt.frame.Frame.row_changes_since` to find which rows "
+        "changed after each feed."
+    ),
+    "input-protocols": (
+        "Encode keys, focus and paste through "
+        "{py:meth}`~libvt.terminal.Terminal.encode` and inspect the negotiated "
+        "{py:class}`~libvt.input.InputState`."
+    ),
+    "osc-events-export": (
+        "Collect {py:class}`~libvt.events.Event` callbacks from a "
+        "{py:class}`~libvt.terminal.Terminal` while the guest sets a title, "
+        "links text and reports its directory."
+    ),
+    "views-slicing": (
+        "Slice a {py:class}`~libvt.frame.Region` in display columns and use "
+        "{py:attr}`~libvt.frame.Row.runs` to inspect each run of styled cells."
+    ),
+    "style-sgr-palette": (
+        "Inspect {py:class}`~libvt.style.Style` in captured cells to "
+        "distinguish an {py:class}`~libvt.style.Indexed` palette entry from a "
+        "truecolor value."
+    ),
+    "modes-dec-ansi": (
+        "Send standard and private mode controls to "
+        "{py:meth}`~libvt.terminal.Terminal.feed`, then inspect "
+        "{py:attr}`~libvt.frame.Frame.modes` and the guest's replies."
+    ),
+    "parser-chunking": (
+        "Deliver a split escape sequence to "
+        "{py:meth}`~libvt.parser.Parser.feed` and observe when its complete "
+        "{py:class}`~libvt.parser.Csi` becomes available."
+    ),
+    "formatter-exports": (
+        "Read a saved frame as text, {py:meth}`~libvt.frame.Frame.to_html` and "
+        "{py:meth}`~libvt.frame.Frame.to_vt`; compare the styles and positions "
+        "each export preserves."
+    ),
+    "profiles-comparison": (
+        "Change {py:attr}`~libvt.config.Config.profile` and compare the guest "
+        "queries answered by {py:meth}`~libvt.terminal.Terminal.take_replies`."
+    ),
+    "limits-and-errors": (
+        "Catch {py:exc}`~libvt.errors.UnsafePasteError` when encoding an unsafe "
+        "paste and inspect the {py:exc}`~libvt.errors.ScreenMismatch` raised by "
+        "{py:func}`~libvt.testing.assert_box`."
+    ),
+    "status-osc-7501": (
+        "Send Rex reports and inspect {py:attr}`~libvt.frame.Frame.statuses` to "
+        "see which {py:class}`~libvt.status.ProgramStatus` the guest publishes."
+    ),
+    "graphics-placements": (
+        "Decode SIXEL and Kitty graphics. Inspect each "
+        "{py:class}`~libvt.graphics.Placement` and compare its occupied cells "
+        "with the rendered pixels."
+    ),
+    "recorder-replay": (
+        "Attach a {py:class}`~libvt.recorder.FlightRecorder` to a "
+        "{py:class}`~libvt.terminal.Terminal` and compare the captured wire "
+        "tail with the published screen."
+    ),
+    "pytest-fixtures": (
+        "Request {fixture}`vt_factory` to choose the test geometry, then "
+        "compare the resulting terminal through "
+        "{py:func}`~libvt.testing.assert_box`."
+    ),
+    "syrupy-snapshots": (
+        "Compare a published terminal using "
+        "{py:func}`~libvt.contrib.syrupy.vt_snapshot` and inspect the "
+        "representation saved by "
+        "{py:class}`~libvt.contrib.syrupy.VtSnapshotExtension`."
+    ),
+    "aio-stream-transport": (
+        "Pass a reader and writer to {py:func}`~libvt.aio.attach`, wait for a "
+        "published screen and inspect the replies sent back to the peer."
+    ),
+    "aio-pty-session": (
+        "Enter the asynchronous context returned by {py:func}`~libvt.aio.spawn`. "
+        "Use {py:meth}`~libvt.aio.AsyncProcess.wait_exit` to collect the native "
+        "child's status."
+    ),
+    "tmux-profile": (
+        "Select an inner-pane personality with "
+        "{py:func}`~libvt.contrib.tmux.profile`, disable replies with "
+        "{py:attr}`~libvt.config.Policy.emit_replies` and feed its styled text."
+    ),
+    "tmux-control": (
+        "Feed native records to "
+        "{py:meth}`~libvt.contrib.tmux.ControlParser.feed` and inspect command "
+        "identity and decoded bytes in each "
+        "{py:class}`~libvt.contrib.tmux.ControlEvent`."
+    ),
+}
+
 _TOPICS_BY_SLUG: dict[str, TopicSpec] = {t_.slug: t_ for t_ in TOPICS}
 
 _CATEGORY_DEFAULT_TOPIC: dict[str, str] = {
@@ -178,263 +353,146 @@ _CATEGORY_DEFAULT_TOPIC: dict[str, str] = {
 # Curated recipe metadata indexed by container id. Container files can override
 # ``topic``, ``nav_title``, ``recipe_title``, and ``seo_description`` in their
 # own TOML/JSON header; any newly added container also gets clean defaults.
-_CURATED_RECIPES: dict[str, tuple[str, str, str, str]] = {
+_CURATED_RECIPES: dict[str, tuple[str, str, str]] = {
     "walkthrough": (
         "terminal-basics",
         "Terminal walkthrough",
         "How to emulate a terminal in Python with libvt",
-        (
-            "Parse ANSI/VT500 escape sequences, render truecolor SGR and curly "
-            "underlines, read DSR replies, handle ?2026 sync frames, and capture "
-            "a Snapshot in Python."
-        ),
     ),
     "snapshots": (
         "terminal-basics",
-        "Feed & snapshots",
-        "How to feed VT bytes and capture terminal snapshots in Python",
-        (
-            "Feed UTF-8 ANSI sequences into Terminal, inspect committed vs live "
-            "text lines, read cursor coordinates, and check immutable cell styles "
-            "in Python."
-        ),
+        "Published frames",
+        "How to retain a published terminal frame in Python",
     ),
     "alt-screen-tui": (
         "terminal-basics",
         "Alternate screen",
         "How to inspect alternate screen TUIs (?1049) in Python",
-        (
-            "Track DECSET ?1049h / ?1049l transitions between primary shell "
-            "scrollback and full-screen alternate TUI buffers in Python with "
-            "ScreenSet."
-        ),
     ),
     "scrollback-reflow": (
         "terminal-basics",
         "Scrollback & reflow",
         "How to search terminal scrollback and resize reflow in Python",
-        (
-            "Page through bounded RLE terminal scrollback with viewport(), match "
-            "cells with find_cells(), and control wrap-on-resize reflow in Python."
-        ),
     ),
     "incremental-deltas": (
         "terminal-basics",
         "Incremental deltas",
-        "How to track dirty terminal rows with sync tokens in Python",
-        (
-            "Acquire a SyncToken baseline and compute minimal ScreenDelta dirty "
-            "row updates across terminal feeds using changes_since() in Python."
-        ),
+        "How to update rows from a retained terminal frame in Python",
     ),
     "views-slicing": (
         "terminal-basics",
         "Region slicing",
         "How to slice terminal regions and read styled rows in Python",
-        (
-            "Slice bounded rectangular RegionView panels, extract styled RowRun "
-            "segments, and inspect RowView cells from a headless terminal in Python."
-        ),
     ),
     "render-strip-explain": (
         "parsing-styling",
         "Strip & explain",
         "How to strip ANSI codes and explain VT sequences in Python",
-        (
-            "Compare emulated render(), regex-free strip(), and human-readable "
-            "codec.explain() token traces on raw terminal byte streams in Python."
-        ),
     ),
     "parser-chunking": (
         "parsing-styling",
         "VT500 parser",
         "How to parse split VT500 escape streams in Python",
-        (
-            "Use the sans-I/O Parser state machine in Python to decode Print, "
-            "CSI, and OSC actions across arbitrary UTF-8 and escape boundaries."
-        ),
     ),
     "style-sgr-palette": (
         "parsing-styling",
         "SGR & truecolor",
         "How to parse 256-color, truecolor RGB, and underline SGR styles in Python",
-        (
-            "Render and inspect ANSI-16, 256-color indexed, 24-bit RGB, bold, "
-            "italic, strikethrough, and curly or double SGR underline attributes in "
-            "Python."
-        ),
     ),
     "modes-dec-ansi": (
         "parsing-styling",
         "Terminal modes",
         "How to query and toggle DEC private terminal modes in Python",
-        (
-            "Inspect ModeState flags (?25 cursor, ?2026 sync output, ?2004 bracketed "
-            "paste) and answer DECRPM mode queries cleanly in Python."
-        ),
     ),
     "formatter-exports": (
         "parsing-styling",
         "Export HTML & VT",
         "How to export terminal screens to HTML, VT, and plain text in Python",
-        (
-            "Convert immutable terminal Snapshot buffers into plain text, ANSI VT "
-            "sequences, or semantic HTML markup with Formatter in Python."
-        ),
     ),
     "assert-screen-box": (
         "testing",
         "Box assertions",
         "How to assert terminal screen boxes and CJK alignment in Python",
-        (
-            "Assert rendered terminal output, wide double-width CJK graphemes, "
-            "and exact cursor coordinates using assert_screen_box() in Python tests."
-        ),
     ),
     "testing-diffs": (
         "testing",
         "Visual diffs",
         "How to scrub dynamic output and diff terminal frames in Python",
-        (
-            "Normalize dynamic paths and timestamps with vt_screen() scrubbers and "
-            "render boxed line and style diffs with format_vt_diff_lines() in Python."
-        ),
     ),
     "recorder-replay": (
         "testing",
         "Flight recorder",
         "How to capture trailing VT bytes with FlightRecorder in Python",
-        (
-            "Attach a zero-overhead FlightRecorder ring buffer or CompositeRecorder "
-            "to retain raw VT output bursts and inspect failure traces in Python."
-        ),
     ),
     "pytest-fixtures": (
         "testing",
         "Pytest fixtures",
         "How to test terminal apps with libvt pytest fixtures in Python",
-        (
-            "Inject vt_terminal, vt_factory, and vt_recorder fixtures from "
-            "libvt[pytest] for isolated geometry and flight-recorded pytest assertions."
-        ),
     ),
     "syrupy-snapshots": (
         "testing",
         "Syrupy snapshots",
         "How to snapshot terminal frames with Syrupy .ambr files in Python",
-        (
-            "Serialize scrubbed boxed terminal grids and active cell styles into "
-            "deterministic .ambr snapshot files with VtSnapshotExtension in Python."
-        ),
     ),
     "subprocess-pty": (
         "subprocesses-async",
         "Drive a PTY",
         "How to drive an interactive PTY subprocess in Python",
-        (
-            "Launch an interactive child command inside a real PTY, wait for prompt "
-            "output with wait_for(), send input lines atomically, and assert exit "
-            "status in Python."
-        ),
     ),
     "aio-stream-transport": (
         "subprocesses-async",
         "Async streams",
         "How to drive a headless terminal over asyncio streams in Python",
-        (
-            "Connect AsyncTerminalStream to asyncio StreamReader and ReplyWriter "
-            "transports to process live byte output without blocking in Python."
-        ),
     ),
     "aio-pty-session": (
         "subprocesses-async",
         "Async POSIX PTY",
         "How to run an interactive command on an async POSIX PTY in Python",
-        (
-            "Spawn a POSIX pseudo-terminal command with open_pty(), consume typed "
-            "async events, reply interactively, and close PtySession cleanly in Python."
-        ),
     ),
     "input-protocols": (
         "protocols-events",
         "Key & mouse input",
-        "How to encode keyboard, mouse, and paste input for terminals in Python",
-        (
-            "Encode KeyEvent, MouseEvent, and PasteEvent honoring Kitty keyboard, "
-            "SGR mouse, and ?2004 bracketed paste via Terminal.encode() in Python."
-        ),
+        "How to encode keyboard and paste input for terminals in Python",
     ),
     "osc-events-export": (
         "protocols-events",
         "OSC 8 & events",
         "How to read terminal events and OSC 8 hyperlinks in Python",
-        (
-            "Drain typed TitleChanged and Bell events, inspect per-cell OSC 8 "
-            "hyperlinks, and export styled HTML snapshots from libvt in Python."
-        ),
     ),
     "status-osc-7501": (
         "protocols-events",
         "OSC 7501 status",
         "How to track OSC 7501 and OSC 9;4 progress events in Python",
-        (
-            "Consume Rex OSC 7501 agent status updates and OSC 9;4 taskbar progress "
-            "through ProgramStatusStore and ProgramStatusChanged events in Python."
-        ),
     ),
     "graphics-placements": (
         "protocols-events",
         "SIXEL & Kitty",
         "How to track SIXEL and Kitty APC G image placements in Python",
-        (
-            "Inspect SIXEL and Kitty APC G inline graphic placements, grid bounds, "
-            "and identifiers alongside terminal text using GraphicsTracker in Python."
-        ),
     ),
     "tmux-composite": (
         "tmux",
         "Composite panes",
         "How to composite split tmux pane captures into one screen in Python",
-        (
-            "Decode tmux capture-pane -e output and composite multi-pane window "
-            "layouts with box dividers into a unified Snapshot in Python."
-        ),
     ),
     "tmux-profile": (
         "tmux",
         "tmux profile",
         "How to configure inner-pane tmux terminal profiles in Python",
-        (
-            "Build version-aware tmux host profiles controlling overline SGR, DCS "
-            "passthrough, and observer Policy settings in Python."
-        ),
     ),
     "tmux-control": (
         "tmux",
         "Control mode",
         "How to parse tmux -CC control mode output streams in Python",
-        (
-            "Stream tmux -CC stdout frames (%output, %layout-change) through "
-            "TmuxControlParser and synchronize TmuxPaneSync state in Python."
-        ),
     ),
     "profiles-comparison": (
         "configuration",
         "Host profiles",
         "How to emulate xterm, Kitty, and Linux console profiles in Python",
-        (
-            "Compare XTERM_PROFILE, KITTY_PROFILE, and LINUX_CONSOLE_PROFILE DA1 "
-            "and XTVERSION query replies and capability flags in Python."
-        ),
     ),
     "limits-and-errors": (
         "configuration",
         "Policy & limits",
         "How to enforce parser limits and unsafe-paste policies in Python",
-        (
-            "Bound scrollback, OSC payloads, and C0 control handling with Policy "
-            "and Limits, catching typed UnsafePasteError exceptions in Python."
-        ),
     ),
 }
 
@@ -479,11 +537,7 @@ def resolve_recipe_meta(
         or (curated[2] if curated is not None else "")
         or _fallback_seo_title(spec.title)
     )
-    seo_description = (
-        spec.seo_description.strip()
-        or (curated[3] if curated is not None else "")
-        or f"{spec.summary} Interactive Python recipe using {spec.primary_module}."
-    )
+    seo_description = spec.seo_description.strip() or spec.summary
     if len(seo_description) > _RECIPE_DESC_MAX:
         seo_description = seo_description[: _RECIPE_DESC_MAX - 3].rstrip() + "..."
 
@@ -509,30 +563,22 @@ def resolve_recipe_meta(
 
 @functools.lru_cache(maxsize=1)
 def _documented_py_modules() -> frozenset[str]:
-    """Scan ``docs/api/`` for modules that define a ``py:module`` domain entry."""
-    mods: set[str] = set()
-    if not _API_ROOT.is_dir():
-        return frozenset()
-    for md_path in _API_ROOT.rglob("*.md"):
-        text = md_path.read_text(encoding="utf-8")
-        mods.update(re.findall(r"(?:automodule|py:module)::\s*(\S+)", text))
-    return frozenset(mods)
+    """Link recipe module names to the same catalog the reference publishes."""
+    from docs._ext.vt_reference_catalog import MODULES
+
+    return frozenset(["libvt", *("libvt." + name for name in MODULES)])
 
 
 def _format_module_ref(mod: str) -> str:
     """Format a safe Sphinx cross-reference to module *mod*."""
     if mod in _documented_py_modules():
         return f"{{py:mod}}`{mod}`"
-    if mod.startswith("libvt."):
-        rel = mod.removeprefix("libvt.").replace(".", "/")
-        if (_API_ROOT / f"{rel}.md").is_file():
-            return f"{{doc}}`{mod} </api/{rel}>`"
     return f"``{mod}``"
 
 
 def _format_api_ref(ref: str) -> str:
     """Format a safe Sphinx cross-reference to symbol or fixture *ref*."""
-    if ref.startswith("libvt.pytest_plugin.vt_"):
+    if ref.startswith(("libvt.contrib.pytest.vt_", "libvt.pytest_plugin.vt_")):
         short = ref.rsplit(".", 1)[-1]
         return f"{{fixture}}`{short}`"
     return f"{{py:obj}}`{ref}`"
@@ -570,6 +616,25 @@ def _render_requirement_items(spec: ExampleSpec) -> list[str]:
     return items
 
 
+def _observed_result(result: object) -> str:
+    """Display short measured fields and label any excerpt by its actual range."""
+    if not isinstance(result, dict):
+        return json.dumps(result, ensure_ascii=False)
+    lines: list[str] = []
+    for key, value in result.items():
+        rendered = json.dumps(value, ensure_ascii=False)
+        if len(rendered) <= 104:
+            lines.append(f"{key} = {rendered}")
+        elif isinstance(value, list) and all(isinstance(v, str) for v in value):
+            lines.append(f"{key} =")
+            lines.extend(f"  {row}" for row in value)
+        elif isinstance(value, str):
+            lines.append(f"{key}[:64] = {json.dumps(value[:64], ensure_ascii=False)}")
+        else:
+            lines.append(f"{key} = {rendered}")
+    return "\n".join(lines) or "{}"
+
+
 def render_recipe_markdown(
     spec: ExampleSpec,
     meta: RecipeMeta,
@@ -581,7 +646,6 @@ def render_recipe_markdown(
     """Render complete, SEO-structured MyST Markdown for one container recipe."""
     variants_compiled = [(var, compile_variant(spec, var)) for var in spec.variants]
     _default_var, default_cv = variants_compiled[0]
-    source_lines = default_cv.example.source.splitlines()
 
     kw_tokens = list(
         dict.fromkeys([*spec.keywords, "python", "libvt", "terminal", "vt100", "ansi"])
@@ -604,13 +668,14 @@ def render_recipe_markdown(
     meta_items = [
         f'<span class="vt-recipe-meta__item"><code>{mod_html}</code></span>',
         *req_items,
-        (
+    ]
+    if github_url:
+        meta_items.append(
             '<span class="vt-recipe-meta__item">'
             f'<a class="vt-recipe-meta__link" href="{src_href}"'
             ' target="_blank" rel="noopener noreferrer">'
             f"Source: {html.escape(spec.path.name)}</a></span>"
-        ),
-    ]
+        )
     meta_strip = (
         '<div class="vt-recipe-meta">\n  ' + "\n  ".join(meta_items) + "\n</div>"
     )
@@ -620,47 +685,42 @@ def render_recipe_markdown(
         _GENERATED_MARKER,
         f"({spec.id}-recipe)=",
         "",
-        f"# {meta.recipe_title}",
+        f"# {_ACTION_TITLES.get(spec.id, spec.title)}",
         "",
-        meta.seo_description,
+        _RECIPE_INTRO.get(spec.id, meta.seo_description),
         "",
         meta_strip,
         "",
-        f":::{{vt-player}} {spec.id}",
-        ":recipe:",
-        ":compact:",
-        ":::",
-        "",
-        "## Complete runnable code",
-        "",
     ]
+    if not github_url:
+        source = posixpath.relpath(
+            meta.container_relpath, "docs/examples/" + meta.topic.slug
+        )
+        parts.extend([f"{{download}}`Download {spec.path.name} <{source}>`", ""])
+    parts.extend(
+        [
+            f":::{{vt-player}} {spec.id}",
+            ":recipe:",
+            ":compact:",
+            ":::",
+            "",
+            "## Complete runnable code",
+            "",
+        ]
+    )
 
-    if len(variants_compiled) == 1:
+    parts.extend(["```python", default_cv.example.source.rstrip(), "```", ""])
+    for var, _cv in variants_compiled[1:]:
+        name = f"../../_build/examples/variants/{spec.id}--{var.id}.py"
         parts.extend(
             [
-                "```python",
-                default_cv.example.source.rstrip(),
-                "```",
+                f"{{download}}`Run {var.label} <{name}>`",
                 "",
             ]
         )
-    else:
-        for var, cv in variants_compiled:
-            parts.extend(
-                [
-                    f":::{{tab}} {var.label}",
-                    "```python",
-                    cv.example.source.rstrip(),
-                    "```",
-                    ":::",
-                    "",
-                ]
-            )
 
     parts.extend(["## Step-by-step walkthrough", ""])
     for step in default_cv.example.steps[1:]:
-        s_line, e_line = step.lines
-        snippet = "\n".join(source_lines[max(0, s_line - 1) : e_line])
         parts.extend(
             [
                 f"### {step.index}. {step.short_tip}",
@@ -671,31 +731,14 @@ def render_recipe_markdown(
                 f"`{step.call}` -> `{step.return_type}`",
                 ":::",
                 "",
+                ":::{code-block} text",
+                ":class: vt-step-result",
+                "",
+                _observed_result(json.loads(step.result_json)),
+                ":::",
+                "",
             ]
         )
-        if snippet.strip():
-            parts.extend(["```python", snippet, "```", ""])
-        if step.result_json and step.result_json != "null":
-            parts.extend(
-                [
-                    '<details class="vt-recipe-step-output">',
-                    "<summary>Observed return value</summary>",
-                    "",
-                    "```json",
-                    step.result_json,
-                    "```",
-                    "",
-                    "</details>",
-                    "",
-                ]
-            )
-        if step.vt_trace:
-            token_word = "VT token" if len(step.vt_trace) == 1 else "VT tokens"
-            parts.append(
-                f"Decoded **{len(step.vt_trace)} {token_word}** via "
-                "{py:func}`libvt.codec.explain`."
-            )
-            parts.append("")
 
     parts.extend(["## API reference", ""])
     parts.append(
@@ -760,18 +803,14 @@ def render_topic_index_markdown(
         "",
     ]
 
-    for spec, meta in recipes:
-        variant_note = (
-            f" · {len(spec.variants)} variants" if len(spec.variants) > 1 else ""
-        )
+    for spec, _meta in recipes:
         parts.extend(
             [
-                f":::{{grid-item-card}} {meta.recipe_title}",
+                f":::{{grid-item-card}} {_ACTION_TITLES.get(spec.id, spec.title)}",
                 f":link: {spec.id}",
                 ":link-type: doc",
                 spec.summary,
                 "",
-                f"`{spec.primary_module}`{variant_note}",
                 ":::",
                 "",
             ]
@@ -834,6 +873,8 @@ def render_examples_index_markdown(
         "",
         desc,
         "",
+        "{doc}`Download the Last Beacon game and tour </topics/example-programs>`.",
+        "",
         filter_bar,
         "",
     ]
@@ -841,7 +882,7 @@ def render_examples_index_markdown(
     for topic, recipes in grouped:
         parts.extend(
             [
-                f"## {topic.nav_title}",
+                f"## {{doc}}`{topic.nav_title} <{topic.slug}/index>`",
                 "",
                 topic.summary,
                 "",
@@ -865,10 +906,9 @@ def render_examples_index_markdown(
                 ).lower(),
                 quote=True,
             )
-            req_badge = f" · `{spec.requires[0]}`" if spec.requires else ""
             parts.extend(
                 [
-                    f":::{{grid-item-card}} {meta.recipe_title}",
+                    f":::{{grid-item-card}} {_ACTION_TITLES.get(spec.id, spec.title)}",
                     f":link: {topic.slug}/{spec.id}",
                     ":link-type: doc",
                     ":class-card: vt-dir-card",
@@ -880,7 +920,6 @@ def render_examples_index_markdown(
                     "",
                     spec.summary,
                     "",
-                    f"`{spec.primary_module}`{req_badge}",
                     ":::",
                     "",
                 ]
@@ -985,6 +1024,13 @@ def generate_examples_docs(
         _write_if_changed(topic_index, render_topic_index_markdown(topic, items))
 
         for spec, meta in items:
+            for variant in spec.variants[1:]:
+                alternate = compile_variant(spec, variant)
+                target = examples_root.parent / "_build/examples/variants"
+                _write_if_changed(
+                    target / f"{spec.id}--{variant.id}.py",
+                    alternate.example.source.rstrip() + "\n",
+                )
             siblings = [(s, m) for s, m in items if s.id != spec.id]
             recipe_path = (topic_dir / f"{spec.id}.md").resolve()
             expected.add(recipe_path)
@@ -1065,13 +1111,39 @@ def _jsonld_script(data: Mapping[str, object]) -> str:
     return f'<script type="application/ld+json">{encoded}</script>'
 
 
+def _write_port_example(docs: pathlib.Path) -> None:
+    """Bundle the exact consumer shown on the page with its local import."""
+    project = docs.parent
+    files = (
+        project / "companions/read-screen.mjs",
+        project / "companions/port.mjs",
+        project / "LICENSE",
+    )
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for file in files:
+            archive.writestr(
+                zipfile.ZipInfo(file.name),
+                file.read_bytes(),
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+    target = docs / "_build/examples/published-frame-esm.zip"
+    if target.is_file() and target.read_bytes() == data.getvalue():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        staged = pathlib.Path(staging) / target.name
+        staged.write_bytes(data.getvalue())
+        staged.replace(target)
+
+
 def _on_builder_inited(app: Sphinx) -> None:
     """Generate/refresh ``docs/examples/**/*.md`` before Sphinx reads sources."""
-    examples_root = pathlib.Path(app.srcdir) / "examples"
+    source = pathlib.Path(app.srcdir)
+    _write_port_example(source)
+    examples_root = source / "examples"
     theme_opts = getattr(app.config, "html_theme_options", {}) or {}
-    github_url = str(
-        theme_opts.get("source_repository") or "https://github.com/libvt/libvt-python"
-    ).rstrip("/")
+    github_url = str(theme_opts.get("source_repository") or "").rstrip("/")
     source_branch = str(theme_opts.get("source_branch") or "master")
     _APP_RECIPE_MAPS[app] = generate_examples_docs(
         examples_root,
@@ -1125,19 +1197,19 @@ def _on_html_page_context(
     site_url = (
         getattr(app.config, "ogp_site_url", "")
         or getattr(app.config, "site_url", "")
-        or "https://libvt.git-pull.com/"
+        or ""
     )
-    if not site_url.endswith("/"):
+    if site_url and not site_url.endswith("/"):
         site_url = site_url + "/"
 
     recipe_map = _get_recipe_map(app, pagename)
     theme_opts = getattr(app.config, "html_theme_options", {}) or {}
-    github_url = str(
-        theme_opts.get("source_repository") or "https://github.com/libvt/libvt-python"
-    ).rstrip("/")
+    github_url = str(theme_opts.get("source_repository") or "").rstrip("/")
     source_branch = str(theme_opts.get("source_branch") or "master")
 
     def _abs_url(doc: str) -> str:
+        if not site_url:
+            return _rel_url(doc) or "#"
         if hasattr(builder, "get_target_uri"):
             return site_url + str(builder.get_target_uri(doc))
         return site_url + doc + "/"
@@ -1147,28 +1219,37 @@ def _on_html_page_context(
             return str(builder.get_relative_uri(pagename, doc))
         return doc
 
+    def breadcrumbs(*ancestors: tuple[str, str], current: str) -> str:
+        items = [
+            f'<li><a href="{html.escape(_rel_url(doc), quote=True)}">'
+            f"{html.escape(label)}</a></li>"
+            for doc, label in ancestors
+        ]
+        here = html.escape(_rel_url(pagename) or "#", quote=True)
+        items.append(
+            f'<li><a aria-current="page" href="{here}">{html.escape(current)}</a></li>'
+        )
+        return (
+            '<nav class="vt-recipe-crumbs" aria-label="Breadcrumb"><ol>'
+            + "".join(items)
+            + "</ol></nav>"
+        )
+
     if pagename in recipe_map:
         spec, meta = recipe_map[pagename]
         context["vt_recipe_aside_html"] = _render_recipe_aside_html(spec, meta)
-        ex_href = html.escape(_rel_url("examples/index"), quote=True)
-        top_href = html.escape(
-            _rel_url(f"examples/{meta.topic.slug}/index"), quote=True
+        context["vt_recipe_crumbs_html"] = breadcrumbs(
+            ("examples/index", "Examples"),
+            (f"examples/{meta.topic.slug}/index", meta.topic.nav_title),
+            current=meta.nav_title,
         )
-        context["vt_recipe_crumbs_html"] = (
-            '<nav class="vt-recipe-crumbs" aria-label="Breadcrumb">'
-            f'<a href="{ex_href}">Examples</a>'
-            '<span aria-hidden="true">/</span>'
-            f'<a href="{top_href}">{html.escape(meta.topic.nav_title)}</a>'
-            '<span aria-hidden="true">/</span>'
-            f'<span aria-current="page">{html.escape(meta.nav_title)}</span>'
-            "</nav>"
-        )
-        context["theme_source_view_link"] = (
-            f"{github_url}/blob/{source_branch}/{meta.container_relpath}?plain=true"
-        )
-        context["theme_source_edit_link"] = (
-            f"{github_url}/edit/{source_branch}/{meta.container_relpath}"
-        )
+        if github_url:
+            context["theme_source_view_link"] = (
+                f"{github_url}/blob/{source_branch}/{meta.container_relpath}?plain=true"
+            )
+            context["theme_source_edit_link"] = (
+                f"{github_url}/edit/{source_branch}/{meta.container_relpath}"
+            )
         jsonld = {
             "@context": "https://schema.org",
             "@graph": [
@@ -1235,13 +1316,8 @@ def _on_html_page_context(
         topic = _TOPICS_BY_SLUG.get(slug)
         if topic is not None:
             context["page_source_suffix"] = ""
-            ex_href = html.escape(_rel_url("examples/index"), quote=True)
-            context["vt_recipe_crumbs_html"] = (
-                '<nav class="vt-recipe-crumbs" aria-label="Breadcrumb">'
-                f'<a href="{ex_href}">Examples</a>'
-                '<span aria-hidden="true">/</span>'
-                f'<span aria-current="page">{html.escape(topic.nav_title)}</span>'
-                "</nav>"
+            context["vt_recipe_crumbs_html"] = breadcrumbs(
+                ("examples/index", "Examples"), current=topic.nav_title
             )
             jsonld = {
                 "@context": "https://schema.org",
@@ -1332,6 +1408,7 @@ def _resolve_step_meta_nodes(
         return_type = ""
         call_refs = ()
         ret_refs = ()
+        transcript = ""
         matched_item = default_items.get(ex_id)
         if matched_item is not None:
             raw_steps = matched_item.payload.get("steps")
@@ -1355,6 +1432,19 @@ def _resolve_step_meta_nodes(
                     return_type = str(step_dict.get("returnType", ""))
                     call_refs = _runs_from_json(step_dict.get("callRefs"))
                     ret_refs = _runs_from_json(step_dict.get("returnTypeRefs"))
+                    if is_html and (
+                        step_index == len(raw_steps) - 1
+                        or len(json.dumps(step_dict.get("result"), ensure_ascii=False))
+                        > 180
+                    ):
+                        href = html.escape(
+                            f"{doc_prefix}_vt_examples/{matched_item.rel_url}",
+                            quote=True,
+                        )
+                        transcript = (
+                            f' <a class="vt-step-transcript" href="{href}" download>'
+                            "Download recorded steps (JSON)</a>"
+                        )
 
         if not is_html:
             if call_sig and return_type:
@@ -1397,7 +1487,7 @@ def _resolve_step_meta_nodes(
         markup = (
             '<div class="vt-recipe-step-meta" '
             f'data-vt-walkthrough-step="{step_index}">'
-            f"{inner_html}</div>"
+            f"{inner_html}{transcript}</div>"
         )
         mount.replace_self([nodes.raw("", markup, format="html")])
 

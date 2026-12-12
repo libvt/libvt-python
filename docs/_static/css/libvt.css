@@ -52,3 +52,34 @@
   outline-offset: 2px;
   border-radius: 2px;
 }
+
+/* Keep definition controls beside the name when a signature wraps. */
+.gp-sphinx-api-header .gp-sphinx-api-layout-right,
+.gp-sphinx-api-header .gp-sphinx-api-link {
+  align-self: flex-start;
+}
+
+.gp-sphinx-api-header .gp-sphinx-api-layout-top {
+  order: -1;
+}
+
+.gp-sphinx-api-header .gp-sphinx-api-link {
+  visibility: visible;
+  opacity: 0;
+}
+
+.gp-sphinx-api-header:hover .gp-sphinx-api-link,
+.gp-sphinx-api-header:focus-within .gp-sphinx-api-link {
+  opacity: 1;
+}
+
+.gp-sphinx-api-header .gp-sphinx-api-link:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@media (hover: none) {
+  .gp-sphinx-api-header .gp-sphinx-api-link {
+    opacity: 1;
+  }
+}

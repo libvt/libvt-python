@@ -10,6 +10,7 @@ import shutil
 import typing as t
 from types import SimpleNamespace
 
+import pytest
 from docutils import nodes
 
 from docs._ext.vt_examples import (
@@ -124,7 +125,7 @@ def test_generate_examples_docs_hierarchy_idempotency_and_pruning(
     walkthrough_md = (tmp_path / "terminal-basics" / "walkthrough.md").read_text(
         encoding="utf-8"
     )
-    assert "# How to emulate a terminal in Python with libvt" in walkthrough_md
+    assert "# Emulate a terminal session" in walkthrough_md
     assert ":::{vt-player} walkthrough\n:recipe:\n:compact:\n:::" in walkthrough_md
     assert "## Complete runnable code" in walkthrough_md
     assert "## Step-by-step walkthrough" in walkthrough_md
@@ -140,11 +141,13 @@ def test_generate_examples_docs_hierarchy_idempotency_and_pruning(
     )
     assert "vt-recipe-meta__item vt-recipe-meta__link" not in walkthrough_md
 
-    # Multi-variant recipe renders variant code tabs
+    # The alternate runnable program has its own source download.
     scroll_md = (tmp_path / "terminal-basics" / "scrollback-reflow.md").read_text(
         encoding="utf-8"
     )
-    assert ":::{tab}" in scroll_md
+    assert "Run Crop (no reflow) <../../_build/examples/variants/" in scroll_md
+    assert "scrollback-reflow--no-reflow.py>" in scroll_md
+    assert ":::{tab}" not in scroll_md
 
     # Second run preserves mtimes (idempotent writes)
     recipe_path = tmp_path / "terminal-basics" / "walkthrough.md"
@@ -235,6 +238,11 @@ def test_render_recipe_and_frontpage_modes_and_html_context() -> None:
     assert "data-vt-recipe-aside-prev" in recipe_ctx["vt_recipe_aside_html"]
     assert "data-vt-recipe-aside-next" in recipe_ctx["vt_recipe_aside_html"]
     assert "data-vt-recipe-aside-tip" in recipe_ctx["vt_recipe_aside_html"]
+    assert "<ol><li>" in recipe_ctx["vt_recipe_crumbs_html"]
+    assert '<li><a aria-current="page"' in recipe_ctx["vt_recipe_crumbs_html"]
+    local = render_recipe_markdown(walk_spec, walk_meta, siblings=(), github_url="")
+    assert "{download}`Download walkthrough.py <../core/walkthrough.py>`" in local
+    assert "/blob/" not in local
     assert "Jump to code" not in recipe_ctx["vt_recipe_aside_html"]
     assert "vt-term__frame" in recipe_ctx["vt_recipe_aside_html"]
     assert '<nav class="vt-recipe-crumbs"' in recipe_ctx["vt_recipe_crumbs_html"]
@@ -316,7 +324,30 @@ def test_render_recipe_and_frontpage_modes_and_html_context() -> None:
     assert "style-sgr-palette" in front_urls
 
 
-def test_step_meta_directive_links_autodoc_and_intersphinx_symbols() -> None:
+@pytest.mark.parametrize(
+    ("recipe", "step", "route", "function", "result", "container"),
+    [
+        (
+            "render-strip-explain",
+            1,
+            "parsing-styling",
+            "libvt.codec.explain",
+            "libvt.codec.ExplainedSpan",
+            "tuple",
+        ),
+        (
+            "tmux-control",
+            2,
+            "tmux",
+            "libvt.contrib.tmux.ControlParser.feed",
+            "libvt.contrib.tmux.ControlEvent",
+            "list",
+        ),
+    ],
+)
+def test_step_meta_directive_links_autodoc_and_intersphinx_symbols(
+    recipe: str, step: int, route: str, function: str, result: str, container: str
+) -> None:
     """Verify walkthrough step-meta containers resolve autodoc & Python links."""
 
     class _FakeBuilder:
@@ -327,23 +358,17 @@ def test_step_meta_directive_links_autodoc_and_intersphinx_symbols() -> None:
             return f"{docname}/" if docname != "index" else ""
 
     py_objects = {
-        "libvt.codec.explain": SimpleNamespace(
-            docname="api/codec",
-            node_id="libvt.codec.explain",
-            objtype="function",
+        function: SimpleNamespace(
+            docname="api/owner",
+            node_id=function,
+            objtype="method" if recipe == "tmux-control" else "function",
         ),
-        "libvt.codec.ExplainedSpan": SimpleNamespace(
-            docname="api/codec",
-            node_id="libvt.codec.ExplainedSpan",
-            objtype="class",
-        ),
+        result: SimpleNamespace(docname="api/owner", node_id=result, objtype="class"),
     }
+    generic_url = f"https://docs.python.org/3/builtins/stdtypes.html#{container}"
     intersphinx_inv = {
         "py:class": {
-            "list": SimpleNamespace(
-                project_name="Python",
-                uri="https://docs.python.org/3/builtins/stdtypes.html#list",
-            ),
+            container: SimpleNamespace(project_name="Python", uri=generic_url),
         },
     }
     app = t.cast(
@@ -358,26 +383,24 @@ def test_step_meta_directive_links_autodoc_and_intersphinx_symbols() -> None:
     )
 
     mount = nodes.container(classes=["vt-step-meta-mount"])
-    mount["vt_example_id"] = "render-strip-explain"
-    mount["vt_step_index"] = 1
-    mount["vt_fallback"] = "`explain(raw)` -> `list[ExplainedSpan]`"
+    mount["vt_example_id"] = recipe
+    mount["vt_step_index"] = step
+    mount["vt_fallback"] = "unresolved"
     tree = nodes.section()
     tree += mount
 
     _resolve_step_meta_nodes(
         app,
         t.cast("t.Any", tree),
-        "examples/parsing-styling/render-strip-explain",
+        f"examples/{route}/{recipe}",
     )
     rendered_nodes = list(tree.findall(nodes.raw))
     assert len(rendered_nodes) == 1
     rendered_html = rendered_nodes[0].astext()
-    assert 'data-vt-walkthrough-step="1"' in rendered_html
-    assert 'href="../../../api/codec/#libvt.codec.explain"' in rendered_html
-    assert 'href="../../../api/codec/#libvt.codec.ExplainedSpan"' in rendered_html
-    assert (
-        'href="https://docs.python.org/3/builtins/stdtypes.html#list"' in rendered_html
-    )
+    assert f'data-vt-walkthrough-step="{step}"' in rendered_html
+    assert f'href="../../../api/owner/#{function}"' in rendered_html
+    assert f'href="../../../api/owner/#{result}"' in rendered_html
+    assert f'href="{generic_url}"' in rendered_html
 
 
 def test_recipe_prose_links_autodoc_and_fixture_symbols() -> None:

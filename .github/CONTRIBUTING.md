@@ -69,7 +69,11 @@ Test:
 $ uv run pytest
 ```
 
-Documentation is a gate, not a courtesy. Doctests in docstrings,
+The default run skips `slow` tests. Run `uv run pytest -m slow` to build the
+site and distribution archives and exercise plugins in fresh pytest sessions.
+The coverage job runs both sets with `uv run pytest -m ""`.
+
+Doctests in docstrings,
 documentation pages, and `README.md` — together with plain `python` fences,
 runnable `console` fences, and `{literalinclude}` directives in `README.md`
 and `docs/` — are collected and executed by `pytest` (run

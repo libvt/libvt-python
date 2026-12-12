@@ -1,13 +1,10 @@
 # AGENTS.md
 
-libvt is a pure-Python, zero-dependency, typed virtual terminal emulator
-and streaming VT parser (`Parser` → `Terminal` / `Screen` / `Snapshot` +
-`Event`s). It ships a transport-only `asyncio` stream and POSIX PTY
-adapter (`libvt.aio`), a namespace-safe pytest plugin
-(`libvt.pytest_plugin`), mode-aware input encoders (`libvt.input`), and
-visual boxed screen assertions (`libvt.testing`), serving
-[libtmux](https://github.com/tmux-python/libtmux) and general Python
-terminal testing without LGPL copyleft obligations.
+libvt is a typed virtual terminal emulator and streaming VT parser.
+A `Session` owns a `Terminal`. Each published `Frame` contains `Row`
+values indexed by display `Cell`. The base package has no runtime
+dependencies. It serves [libtmux](https://github.com/tmux-python/libtmux)
+and general Python terminal testing.
 
 Follow the conventions already in the tree, and keep a change scoped to
 what was asked for.
@@ -17,24 +14,26 @@ what was asked for.
 | Path | What it is |
 | ---- | ---------- |
 | `src/libvt/parser.py`, `modes.py`, `style.py`, `config.py`, `profiles.py` | VT500 byte parser, CSI subparameters, modes, SGR styles, `Profile` / `Policy` / `Limits`, and host presets |
-| `src/libvt/_ucd.py`, `_grid.py`, `screen.py`, `terminal.py` | Unicode 17 width/clustering tables, packed viewport & RLE scrollback rows, `Screen` / `ScreenSet`, `Terminal`, `Snapshot`, and `Formatter` |
-| `src/libvt/status.py`, `events.py`, `input.py`, `codec.py` | Rex `OSC 7501` program status store, open `Event` hierarchy, mode-aware input encoders, and cold-path VT sequence explainer |
-| `src/libvt/graphics.py`, `contrib/tmux/` | Zero-dependency `SIXEL` / Kitty `APC G` placement tracker and decoupled `tmux` `profile` / `capture` / `window` / `control` modules |
-| `src/libvt/aio.py`, `__main__.py`, `exc.py` | `AsyncTerminalStream`, POSIX `open_pty()`, `python -m libvt` CLI (`explain`, `render`, `strip`), and exceptions |
-| `src/libvt/testing.py` | Zero-dependency `assert_screen`, `assert_screen_box`, `FlightRecorder` diagnostics, and boxed VT + `SGR` `vt_screen` / `serialize_vt_snapshot` / `format_vt_diff_lines` utilities |
-| `src/libvt/pytest_plugin.py` | Import-light `pytest11` plugin (`libvt[pytest]`): `vt_terminal`, `vt_factory`, `vt_recorder`, `vt_parser`, and `vt_pty` |
-| `src/libvt/contrib/syrupy.py` | Optional `syrupy` `.ambr` adapter (`libvt[syrupy]`): `VtSnapshotExtension` and conditional `vt_snapshot` `pytest11` hook |
-| `src/libvt/contrib/subprocess.py` | Synchronous PTY/ConPTY subprocess driver (`open_terminal`, `run_terminal`, `TerminalProcess`, `VT`, `Capture`, `CompletedTerminal`) |
+| `src/libvt/unicode.py`, `_properties.py`, `grid.py`, `frame.py` | Unicode 17 tables, grid updates, scrollback and immutable frames |
+| `src/libvt/terminal.py`, `observation.py`, `recording.py` | Emulation, publication, views, checkpoints and replay |
+| `src/libvt/status.py`, `events.py`, `input.py`, `codec.py` | Rex `OSC 7501` status, events, mode-aware input and VT sequence explanations |
+| `src/libvt/graphics.py`, `contrib/tmux.py` | SIXEL and Kitty placements, tmux capture, composition and control mode |
+| `src/libvt/session.py`, `aio.py`, `backends.py` | Process and stream lifetime, blocking and asynchronous I/O, PTY and ConPTY backends |
+| `src/libvt/__main__.py`, `errors.py` | `python -m libvt` commands and public exceptions |
+| `src/libvt/testing.py`, `recorder.py` | `assert_screen`, `assert_box`, `golden`, `vt_screen` and `FlightRecorder` diagnostics |
+| `src/libvt/contrib/pytest.py`, `contrib/syrupy.py` | `pytest11` fixtures, replay reports and the `vt_snapshot` adapter for Amber |
+| `companions/` | Capability registry, portable fixtures and example consumers |
 | `tests/` | Functional, property-fuzz, PTY, CLI, and fixture tests organized by module under test |
 | `docs/` | Sphinx/MyST site: `topics/` (concepts), `api/` (autodoc), `project/` (contributing, releasing, ADRs `0001`–`0010`) |
 | `scripts/` | Unicode table generator (`generate_ucd.py`) and VT throughput benchmarks (`bench_vt.py`, `benchmark.py`) |
 | `README.md` | Executable quickstart — plain `python` and runnable `console` blocks run via `tests/_docs_codeblocks.py` alongside doctests |
-| `CHANGES` | The changelog, rendered as a docs page |
+| `CHANGES` | The changelog, downloadable from the history page |
 | `MIGRATION` | Deprecation and migration notes |
 | `conftest.py` | Root fixtures (`doctest_namespace` seeding) and `pytest_collect_file` hook for `tests/_docs_codeblocks.py` |
 
 ## Which policy applies
 
+- Use the [project constitution](CONSTITUTION.md) for design values and long-term goals.
 - Documentation, user-facing text, `CHANGES`, release notes, commit
   messages, docstrings, and source comments:
   [.github/WRITING.md](.github/WRITING.md)

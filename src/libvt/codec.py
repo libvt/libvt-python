@@ -1,58 +1,42 @@
-"""Cold-path VT byte-stream disassembler for ``explain()`` and failure dumps."""
+"""Display-safe explanations with half-open VT wire offsets."""
 
 from __future__ import annotations
 
-import collections.abc
+from collections import abc
 from dataclasses import dataclass
 
-from libvt._ucd import sanitize_terminal_text
-from libvt.modes import DEC_PRIVATE_MASK, Mode
-from libvt.parser import (
-    ApcDispatch,
-    CsiDispatch,
-    DcsDispatch,
-    EscDispatch,
-    Execute,
-    OscDispatch,
-    Parser,
-    Print,
-)
+from . import parser
+from ._buffers import wire_bytes
+from .modes import AnsiMode, DecMode
 
 
 @dataclass(frozen=True, slots=True)
 class ExplainedSpan:
-    """Human-readable disassembly of one parsed VT token.
+    """A display-safe interpretation of a half-open interval of wire bytes."""
 
-    Attributes
-    ----------
-    kind : str
-        Token family (``"PRINT"``, ``"C0"``, ``"ESC"``, ``"CSI"``, ``"OSC"``,
-        ``"DCS"``, or ``"APC"``).
-    mnemonic : str
-        Standard ECMA-48 / DEC / modern VT mnemonic (e.g. ``"CUP"``, ``"SGR"``,
-        ``"DECSET"``, ``"OSC 7501"``).
-    summary : str
-        Sanitized parameter and meaning summary.
-    """
-
-    kind: str
+    start: int
+    stop: int
+    family: str
     mnemonic: str
-    summary: str
+    description: str
 
 
-_C0_NAMES: dict[int, tuple[str, str]] = {
-    0x07: ("BEL", "bell"),
-    0x08: ("BS", "backspace"),
-    0x09: ("HT", "horizontal tab"),
-    0x0A: ("LF", "line feed"),
-    0x0B: ("VT", "vertical tab"),
-    0x0C: ("FF", "form feed"),
-    0x0D: ("CR", "carriage return"),
-    0x0E: ("SO", "shift out -> G1"),
-    0x0F: ("SI", "shift in -> G0"),
+_CONTROLS = {
+    0: "NUL",
+    5: "ENQ",
+    7: "BEL",
+    8: "BS",
+    9: "HT",
+    10: "LF",
+    11: "VT",
+    12: "FF",
+    13: "CR",
+    14: "SO",
+    15: "SI",
+    17: "DC1",
+    19: "DC3",
 }
-
-_CSI_NAMES: dict[str, str] = {
+_CSI = {
     "@": "ICH",
     "A": "CUU",
     "B": "CUD",
@@ -75,7 +59,7 @@ _CSI_NAMES: dict[str, str] = {
     "`": "HPA",
     "a": "HPR",
     "b": "REP",
-    "c": "DA1",
+    "c": "DA",
     "d": "VPA",
     "e": "VPR",
     "f": "HVP",
@@ -84,169 +68,278 @@ _CSI_NAMES: dict[str, str] = {
     "l": "RM",
     "m": "SGR",
     "n": "DSR",
-    "q": "XTVERSION/DECSCUSR",
+    "q": "DECSCUSR",
     "r": "DECSTBM",
-    "s": "DECSLRM/SCOSC",
+    "s": "SCOSC",
     "t": "XTWINOPS",
-    "u": "SCORC/KITTY_KBD",
-}
-
-_OSC_NAMES: dict[int, str] = {
-    0: "OSC 0 (icon+title)",
-    1: "OSC 1 (icon)",
-    2: "OSC 2 (title)",
-    4: "OSC 4 (palette)",
-    7: "OSC 7 (cwd)",
-    8: "OSC 8 (hyperlink)",
-    9: "OSC 9 (notification/progress)",
-    10: "OSC 10 (fg color)",
-    11: "OSC 11 (bg color)",
-    12: "OSC 12 (cursor color)",
-    22: "OSC 22 (pointer shape)",
-    52: "OSC 52 (clipboard)",
-    66: "OSC 66 (text sizing)",
-    99: "OSC 99 (kitty notification)",
-    104: "OSC 104 (reset palette)",
-    110: "OSC 110 (reset fg color)",
-    111: "OSC 111 (reset bg color)",
-    112: "OSC 112 (reset cursor color)",
-    133: "OSC 133 (semantic prompt)",
-    633: "OSC 633 (shell integration)",
-    777: "OSC 777 (notification)",
-    3008: "OSC 3008 (context)",
-    5522: "OSC 5522 (mime clipboard)",
-    7501: "OSC 7501 (program status)",
+    "u": "SCORC",
 }
 
 
-def _describe_mode(code: int, *, private: bool) -> str:
-    prefix = "?" if private else ""
-    if not (0 <= code < DEC_PRIVATE_MASK):
-        return f"{prefix}{code}"
-    raw = (DEC_PRIVATE_MASK | code) if private else code
-    try:
-        name = Mode(raw).name
-    except ValueError:
-        return f"{prefix}{code}"
-    return f"{prefix}{code} ({name})"
+_CSI_FORMS = {
+    ("?", "", "h"): "DECSET",
+    ("?", "", "l"): "DECRST",
+    ("?", "", "J"): "DECSED",
+    ("?", "", "K"): "DECSEL",
+    ("?", "", "s"): "XTSAVE",
+    ("?", "", "r"): "XTRESTORE",
+    ("?", "", "S"): "XTSMGRAPHICS",
+    (">", "", "q"): "XTVERSION",
+    ("", " ", "q"): "DECSCUSR",
+    ("", '"', "q"): "DECSCA",
+    ("", "$", "p"): "DECRQM",
+    ("?", "$", "p"): "DECRQM",
+    ("", "!", "p"): "DECSTR",
+    (">", "", "c"): "DA2",
+    ("=", "", "c"): "DA3",
+    ("?", "", "n"): "DECDSR",
+    (">", "", "m"): "XTMODKEYS",
+    ("?", "", "u"): "KITTY_KBD",
+    ("<", "", "u"): "KITTY_KBD",
+    (">", "", "u"): "KITTY_KBD",
+    ("=", "", "u"): "KITTY_KBD",
+}
+
+_OSC_NAMES = {
+    0: "icon+title",
+    1: "icon",
+    2: "title",
+    4: "palette",
+    7: "cwd",
+    8: "hyperlink",
+    9: "notification/progress",
+    10: "fg color",
+    11: "bg color",
+    12: "cursor color",
+    22: "pointer shape",
+    52: "clipboard",
+    66: "text sizing",
+    99: "kitty notification",
+    104: "reset palette",
+    110: "reset fg color",
+    111: "reset bg color",
+    112: "reset cursor color",
+    133: "semantic prompt",
+    633: "shell integration",
+    777: "notification",
+    3008: "context",
+    5522: "mime clipboard",
+    7501: "program status",
+}
+
+_ANSI_MNEMONICS = {4: "IRM", 20: "LNM"}
+_PRIVATE_MNEMONICS = {
+    1: "DECCKM",
+    3: "DECCOLM",
+    5: "DECSCNM",
+    6: "DECOM",
+    7: "DECAWM",
+    9: "MOUSE_X10",
+    25: "DECTCEM",
+    47: "ALT_SCREEN_47",
+    67: "BACKARROW_IS_BS",
+    69: "DECLRMM",
+    80: "DECSDM",
+    95: "DECNCSM",
+    1000: "MOUSE_VT200",
+    1002: "MOUSE_BUTTON_EVENT",
+    1003: "MOUSE_ANY_EVENT",
+    1004: "FOCUS_EVENT",
+    1006: "MOUSE_SGR",
+    1016: "MOUSE_SGR_PIXELS",
+    1047: "ALT_SCREEN_1047",
+    1048: "DECSC_1048",
+    1049: "ALT_SCREEN",
+    2026: "SYNCHRONIZED_OUTPUT",
+    2048: "IN_BAND_RESIZE",
+}
+
+_C0_DESCRIPTION = {
+    0: "null",
+    5: "enquiry",
+    7: "bell",
+    8: "backspace",
+    9: "horizontal tab",
+    10: "line feed",
+    11: "vertical tab",
+    12: "form feed",
+    13: "carriage return",
+    14: "select G1",
+    15: "select G0",
+    17: "device control 1",
+    19: "device control 3",
+}
+
+_ESC_NAMES = {
+    "7": "DECSC",
+    "8": "DECRC",
+    "D": "IND",
+    "E": "NEL",
+    "M": "RI",
+    "c": "RIS",
+    "H": "HTS",
+    "N": "SS2",
+    "O": "SS3",
+    "=": "DECKPAM",
+    ">": "DECKPNM",
+}
+_CHARSETS = {
+    "(": "G0",
+    ")": "G1",
+    "*": "G2",
+    "+": "G3",
+    "-": "G1",
+    ".": "G2",
+    "/": "G3",
+}
 
 
-def _explain_csi(act: CsiDispatch) -> ExplainedSpan:
-    pfx = chr(act.prefix) if act.prefix else ""
-    inter = act.intermediates.decode("ascii", errors="replace")
-    fin = chr(act.final)
-    vals = ";".join(str(v) for v in act.params.values)
-
-    if act.prefix == ord("?") and not inter and fin in ("h", "l"):
-        mnem = "DECSET" if fin == "h" else "DECRST"
-        modes = ", ".join(_describe_mode(v, private=True) for v in act.params.values)
-        state_word = "set" if fin == "h" else "reset"
-        return ExplainedSpan("CSI", mnem, f"{modes} = {state_word}")
-
-    if inter == "$" and fin == "p":
-        code = act.params.raw_or_default(0, 0)
-        return ExplainedSpan(
-            "CSI",
-            "DECRQM",
-            _describe_mode(code, private=act.prefix == ord("?")),
-        )
-
-    if fin == "u" and pfx in (">", "<", "=", "?"):
-        return ExplainedSpan("CSI", "KITTY_KBD", f"{pfx}{vals}u")
-
-    if pfx == ">" and fin == "q" and not inter:
-        return ExplainedSpan("CSI", "XTVERSION", ">q")
-
-    if inter == '"' and fin == "q":
-        return ExplainedSpan("CSI", "DECSCA", f'{vals}"q')
-
-    if pfx == "?" and fin in ("J", "K"):
-        mnem = "DECSED" if fin == "J" else "DECSEL"
-        return ExplainedSpan("CSI", mnem, f"?{vals}{fin}")
-
-    if pfx == "?" and not inter and fin in ("s", "r"):
-        mnem = "XTSAVE" if fin == "s" else "XTRESTORE"
-        return ExplainedSpan("CSI", mnem, f"?{vals}{fin}")
-
-    if pfx == "?" and not inter and fin == "S":
-        return ExplainedSpan("CSI", "XTSMGRAPHICS", f"?{vals}S")
-
-    mnem = _CSI_NAMES.get(fin, f"CSI {fin}")
-    return ExplainedSpan("CSI", mnem, f"{pfx}{vals}{inter}{fin}")
+def _safe(data: bytes) -> str:
+    return _safe_text(data.decode("utf-8", errors="replace"))
 
 
-def explain(data: collections.abc.Buffer | str) -> tuple[ExplainedSpan, ...]:
-    """Disassemble *data* into sanitized :class:`ExplainedSpan` records."""
-    raw = data.encode("utf-8") if isinstance(data, str) else data
-    parser = Parser()
-    actions = parser.feed(raw)
-    spans: list[ExplainedSpan] = []
-
-    for act in actions:
-        if isinstance(act, Print):
-            spans.append(
-                ExplainedSpan("PRINT", "TEXT", repr(sanitize_terminal_text(act.text))),
-            )
-        elif isinstance(act, Execute):
-            mnem, desc = _C0_NAMES.get(act.byte, (f"0x{act.byte:02X}", "control"))
-            spans.append(ExplainedSpan("C0", mnem, f"{desc} (0x{act.byte:02x})"))
-        elif isinstance(act, EscDispatch):
-            inter = act.intermediates.decode("ascii", errors="replace")
-            fin = chr(act.final)
-            if inter in ("(", ")", "*", "+"):
-                slot = {"(": "G0", ")": "G1", "*": "G2", "+": "G3"}[inter]
-                spans.append(ExplainedSpan("ESC", "SCS", f"{slot} -> {fin!r}"))
-            elif inter == "%" and fin in ("@", "G"):
-                target = "UTF-8" if fin == "G" else "legacy"
-                spans.append(ExplainedSpan("ESC", "DOCS", f"encoding -> {target}"))
-            else:
-                spans.append(ExplainedSpan("ESC", f"ESC {inter}{fin}", f"{inter}{fin}"))
-        elif isinstance(act, CsiDispatch):
-            spans.append(_explain_csi(act))
-        elif isinstance(act, OscDispatch):
-            mnem = _OSC_NAMES.get(act.code, f"OSC {act.code}")
-            body = sanitize_terminal_text(act.data.decode("utf-8", errors="replace"))
-            if len(body) > 96:
-                body = body[:96] + "..."
-            spans.append(ExplainedSpan("OSC", mnem, body))
-        elif isinstance(act, DcsDispatch):
-            inter = act.intermediates.decode("ascii", errors="replace")
-            fin = chr(act.final)
-            if not act.prefix and not inter and fin == "q":
-                mnem = "SIXEL"
-            elif inter == "$":
-                mnem = "DECRQSS"
-            elif inter == "+":
-                mnem = "XTGETTCAP"
-            else:
-                mnem = f"DCS {inter}{fin}"
-            preview = sanitize_terminal_text(
-                act.data[:64].decode("utf-8", errors="replace"),
-            )
-            spans.append(
-                ExplainedSpan("DCS", mnem, f"len={len(act.data)} {preview!r}"),
-            )
-        elif isinstance(act, ApcDispatch):
-            mnem = "KITTY_GFX" if act.data.startswith(b"G") else "APC"
-            preview = sanitize_terminal_text(
-                act.data[:64].decode("utf-8", errors="replace"),
-            )
-            spans.append(
-                ExplainedSpan("APC", mnem, f"len={len(act.data)} {preview!r}"),
-            )
-
-    return tuple(spans)
-
-
-def format_explain(data: collections.abc.Buffer | str) -> str:
-    """Format :func:`explain` spans as aligned one-line records."""
-    return "\n".join(
-        f"{sp.kind:<5} {sp.mnemonic:<28} {sp.summary}" for sp in explain(data)
+def _safe_text(text: str) -> str:
+    return "".join(
+        ch
+        if ch.isprintable()
+        else f"\\x{ord(ch):02x}"
+        if ord(ch) < 256
+        else ascii(ch)[1:-1]
+        for ch in text
     )
 
 
-__all__ = [
-    "ExplainedSpan",
-    "explain",
-    "format_explain",
-]
+def _payload_preview(data: bytes) -> str:
+    return f"{len(data)} bytes {_safe(data[:64])}" + ("…" if len(data) > 64 else "")
+
+
+def _csi_label(action: parser.Csi) -> tuple[str, str]:
+    params = ";".join(
+        ":".join("" if value is None else str(value) for value in group)
+        for group in action.params.groups
+    )
+    form = action.prefix, action.intermediates, action.final
+    name = _CSI_FORMS.get(form)
+    if name is None:
+        name = _CSI.get(action.final, "CSI") if not any(form[:2]) else "CSI"
+        if name == "SCOSC" and len(action.params.groups) > 1:
+            name = "DECSLRM"
+    description = f"{action.prefix}{params}{action.intermediates}{action.final}"
+    if name in {"SM", "RM", "DECSET", "DECRST", "DECRQM", "XTSAVE", "XTRESTORE"}:
+        enum_type = DecMode if action.prefix == "?" else AnsiMode
+        mnemonics = _PRIVATE_MNEMONICS if action.prefix == "?" else _ANSI_MNEMONICS
+        for group in action.params.groups:
+            value = group[0]
+            if value is not None and (mode := enum_type._value2member_map_.get(value)):
+                standard = mnemonics.get(value)
+                label = f"{standard}, {mode.name}" if standard else mode.name
+                description += f" ({label})"
+    return name, description
+
+
+def _span(action: parser.Action, start: int, stop: int) -> ExplainedSpan:
+    family = type(action).__name__.upper()
+    name, description = family, ""
+    if isinstance(action, parser.Execute):
+        family = "C0"
+        name = _CONTROLS.get(action.byte, family)
+        description = (
+            f"{_C0_DESCRIPTION.get(action.byte, 'control')} (0x{action.byte:02x})"
+        )
+    elif isinstance(action, parser.Dcs):
+        form = action.prefix, action.intermediates, action.final
+        name = {
+            ("", "", "q"): "SIXEL",
+            ("", "$", "q"): "DECRQSS",
+            ("", "+", "q"): "XTGETTCAP",
+            (">", "", "|"): "XTVERSION",
+        }.get(form, family)
+        if form == ("", "", "t") and action.data.startswith(b"mux;"):
+            name = "TMUX"
+        description = _payload_preview(action.data)
+    elif isinstance(action, parser.Csi):
+        name, description = _csi_label(action)
+    elif isinstance(action, parser.Osc):
+        label = _OSC_NAMES.get(action.code)
+        name = f"OSC {action.code}" + (f" ({label})" if label else "")
+        description = _safe(action.data)
+    elif isinstance(action, parser.Esc):
+        parts = action.intermediates
+        if target := _CHARSETS.get(parts):
+            name, description = "SCS", f"{target} selects {action.final!r}"
+        elif parts == "%" and action.final in "@G8":
+            name = "DOCS"
+            description = "legacy encoding" if action.final == "@" else "UTF-8 encoding"
+        else:
+            name = _ESC_NAMES.get(action.final, family) if not parts else family
+            description = f"{parts}{action.final}"
+    elif isinstance(action, parser.Apc):
+        name = "KITTY_GFX" if action.data.startswith(b"G") else family
+        description = _payload_preview(action.data)
+    elif isinstance(action, parser.ParseDiagnostic):
+        name, description = action.kind, ascii(action.detail)
+    return ExplainedSpan(start, stop, family, name, description)
+
+
+def explain(data: abc.Buffer | str, /) -> tuple[ExplainedSpan, ...]:
+    """Describe controls and text at their original byte offsets."""
+    p = parser.Parser()
+    raw = data.encode() if isinstance(data, str) else wire_bytes(data)
+    result: list[ExplainedSpan] = []
+    text: list[str] = []
+    text_start = text_stop = 0
+
+    def flush() -> None:
+        if text:
+            result.append(
+                ExplainedSpan(
+                    text_start, text_stop, "PRINT", "PRINT", ascii("".join(text))
+                )
+            )
+            text.clear()
+
+    for offset, byte in enumerate(raw):
+        pending = len(p.decoder.getstate()[0])
+        for action in p.scan(bytes((byte,))):
+            stop = offset + 1
+            if isinstance(action, parser.Print):
+                start = offset - pending
+                if byte < 32 or byte == 127:
+                    stop = offset
+                else:
+                    stop -= len(p.decoder.getstate()[0])
+                if text and start != text_stop:
+                    flush()
+                if not text:
+                    text_start = start
+                text.append(action.text)
+                text_stop = stop
+            else:
+                flush()
+                start = (
+                    offset
+                    if isinstance(action, parser.Execute)
+                    or (isinstance(action, parser.Esc) and 128 <= byte <= 159)
+                    else p.start
+                )
+                result.append(_span(action, start, stop))
+    pending_at_end = len(p.decoder.getstate()[0])
+    for action in p.finish():
+        if isinstance(action, parser.Print):
+            if not text:
+                text_start = len(raw) - pending_at_end
+            text_stop = len(raw)
+            text.append(action.text)
+        else:
+            flush()
+            result.append(_span(action, p.start, len(raw)))
+    flush()
+    return tuple(result)
+
+
+def format_explain(data: abc.Buffer | str, /) -> str:
+    """Format byte ranges, families and mnemonics for a terminal or diagnostic."""
+    return "\n".join(
+        f"{x.start}:{x.stop} {x.family} {x.mnemonic} {x.description}"
+        for x in explain(data)
+    )

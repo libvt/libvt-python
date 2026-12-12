@@ -1,145 +1,65 @@
-r"""Host terminal emulator :class:`~libvt.config.Profile` presets.
-
-Provides frozen capability presets modeled on ``Ghostty``, ``Kitty``,
-``xterm``, and the Linux virtual console.
-
-References
-----------
-- `ghostty-org/ghostty src/terminal/device_attributes.zig (v1.4.0)
-  <https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/terminal/device_attributes.zig#L37-L68>`__
-- `Kitty Keyboard Protocol Specification
-  <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>`__
-- `xterm Control Sequences
-  <https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>`__
-- `Linux console_codes(4) Manual Page
-  <https://man7.org/linux/man-pages/man4/console_codes.4.html>`__
-
-Examples
---------
->>> from libvt.profiles import (
-...     GHOSTTY_PROFILE,
-...     KITTY_PROFILE,
-...     LINUX_CONSOLE_PROFILE,
-...     XTERM_PROFILE,
-... )
->>> from libvt.terminal import Terminal
->>> term = Terminal(rows=2, cols=10, profile=XTERM_PROFILE)
->>> term.feed(b"\x1b[>q")
->>> term.drain_replies()
-b'\x1bP>|XTerm(388)\x1b\\'
->>> (GHOSTTY_PROFILE.identity.name, KITTY_PROFILE.identity.name)
-('ghostty', 'kitty')
->>> LINUX_CONSOLE_PROFILE.screen.default_g1_charset
-'0'
-"""
+"""Named, immutable emulation personalities for applications and attached clients."""
 
 from __future__ import annotations
 
-from libvt.config import (
-    DeccolmBehavior,
-    Identity,
-    InputBehavior,
-    Profile,
-    QueryBehavior,
-    ScreenBehavior,
-)
+from .config import Identity, InputBehavior, Profile, QueryBehavior, ScreenBehavior
 
-#: ``Ghostty``-aligned modern VT500 host terminal profile.
-GHOSTTY_PROFILE: Profile = Profile(
+DEFAULT = Profile()
+GHOSTTY = Profile(
+    version="ghostty/1.4.0",
     identity=Identity(
-        name="ghostty",
-        da1=b"\x1b[?62;22c",
-        da2=b"\x1b[>1;10;0c",
-        xtversion="ghostty 1.4.0",
+        name="ghostty", term="xterm-ghostty", version_reply="ghostty 1.4.0"
     ),
-    queries=QueryBehavior(
-        xtsmgraphics_enabled=False,
-    ),
+    input=InputBehavior(reset_any_mouse_encoding=True),
     screen=ScreenBehavior(
-        cbt_preserves_pending_wrap=True,
-        # libghostty-vt retains the scrollback row's wrap after ED/EL and DECALN.
-        erase_severs_history_wrap=False,
         rep_uses_last_graphic=True,
+        wide_overwrite="background",
+        erase_severs_history_wrap=False,
     ),
-    input=InputBehavior(
-        reset_any_mouse_encoding=True,
-    ),
+    queries=QueryBehavior(terminfo_name="xterm-256color", sixel_registers=None),
 )
-
-#: ``Kitty`` host terminal profile (CSI u keyboard stack, XTGETTCAP, reflow).
-KITTY_PROFILE: Profile = Profile(
+KITTY = Profile(
+    version="kitty/0.40.0",
     identity=Identity(
         name="kitty",
+        term="xterm-kitty",
         da1=b"\x1b[?62;c",
         da2=b"\x1b[>1;4000;29c",
-        xtversion="kitty(0.40.0)",
-        osc_7501_capabilities="",
+        version_reply="kitty(0.40.0)",
     ),
+    input=InputBehavior(modify_other_keys=False),
+    screen=ScreenBehavior(clear_primary_history_on_alt=True),
     queries=QueryBehavior(
-        xtsmgraphics_enabled=False,
-    ),
-    screen=ScreenBehavior(
-        ed3_clears_scrollback_on_alt=True,
-    ),
-    input=InputBehavior(
-        modify_other_keys_enabled=False,
+        terminfo_name="xterm-256color", status_queries=False, sixel_registers=None
     ),
 )
-
-#: ``xterm`` compatibility profile (no resize reflow, alt-screen ``ED 3`` clear).
-XTERM_PROFILE: Profile = Profile(
+XTERM = Profile(
+    version="xterm/388",
     identity=Identity(
         name="xterm",
         da1=b"\x1b[?64;1;2;4;6;9;15;16;17;18;21;22;28c",
         da2=b"\x1b[>41;388;0c",
-        xtversion="XTerm(388)",
-        osc_7501_capabilities="",
+        version_reply="XTerm(388)",
     ),
-    queries=QueryBehavior(
-        kitty_keyboard_query_enabled=False,
-    ),
-    screen=ScreenBehavior(
-        reflow_on_resize=False,
-        ed3_clears_scrollback_on_alt=True,
-        cbt_preserves_pending_wrap=True,
-    ),
-    input=InputBehavior(
-        kitty_keyboard_enabled=False,
-    ),
+    input=InputBehavior(kitty_keyboard=False),
+    screen=ScreenBehavior(reflow_on_resize=False, clear_primary_history_on_alt=True),
+    queries=QueryBehavior(status_queries=False),
 )
-
-#: Linux virtual-console compatibility profile (``G1`` DEC Special Graphics).
-LINUX_CONSOLE_PROFILE: Profile = Profile(
+LINUX_CONSOLE = Profile(
+    version="linux-console/1",
     identity=Identity(
-        name="linux",
-        da1=b"\x1b[?6c",
-        da2=b"",
-        xtversion="",
-        osc_7501_capabilities="",
+        name="linux", term="linux", da1=b"\x1b[?6c", da2=b"", version_reply=""
     ),
-    queries=QueryBehavior(
-        decrqss_enabled=False,
-        xtgettcap_enabled=False,
-        kitty_keyboard_query_enabled=False,
-        xtsmgraphics_enabled=False,
-    ),
+    input=InputBehavior(kitty_keyboard=False, modify_other_keys=False),
     screen=ScreenBehavior(
         reflow_on_resize=False,
-        default_g1_charset="0",
-        decstr_enabled=False,
-        declrmm_enabled=False,
-        deccolm=DeccolmBehavior.IGNORE,
+        default_g1="0",
         allow_encoding_switch=True,
+        dec_soft_reset=False,
+        left_right_margins=False,
+        column_change="ignore",
     ),
-    input=InputBehavior(
-        kitty_keyboard_enabled=False,
-        modify_other_keys_enabled=False,
+    queries=QueryBehavior(
+        status_queries=False, decrqss=False, xtgettcap=False, sixel_registers=None
     ),
 )
-
-__all__ = [
-    "GHOSTTY_PROFILE",
-    "KITTY_PROFILE",
-    "LINUX_CONSOLE_PROFILE",
-    "XTERM_PROFILE",
-]

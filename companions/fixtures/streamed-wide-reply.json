@@ -1,0 +1,30 @@
+{
+  "id": "streamed-wide-reply/v1",
+  "size": {
+    "rows": 2,
+    "cols": 6
+  },
+  "input_hex": [
+    "e7",
+    "958c21",
+    "1b5b",
+    "366e"
+  ],
+  "expect": {
+    "lines": [
+      "界!",
+      ""
+    ],
+    "widths": [
+      2,
+      0,
+      1
+    ],
+    "cursor": [
+      0,
+      3
+    ],
+    "bold_columns": [],
+    "reply_hex": "1b5b313b3452"
+  }
+}

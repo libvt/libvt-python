@@ -1,21 +1,15 @@
-"""Authored FIRE vectors for semantic input and native resize."""
+"""Authored vectors for semantic input and native resize."""
 
 from __future__ import annotations
 
 import typing as t
 
-from libvt.input import (
-    FocusEvent,
-    InputEvent,
-    KeyAction,
-    KeyEvent,
-    KeyMod,
-    MouseAction,
-    MouseButton,
-    MouseEvent,
-    PasteEvent,
-)
+from libvt.input import Focus, InputEvent, Key, Mouse, Paste
 from tests.fire_vectors import CellCheck, Value, cell
+
+SHIFT = frozenset({"shift"})
+ALT = frozenset({"alt"})
+CTRL = frozenset({"ctrl"})
 
 
 class InputStep(t.NamedTuple):
@@ -54,61 +48,61 @@ INPUT_CASES = (
     InputCase(
         "input-cursor-mode-set-and-reset",
         (
-            InputStep("normal", KeyEvent("right"), b"\x1b[C"),
-            InputStep("application", KeyEvent("right"), b"\x1bOC", b"\x1b[?1h"),
-            InputStep("restored", KeyEvent("right"), b"\x1b[C", b"\x1b[?1l"),
+            InputStep("normal", Key("right"), b"\x1b[C"),
+            InputStep("application", Key("right"), b"\x1bOC", b"\x1b[?1h"),
+            InputStep("restored", Key("right"), b"\x1b[C", b"\x1b[?1l"),
         ),
     ),
     input_case(
         "input-modifiers-keep-cursor-key-in-csi",
-        KeyEvent("left", KeyMod.SHIFT | KeyMod.CTRL),
+        Key("left", SHIFT | CTRL),
         b"\x1b[1;6D",
         b"\x1b[?1h",
     ),
     input_case(
-        "input-end-in-application-cursor-mode", KeyEvent("end"), b"\x1bOF", b"\x1b[?1h"
+        "input-end-in-application-cursor-mode", Key("end"), b"\x1bOF", b"\x1b[?1h"
     ),
-    input_case("input-f2-alt-uses-csi", KeyEvent("f2", KeyMod.ALT), b"\x1b[1;3Q"),
-    input_case("input-page-up-uses-tilde", KeyEvent("page_up"), b"\x1b[5~"),
+    input_case("input-f2-alt-uses-csi", Key("f2", ALT), b"\x1b[1;3Q"),
+    input_case("input-page-up-uses-tilde", Key("page_up"), b"\x1b[5~"),
     InputCase(
         "input-keypad-mode-set-and-reset",
         (
-            InputStep("numeric", KeyEvent("kp_4"), b"4"),
-            InputStep("application", KeyEvent("kp_4"), b"\x1bOt", b"\x1b[?66h"),
-            InputStep("restored", KeyEvent("kp_4"), b"4", b"\x1b[?66l"),
+            InputStep("numeric", Key("kp_4"), b"4"),
+            InputStep("application", Key("kp_4"), b"\x1bOt", b"\x1b[?66h"),
+            InputStep("restored", Key("kp_4"), b"4", b"\x1b[?66l"),
         ),
     ),
     InputCase(
         "input-escape-keypad-selectors-alias-mode",
         (
-            InputStep("deckpam", KeyEvent("kp_enter"), b"\x1bOM", b"\x1b="),
-            InputStep("reset-via-mode", KeyEvent("kp_enter"), b"\r", b"\x1b[?66l"),
-            InputStep("enable-via-mode", KeyEvent("kp_enter"), b"\x1bOM", b"\x1b[?66h"),
-            InputStep("deckpnm", KeyEvent("kp_enter"), b"\r", b"\x1b>"),
+            InputStep("deckpam", Key("kp_enter"), b"\x1bOM", b"\x1b="),
+            InputStep("reset-via-mode", Key("kp_enter"), b"\r", b"\x1b[?66l"),
+            InputStep("enable-via-mode", Key("kp_enter"), b"\x1bOM", b"\x1b[?66h"),
+            InputStep("deckpnm", Key("kp_enter"), b"\r", b"\x1b>"),
         ),
     ),
     InputCase(
         "input-backarrow-switches-del-and-bs",
         (
-            InputStep("default", KeyEvent("backspace"), b"\x7f"),
-            InputStep("bs", KeyEvent("backspace"), b"\x08", b"\x1b[?67h"),
-            InputStep("control-bs", KeyEvent("backspace", KeyMod.CTRL), b"\x7f"),
+            InputStep("default", Key("backspace"), b"\x7f"),
+            InputStep("bs", Key("backspace"), b"\x08", b"\x1b[?67h"),
+            InputStep("control-bs", Key("backspace", CTRL), b"\x7f"),
         ),
     ),
-    input_case("input-shift-tab-backtab", KeyEvent("tab", KeyMod.SHIFT), b"\x1b[Z"),
+    input_case("input-shift-tab-backtab", Key("tab", SHIFT), b"\x1b[Z"),
     InputCase(
         "input-auto-repeat-gates-repeat-only",
         (
             InputStep(
                 "repeat-disabled",
-                KeyEvent("d", action=KeyAction.REPEAT),
+                Key("d", action="repeat"),
                 b"",
                 b"\x1b[?8l",
             ),
-            InputStep("press-enabled", KeyEvent("d"), b"d"),
+            InputStep("press-enabled", Key("d"), b"d"),
             InputStep(
                 "repeat-enabled",
-                KeyEvent("d", action=KeyAction.REPEAT),
+                Key("d", action="repeat"),
                 b"d",
                 b"\x1b[?8h",
             ),
@@ -116,85 +110,77 @@ INPUT_CASES = (
     ),
     input_case(
         "input-legacy-key-release-suppressed",
-        KeyEvent("q", action=KeyAction.RELEASE),
+        Key("q", action="release"),
         b"",
     ),
     input_case(
         "input-alt-control-keeps-escape-and-c0",
-        KeyEvent("g", KeyMod.ALT | KeyMod.CTRL),
+        Key("g", ALT | CTRL),
         b"\x1b\x07",
     ),
-    input_case("input-alt-char-keeps-utf8", KeyEvent("è", KeyMod.ALT), b"\x1b\xc3\xa8"),
+    input_case("input-alt-char-keeps-utf8", Key("è", ALT), b"\x1b\xc3\xa8"),
     InputCase(
         "input-modify-other-keys-level-one-preserves-control",
         (
-            InputStep(
-                "legacy-control", KeyEvent("x", KeyMod.CTRL), b"\x18", b"\x1b[>4;1m"
-            ),
-            InputStep("modified-space", KeyEvent(" ", KeyMod.SHIFT), b"\x1b[27;2;32~"),
+            InputStep("legacy-control", Key("x", CTRL), b"\x18", b"\x1b[>4;1m"),
+            InputStep("modified-space", Key(" ", SHIFT), b"\x1b[27;2;32~"),
         ),
     ),
     InputCase(
         "input-modify-other-keys-level-two-encodes-control",
         (
-            InputStep(
-                "extended", KeyEvent("x", KeyMod.CTRL), b"\x1b[27;5;120~", b"\x1b[>4;2m"
-            ),
-            InputStep("reset", KeyEvent("x", KeyMod.CTRL), b"\x18", b"\x1b[>4;0m"),
+            InputStep("extended", Key("x", CTRL), b"\x1b[27;5;120~", b"\x1b[>4;2m"),
+            InputStep("reset", Key("x", CTRL), b"\x18", b"\x1b[>4;0m"),
         ),
     ),
     InputCase(
         "input-kitty-disambiguates-escape-and-keeps-text",
         (
-            InputStep("escape", KeyEvent("escape"), b"\x1b[27u", b"\x1b[>1u"),
-            InputStep("text", KeyEvent("q"), b"q"),
+            InputStep("escape", Key("escape"), b"\x1b[27u", b"\x1b[>1u"),
+            InputStep("text", Key("q"), b"q"),
         ),
     ),
     input_case(
-        "input-kitty-report-all-plain-letter", KeyEvent("q"), b"\x1b[113u", b"\x1b[>8u"
+        "input-kitty-report-all-plain-letter", Key("q"), b"\x1b[113u", b"\x1b[>8u"
     ),
     InputCase(
         "input-kitty-key-lifecycle-suffixes",
         (
-            InputStep("press", KeyEvent("j", KeyMod.CTRL), b"\x1b[106;5u", b"\x1b[>3u"),
-            InputStep(
-                "repeat", KeyEvent("j", KeyMod.CTRL, KeyAction.REPEAT), b"\x1b[106;5:2u"
-            ),
+            InputStep("press", Key("j", CTRL), b"\x1b[106;5u", b"\x1b[>3u"),
+            InputStep("repeat", Key("j", CTRL, "repeat"), b"\x1b[106;5:2u"),
             InputStep(
                 "release",
-                KeyEvent("j", KeyMod.CTRL, KeyAction.RELEASE),
+                Key("j", CTRL, "release"),
                 b"\x1b[106;5:3u",
             ),
         ),
     ),
     input_case(
         "input-kitty-alternate-and-base-layout-key",
-        KeyEvent("é", KeyMod.SHIFT, shifted_key="É", base_key="2"),
+        Key("é", SHIFT, shifted="É", base="2"),
         b"\x1b[233:201:50;2u",
         b"\x1b[>12u",
     ),
     input_case(
         "input-kitty-base-layout-without-shifted-key",
-        KeyEvent("é", base_key="2"),
+        Key("é", base="2"),
         b"\x1b[233::50u",
         b"\x1b[>12u",
     ),
     InputCase(
         "input-kitty-associated-text-omitted-on-release",
         (
-            InputStep(
-                "press", KeyEvent("a", text="åλ"), b"\x1b[97;;229:955u", b"\x1b[>26u"
-            ),
+            InputStep("press", Key("a", text="åλ"), b"\x1b[97;;229:955u", b"\x1b[>26u"),
             InputStep(
                 "release",
-                KeyEvent("a", action=KeyAction.RELEASE, text="åλ"),
+                Key("a", action="release", text="åλ"),
                 b"\x1b[97;1:3u",
             ),
         ),
     ),
     input_case(
         "input-kitty-keypad-has-distinct-code",
-        KeyEvent("kp_0"),
+        Key("kp_0"),
         b"\x1b[57399u",
         b"\x1b[>1u",
     ),
@@ -203,25 +189,21 @@ INPUT_CASES = (
         (
             InputStep(
                 "kitty",
-                KeyEvent("x", KeyMod.CTRL),
+                Key("x", CTRL),
                 b"\x1b[120;5u",
                 b"\x1b[>4;2m\x1b[>1u",
             ),
-            InputStep(
-                "xterm", KeyEvent("x", KeyMod.CTRL), b"\x1b[27;5;120~", b"\x1b[<u"
-            ),
+            InputStep("xterm", Key("x", CTRL), b"\x1b[27;5;120~", b"\x1b[<u"),
         ),
     ),
     InputCase(
         "input-kitty-stack-discards-oldest-at-limit",
         (
-            InputStep(
-                "pushed", KeyEvent("q"), b"\x1b[113u", b"\x1b[>2u\x1b[>1u\x1b[>8u"
-            ),
-            InputStep("previous", KeyEvent("escape"), b"\x1b[27u", b"\x1b[<u"),
+            InputStep("pushed", Key("q"), b"\x1b[113u", b"\x1b[>2u\x1b[>1u\x1b[>8u"),
+            InputStep("previous", Key("escape"), b"\x1b[27u", b"\x1b[<u"),
             InputStep(
                 "oldest-evicted",
-                KeyEvent("j", action=KeyAction.RELEASE),
+                Key("j", action="release"),
                 b"",
                 b"\x1b[<u",
             ),
@@ -231,13 +213,11 @@ INPUT_CASES = (
     InputCase(
         "input-kitty-stack-keeps-per-screen-flags",
         (
-            InputStep("primary", KeyEvent("escape"), b"\x1b[27u", b"\x1b[>1u"),
-            InputStep("alternate-start", KeyEvent("escape"), b"\x1b", b"\x1b[?1049h"),
-            InputStep("alternate-own-flags", KeyEvent("q"), b"\x1b[113u", b"\x1b[>8u"),
-            InputStep(
-                "return-primary", KeyEvent("escape"), b"\x1b[27u", b"\x1b[?1049l"
-            ),
-            InputStep("primary-text", KeyEvent("q"), b"q"),
+            InputStep("primary", Key("escape"), b"\x1b[27u", b"\x1b[>1u"),
+            InputStep("alternate-start", Key("escape"), b"\x1b", b"\x1b[?1049h"),
+            InputStep("alternate-own-flags", Key("q"), b"\x1b[113u", b"\x1b[>8u"),
+            InputStep("return-primary", Key("escape"), b"\x1b[27u", b"\x1b[?1049l"),
+            InputStep("primary-text", Key("q"), b"q"),
         ),
     ),
     InputCase(
@@ -245,24 +225,22 @@ INPUT_CASES = (
         (
             InputStep(
                 "or",
-                KeyEvent("j", action=KeyAction.RELEASE),
+                Key("j", action="release"),
                 b"\x1b[106;1:3u",
                 b"\x1b[=1;1u\x1b[=2;2u",
             ),
-            InputStep("or-kept-escape", KeyEvent("escape"), b"\x1b[27u"),
-            InputStep("cleared-escape", KeyEvent("escape"), b"\x1b", b"\x1b[=1;3u"),
-            InputStep(
-                "kept-events", KeyEvent("j", action=KeyAction.RELEASE), b"\x1b[106;1:3u"
-            ),
+            InputStep("or-kept-escape", Key("escape"), b"\x1b[27u"),
+            InputStep("cleared-escape", Key("escape"), b"\x1b", b"\x1b[=1;3u"),
+            InputStep("kept-events", Key("j", action="release"), b"\x1b[106;1:3u"),
         ),
     ),
     InputCase(
         "input-focus-negotiation",
         (
-            InputStep("disabled", FocusEvent(True), b""),
-            InputStep("focus-gain", FocusEvent(True), b"\x1b[I", b"\x1b[?1004h"),
-            InputStep("focus-loss", FocusEvent(False), b"\x1b[O"),
-            InputStep("reset", FocusEvent(False), b"", b"\x1b[?1004l"),
+            InputStep("disabled", Focus(True), b""),
+            InputStep("focus-gain", Focus(True), b"\x1b[I", b"\x1b[?1004h"),
+            InputStep("focus-loss", Focus(False), b"\x1b[O"),
+            InputStep("reset", Focus(False), b"", b"\x1b[?1004l"),
         ),
     ),
     InputCase(
@@ -270,36 +248,39 @@ INPUT_CASES = (
         (
             InputStep(
                 "bracketed",
-                PasteEvent("a\r\nb"),
+                Paste("a\r\nb"),
                 b"\x1b[200~a\r\nb\x1b[201~",
                 b"\x1b[?2004h",
             ),
             InputStep(
-                "after-reset", PasteEvent("a\r\nb"), "UnsafePasteError", b"\x1b[?2004l"
+                "after-reset",
+                Paste("a\r\nb"),
+                "UnsafePasteError",
+                b"\x1b[?2004l",
             ),
         ),
     ),
-    input_case("input-paste-retains-tabs-and-utf8", PasteEvent("a\tλ"), b"a\t\xce\xbb"),
+    input_case("input-paste-retains-tabs-and-utf8", Paste("a\tλ"), b"a\t\xce\xbb"),
     input_case(
         "input-paste-sanitize-keeps-explicitly-allowed-newlines",
-        PasteEvent("a\x00\r\nb\x7f", sanitize=True, allow_unbracketed_newlines=True),
+        Paste("a\x00\r\nb\x7f", sanitize=True, allow_unbracketed_newlines=True),
         b"a\r\nb",
     ),
     input_case(
         "input-paste-rejects-bell-while-bracketed",
-        PasteEvent("a\x07b"),
+        Paste("a\x07b"),
         "UnsafePasteError",
         b"\x1b[?2004h",
     ),
     input_case(
         "input-paste-sanitize-keeps-wrappers-and-tabs",
-        PasteEvent("a\x00\x7f\tλ", sanitize=True),
+        Paste("a\x00\x7f\tλ", sanitize=True),
         b"\x1b[200~a\t\xce\xbb\x1b[201~",
         b"\x1b[?2004h",
     ),
     input_case(
         "input-paste-sanitize-strips-unbracketed-newline",
-        PasteEvent("a\nb\r", sanitize=True),
+        Paste("a\nb\r", sanitize=True, allow_unbracketed_newlines=False),
         b"ab",
     ),
     InputCase(
@@ -307,18 +288,16 @@ INPUT_CASES = (
         (
             InputStep(
                 "press",
-                MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 1, 3),
+                Mouse("press", (1, 3), "left"),
                 b'\x1b[M $"',
                 b"\x1b[?9h",
             ),
-            InputStep(
-                "release", MouseEvent(MouseButton.LEFT, MouseAction.RELEASE, 1, 3), b""
-            ),
+            InputStep("release", Mouse("release", (1, 3), "left"), b""),
         ),
     ),
     input_case(
         "input-mouse-vt200-release-and-coordinate-cap",
-        MouseEvent(MouseButton.LEFT, MouseAction.RELEASE, 2, 250),
+        Mouse("release", (2, 250), "left"),
         b"\x1b[M#\xff#",
         b"\x1b[?1000h",
     ),
@@ -327,19 +306,13 @@ INPUT_CASES = (
         (
             InputStep(
                 "press",
-                MouseEvent(
-                    MouseButton.RIGHT,
-                    MouseAction.PRESS,
-                    2,
-                    4,
-                    KeyMod.SHIFT | KeyMod.CTRL,
-                ),
+                Mouse("press", (2, 4), "right", SHIFT | CTRL),
                 b"\x1b[<22;5;3M",
                 b"\x1b[?1000h\x1b[?1006h",
             ),
             InputStep(
                 "release",
-                MouseEvent(MouseButton.RIGHT, MouseAction.RELEASE, 2, 4),
+                Mouse("release", (2, 4), "right"),
                 b"\x1b[<2;5;3m",
             ),
         ),
@@ -349,18 +322,16 @@ INPUT_CASES = (
         (
             InputStep(
                 "drag",
-                MouseEvent(MouseButton.MIDDLE, MouseAction.MOVE, 1, 3),
+                Mouse("move", (1, 3), "middle"),
                 b"\x1b[<33;4;2M",
                 b"\x1b[?1002h\x1b[?1006h",
             ),
-            InputStep(
-                "hover", MouseEvent(MouseButton.NONE, MouseAction.MOVE, 1, 3), b""
-            ),
+            InputStep("hover", Mouse("move", (1, 3)), b""),
         ),
     ),
     input_case(
         "input-mouse-any-event-reports-hover",
-        MouseEvent(MouseButton.NONE, MouseAction.MOVE, 1, 3),
+        Mouse("move", (1, 3)),
         b"\x1b[<35;4;2M",
         b"\x1b[?1003h\x1b[?1006h",
     ),
@@ -369,15 +340,13 @@ INPUT_CASES = (
         (
             InputStep(
                 "cell-center",
-                MouseEvent(MouseButton.LEFT, MouseAction.PRESS, 1, 3),
+                Mouse("press", (1, 3), "left"),
                 b"\x1b[<0;28;24M",
                 b"\x1b[?1000h\x1b[?1016h",
             ),
             InputStep(
                 "explicit-pixel",
-                MouseEvent(
-                    MouseButton.LEFT, MouseAction.RELEASE, 1, 3, pixel_x=71, pixel_y=42
-                ),
+                Mouse("release", (1, 3), "left", pixels=(71, 42)),
                 b"\x1b[<0;71;42m",
             ),
         ),
@@ -387,19 +356,19 @@ INPUT_CASES = (
         (
             InputStep(
                 "primary",
-                MouseEvent(MouseButton.WHEEL_UP, MouseAction.PRESS, 0, 0),
+                Mouse("press", (0, 0), "wheel_up"),
                 b"",
                 b"\x1b[?1007h",
             ),
             InputStep(
                 "alternate-cursor",
-                MouseEvent(MouseButton.WHEEL_UP, MouseAction.PRESS, 0, 0),
+                Mouse("press", (0, 0), "wheel_up"),
                 b"\x1bOA",
                 b"\x1b[?1049h\x1b[?1h",
             ),
             InputStep(
                 "normal-cursor",
-                MouseEvent(MouseButton.WHEEL_DOWN, MouseAction.PRESS, 0, 0),
+                Mouse("press", (0, 0), "wheel_down"),
                 b"\x1b[B",
                 b"\x1b[?1l",
             ),
@@ -407,7 +376,7 @@ INPUT_CASES = (
     ),
     input_case(
         "input-mouse-tracking-takes-precedence-over-alternate-scroll",
-        MouseEvent(MouseButton.WHEEL_DOWN, MouseAction.PRESS, 1, 2),
+        Mouse("press", (1, 2), "wheel_down"),
         b"\x1b[<65;3;2M",
         b"\x1b[?1049h\x1b[?1007h\x1b[?1000h\x1b[?1006h",
     ),

@@ -6,29 +6,44 @@ hide-toc: true
 
 # libvt
 
-Headless terminal emulator and VT parser for Python (`>= 3.12`, CPython and
-PyPy, typed, zero runtime dependencies) to inspect screen contents, cursor
-positions, and cell styles, or test terminal programs.
+Run a terminal application with {py:func}`~libvt.session.spawn`, or feed
+recorded bytes to {py:class}`~libvt.terminal.Terminal`. Each published
+{py:class}`~libvt.frame.Frame` keeps its cells, cursor and styles. The
+{doc}`quickstart <quickstart>` drives a child and checks its reply. Python 3.12+
+is the only runtime requirement. The {doc}`object diagrams <topics/object-graph>`
+trace child output through the emulator to readers.
 
 :::{vt-player}
 :::
 
 ## Install
 
-:::{tab} uv
-```console
-$ uv add --prerelease=allow libvt
-```
-:::
+Install this edition from the source checkout or extracted source distribution.
 
-:::{tab} pip
-```console
-$ pip install --pre libvt
-```
-:::
+**uv**
 
-`libvt` is pre-1.0; minor and pre-release versions may include breaking API
-changes, so pin a version range in your project dependencies.
+```console
+$ uv pip install .
+```
+
+**pip**
+
+```console
+$ python -m pip install .
+```
+
+## Read a published frame
+
+```python
+import libvt as vt
+
+term = vt.Terminal(rows=2, cols=8)
+term.feed_text("\x1b[1;32m界!\x1b[m")
+frame = term.frame
+assert frame.lines == ("界!", "")
+assert frame[0, 0].style.bold and frame[0, 0].width == 2
+assert frame.cursor and frame.cursor.position == (0, 3)
+```
 
 ## Documentation
 
@@ -38,31 +53,31 @@ changes, so pin a version range in your project dependencies.
 :::{grid-item-card} Quickstart
 :link: quickstart
 :link-type: doc
-Feed terminal output, inspect cells and styles, and assert screen state.
+Feed a terminal, retain a styled frame and wait for a real child to acknowledge input.
 :::
 
 :::{grid-item-card} Examples & Recipes
 :link: examples/index
 :link-type: doc
-Browse runnable Python recipes for terminal emulation, ANSI parsing, PTY automation, tmux compositing, and testing.
+Run the Python alongside its recorded screen, input bytes and returned values.
 :::
 
 :::{grid-item-card} Topics
 :link: topics/index
 :link-type: doc
-Architecture and scrollback, immutable snapshots, terminal testing, synchronized redraws (`?2026`), protocols and input, and migrating from `pyte`.
+Compare published and working views, test a terminal application and observe a tmux pane.
 :::
 
 :::{grid-item-card} API Reference
 :link: api/index
 :link-type: doc
-Public modules, classes, functions, and `vt_*` pytest fixtures.
+Look up methods for terminal state, input, sessions, recordings and assertions.
 :::
 
 :::{grid-item-card} Project & ADRs
 :link: project/index
 :link-type: doc
-Contributing, code style, releases, and Architecture Decision Records `0001`–`0010`.
+Build the wheel and documentation, run the checks or migrate an existing caller.
 :::
 
 ::::
@@ -76,6 +91,6 @@ topics/index
 api/index
 project/index
 history
-migration
+Migration notes <migration>
 GitHub <https://github.com/libvt/libvt-python>
 ```

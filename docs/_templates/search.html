@@ -1,0 +1,10 @@
+{% extends "!search.html" %}
+
+{% block content %}
+<h1 id="search-title">{{ _("Search the documentation") }}</h1>
+<form class="libvt-search" method="get" role="search" aria-labelledby="search-title">
+  <input type="search" name="q" aria-label="{{ _('Search terms') }}" required>
+  <button type="submit">{{ _("Search") }}</button>
+</form>
+{{ super() }}
+{% endblock %}

@@ -1,0 +1,538 @@
+"""Native process and channel lifetimes as observed by external callers."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import time
+
+import pytest
+
+import libvt as vt
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "win32"),
+    reason="Linux and Windows kernel handle counts",
+)
+@pytest.mark.parametrize("driver", ["blocking", "async"])
+def test_closed_capture_releases_the_native_channel_before_context_exit(
+    driver: str,
+) -> None:
+    """Completed Process objects release stream resources before context exit."""
+    import json
+    import subprocess
+
+    program = """import asyncio, concurrent.futures, contextlib, ctypes, json, os, sys
+import libvt as vt
+from libvt import aio
+def count():
+    if sys.platform == 'win32':
+        from ctypes import wintypes
+        value = wintypes.DWORD()
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        assert kernel.GetProcessHandleCount(wintypes.HANDLE(-1), ctypes.byref(value))
+        return value.value
+    return len(os.listdir('/proc/self/fd'))
+command = [sys.executable, '-u', '-c', "print('DONE')"]
+async def finished(owners):
+    if sys.argv[1] == 'async':
+        process = await owners.enter_async_context(aio.spawn(command))
+        assert await process.wait_exit(timeout=15) == 0
+        capture = await process.wait_closed(timeout=15)
+    else:
+        process = owners.enter_context(vt.spawn(command))
+        assert process.wait_exit(timeout=15) == 0
+        capture = process.wait_closed(timeout=15)
+    assert capture.eof and 'DONE' in capture.frame.lines
+async def main():
+    # Hold the caller's executor size constant while measuring its native children.
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=1))
+    async with contextlib.AsyncExitStack() as warm:
+        await finished(warm)
+    before = count()
+    async with contextlib.AsyncExitStack() as owners:
+        readings = []
+        for i in range(6):
+            await finished(owners)
+            readings.append(count() - before)
+    print(json.dumps([readings, count() - before]))
+asyncio.run(main())
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", program, driver],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    readings, after = json.loads(result.stdout)
+    assert max(readings) <= 0, readings
+    assert after <= 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux controlling terminal hangup")
+def test_wait_closed_releases_a_linux_master_with_a_still_running_leader(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Natural EOF publishes the frame before releasing a controlling master."""
+    from libvt.errors import WaitTimeout
+
+    hup = tmp_path / "hangup"
+    finish = tmp_path / "finish"
+    program = """import os, pathlib, signal, sys, time
+hup, finish = (pathlib.Path(x) for x in sys.argv[1:])
+signal.signal(signal.SIGHUP, lambda *_: hup.touch())
+os.write(1, b'READY\\n')
+input()
+for fd in (0, 1, 2): os.close(fd)
+end = time.monotonic() + 15
+while not finish.exists() and time.monotonic() < end: time.sleep(.005)
+sys.exit(23)
+"""
+    with vt.spawn([sys.executable, "-u", "-c", program, hup, finish]) as p:
+        p.wait_for(
+            lambda frame: (
+                frame.lines[0] == "READY"
+                and frame.cursor is not None
+                and frame.cursor.position.row == 1
+            ),
+            timeout=1,
+        )
+        with pytest.raises(WaitTimeout):
+            p.wait_closed(timeout=0)
+        p.send_line("finish output")
+        published = p.wait_eof(timeout=10)
+        assert "READY" in published.lines and not hup.exists()
+        assert p.returncode is None
+        capture = p.wait_closed(timeout=10)
+        assert capture.frame is published and capture.eof
+        end = time.monotonic() + 5
+        while not hup.exists() and time.monotonic() < end:
+            time.sleep(0.005)
+        assert hup.exists()
+        assert p.returncode is None
+        finish.touch()
+        assert p.wait_exit(timeout=10) == 23
+
+
+def test_live_process_frames_and_nonzero_completion() -> None:
+    """Drive a real TTY and read both its retained frame and combined stderr."""
+    from libvt.errors import ProcessFailed, UnsafePasteError
+    from libvt.testing import serialize_vt_snapshot, vt_screen
+
+    program = """import os, sys
+print('TTY', *(os.isatty(fd) for fd in range(3)))
+print('DATA', input()[::-1])
+print('SIZE', *os.get_terminal_size())
+print('STDERR', file=sys.stderr)
+sys.exit(23)
+"""
+    command = [sys.executable, "-u", "-c", program]
+    with vt.spawn(command, rows=8, cols=38) as child:
+        initial = child.wait_for("TTY True True True", timeout=15)
+        assert "TTY True True True" in serialize_vt_snapshot(child)
+        child.resize(rows=10, cols=56)
+        with pytest.raises(UnsafePasteError, match="newline"):
+            child.paste("one\rtwo")
+        child.paste("pear")
+        child.send_key("enter")
+        assert child.wait_exit(timeout=15) == 23
+        frame = child.wait_eof(timeout=15)
+        capture = child.wait_closed(timeout=15)
+        assert initial.size == (8, 38) and frame.size == (10, 56)
+        assert capture.frame is frame and capture.eof
+        for expected in ("DATA raep", "SIZE 56 10", "STDERR"):
+            assert expected in frame.lines
+            assert expected in serialize_vt_snapshot(vt_screen(capture))
+    child.close()
+    assert child.returncode == 23 and "DATA raep" in serialize_vt_snapshot(child)
+    result = vt.run(command, rows=10, cols=56, input=b"plum\r", timeout=15)
+    assert "DATA mulp" in serialize_vt_snapshot(result)
+    assert result.returncode == 23 and result.frame is result.capture.frame
+    with pytest.raises(ProcessFailed) as refused:
+        result.check_returncode()
+    assert refused.value.result is result
+
+
+def test_native_wide_rendition_and_strided_input() -> None:
+    """Receive a synchronized wide repaint and a second child's raw-input ACK."""
+    from libvt.testing import assert_box, serialize_vt_snapshot
+
+    program = (
+        "import sys; "
+        "sys.stdout.buffer.write('OLD\\x1b[?2026h\\r\\x1b[2K\\x1b[1;32m"
+        "日本OK\\x1b[0m\\x1b[?2026l'.encode()); sys.stdout.buffer.flush()"
+    )
+    result = vt.run(
+        [sys.executable, "-u", "-c", program], rows=2, cols=10, timeout=15, check=True
+    )
+    assert_box(
+        result,
+        """
+        ┌──────────┐
+        │日本OK    │
+        │          │
+        └──────────┘
+        """,
+        cursor=(0, 6),
+    )
+    assert "bold fg=green" in serialize_vt_snapshot(result)
+    assert [result.frame[0, col].width for col in range(6)] == [2, 0, 2, 0, 1, 1]
+    data = bytearray(b"aXbYcZ\r!")
+    with memoryview(data) as full, full[::2] as wire:
+        answer = vt.run(
+            [sys.executable, "-u", "-c", "print('GOT', input())"],
+            input=wire,
+            timeout=15,
+            check=True,
+        )
+    data.clear()
+    assert "GOT abc" in answer.frame.lines
+    assert answer.input_delivery and answer.input_delivery.accepted_bytes == 4
+
+
+def test_line_rejection_precedes_native_input_and_survives_close() -> None:
+    """A driver can catch unsafe lines, send a clean one and keep the final frame."""
+    from libvt.errors import ClosedSession, UnsafePasteError
+
+    program = """print('PROMPT_1')
+print('GOT1=' + input())
+print('PROMPT_2')
+print('GOT2=' + input())
+"""
+    with vt.spawn([sys.executable, "-u", "-c", program], rows=8, cols=40) as child:
+        child.wait_for("PROMPT_1", timeout=15)
+        with pytest.raises(UnsafePasteError, match="embedded line break") as rejected:
+            child.send_line("bad\nline")
+        assert isinstance(rejected.value, ValueError)
+        child.send_line("pear")
+        child.wait_for("GOT1=pear", timeout=15)
+        child.wait_for("PROMPT_2", timeout=15)
+        with pytest.raises(UnsafePasteError, match="embedded line break"):
+            child.send_line("a\nb\x1bc", sanitize=True)
+        child.send_line("ab\x1bc", sanitize=True)
+        assert "GOT2=abc" in child.wait_for("GOT2=abc", timeout=15).lines
+        assert child.wait_exit(timeout=15) == 0
+    with pytest.raises(ClosedSession):
+        child.send_line("after-close")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="raw POSIX PTY application")
+def test_native_line_frames_and_pointer_replies_reach_the_guest() -> None:
+    """Check the PTY bytes received by a mode-aware application after resize."""
+    from libvt.backends import PosixPty
+    from libvt.input import Mouse
+
+    program = r"""import os
+os.write(1, b'\x1b[?2004;1000;1006;2048hREADY\r\n')
+for i in range(2):
+    data = bytearray()
+    while not data.endswith(b'\r'):
+        data.extend(os.read(0, 1))
+    os.write(1, f'HEX{i}={data.hex()}\r\n'.encode())
+data = bytearray()
+while b'M' not in data or b't' not in data:
+    data.extend(os.read(0, 64))
+os.write(1, b'RECEIVED ' + data.replace(b'\x1b', b'ESC') + b'\r\n')
+"""
+    with vt.spawn(
+        [sys.executable, "-u", "-c", program],
+        rows=5,
+        cols=80,
+        backend=PosixPty(mode="raw"),
+    ) as child:
+        child.wait_for("READY", timeout=15)
+        child.send_line("pear")
+        child.send_line("")
+        frame = child.wait_for("HEX1=0d", timeout=15)
+        encoded = next(line[5:] for line in frame.lines if line.startswith("HEX0="))
+        assert bytes.fromhex(encoded) == b"\x1b[200~pear\x1b[201~\r"
+        child.resize(rows=6, cols=44)
+        child.send_event(Mouse("press", (1, 2), "left"))
+        child.drain(timeout=15)
+        received = child.wait_for("ESC[<0;3;2M", timeout=15)
+        assert "RECEIVED ESC[48;6;44;" in received.unwrapped_text
+        assert child.wait_exit(timeout=15) == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="application-controlled raw PTY")
+def test_concurrent_lines_use_the_held_guest_mode() -> None:
+    """Two sending threads submit complete lines after a held mode change."""
+    import concurrent.futures
+    import threading
+
+    from libvt.backends import PosixPty
+
+    program = r"""import os
+os.write(1, b'READY\r\n')
+os.read(0, 1)
+os.write(1, b'\x1b[?2026h\x1b[?2004hworking')
+for i in range(2):
+    wire = bytearray()
+    while not wire.endswith(b'\r'):
+        wire.extend(os.read(0, 1))
+    os.write(1, f'\r\nLINE{i} {wire.hex()}'.encode())
+os.write(1, b'\r\nDONE\x1b[?2026l')
+"""
+    with vt.spawn(
+        [sys.executable, "-u", "-c", program],
+        cols=80,
+        backend=PosixPty(mode="raw"),
+        sync_timeout=None,
+    ) as child:
+        ready = child.wait_for("READY", timeout=15)
+        child.send(b"!")
+        deadline = time.monotonic() + 15
+        while not child.input_state.bracketed_paste and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert child.input_state.bracketed_paste and child.frame is ready
+        gate = threading.Barrier(2)
+
+        def write(line: str) -> None:
+            gate.wait(timeout=10)
+            child.send_line(line)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as senders:
+            list(senders.map(write, ["pine", "lime"]))
+        child.drain(timeout=15)
+        frame = child.wait_for("DONE", timeout=15)
+        wire = {
+            bytes.fromhex(s.split()[1]) for s in frame.lines if s.startswith("LINE")
+        }
+        assert wire == {b"\x1b[200~pine\x1b[201~\r", b"\x1b[200~lime\x1b[201~\r"}
+        assert child.wait_exit(timeout=15) == 0
+
+
+def test_native_environment_snapshot_and_backend_advertisement(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the native child's environment at exec and compare the parent afterward."""
+    import json
+    import os
+    from collections.abc import Mapping
+    from types import MappingProxyType
+
+    from libvt import profiles
+    from libvt.backends import Feature, probe
+
+    for key in (
+        "TERM",
+        "TERM_PROGRAM",
+        "TERM_PROGRAM_VERSION",
+        "VTE_VERSION",
+        "COLORTERM",
+    ):
+        monkeypatch.setenv(key, "outside")
+    monkeypatch.setenv("LIBVT_INHERIT", "parent-value")
+    monkeypatch.setenv("TERMINFO", str(tmp_path))
+    monkeypatch.setenv("LC_ALL", "C")
+    report = tmp_path / "env.json"
+    parent = dict(os.environ)
+    program = """import json, os, pathlib, sys
+keys = ('TERM TERM_PROGRAM TERM_PROGRAM_VERSION VTE_VERSION COLORTERM '
+        'LIBVT_INHERIT TERMINFO LC_ALL PATH').split()
+values = {key: os.environ.get(key) for key in keys}
+pathlib.Path(sys.argv[1]).write_text(json.dumps(values), encoding='utf-8')
+print('ENV WRITTEN')
+"""
+    config = vt.Config(profile=profiles.GHOSTTY)
+    command = [sys.executable, "-u", "-c", program, str(report)]
+    inputs: tuple[Mapping[str, str] | None, ...] = (
+        None,
+        MappingProxyType({"TERM": "custom", "TERM_PROGRAM_VERSION": "child"}),
+        {},
+    )
+    advertised = probe()
+    assert advertised.available and advertised.reason is None
+    assert Feature.RESIZE in advertised.features and isinstance(
+        advertised.features, frozenset
+    )
+    for supplied in inputs:
+        result = vt.run(command, config=config, env=supplied, timeout=15, check=True)
+        observed = json.loads(report.read_text(encoding="utf-8"))
+        assert "ENV WRITTEN" in result.frame.lines
+        if supplied is None:
+            assert result.capture.source.term == observed["TERM"] == "xterm-ghostty"
+            assert observed["TERM_PROGRAM"] == "libvt"
+            for key in ("TERM_PROGRAM_VERSION", "VTE_VERSION", "COLORTERM"):
+                assert observed[key] is None
+            for key in ("LIBVT_INHERIT", "TERMINFO", "LC_ALL", "PATH"):
+                assert observed[key] == parent[key]
+        else:
+            assert observed == {k: supplied.get(k) for k in observed}
+            assert result.capture.source.term == supplied.get("TERM")
+        assert result.capture.source.backend == advertised.name
+        assert dict(os.environ) == parent
+
+
+def test_native_capability_and_validation_precede_launch(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A prepared context or rejected backend never executes the sentinel child."""
+    import os
+
+    from libvt.backends import ConPty, Feature, PosixPty, probe
+    from libvt.errors import UnsupportedFeature
+
+    marker = tmp_path / "ran"
+    program = "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()"
+    command = [sys.executable, "-c", program, str(marker)]
+    foreign = PosixPty() if os.name == "nt" else ConPty()
+    info = probe(foreign)
+    assert not info.available and info.reason and not info.features
+    assert not marker.exists()
+    with pytest.raises(UnsupportedFeature), vt.spawn(command, backend=foreign):
+        pass
+    if os.name == "nt":
+        optional = probe(ConPty(eof="close_on_exit"))
+        assert optional.available and Feature.NATURAL_EOF not in optional.features
+        with (
+            pytest.raises(UnsupportedFeature),
+            vt.spawn(command, config=vt.Config(encoding="latin-1")),
+        ):
+            pass
+        with (
+            pytest.raises(ValueError, match="duplicate environment key"),
+            vt.spawn(command, env={"Term": "a", "TERM": "b"}),
+        ):
+            pass
+    for env in ({"A=B": "v"}, {"A": "v\0"}, {"": "v"}):
+        with (
+            pytest.raises(ValueError, match="invalid environment"),
+            vt.spawn(command, env=env),
+        ):
+            pass
+    prepared = vt.spawn(command)
+    assert not marker.exists()
+    with prepared as child:
+        assert child.wait_exit(timeout=15) == 0
+    assert marker.is_file()
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        "prepared",
+        "closed",
+        "exception",
+        "manual",
+        "completed",
+        "drop",
+        "callback",
+        "exit",
+    ],
+)
+def test_native_owner_finalization(tmp_path: pathlib.Path, schedule: str) -> None:
+    """An abandoned acquired owner warns and reaps before the interpreter exits."""
+    import ctypes
+    import os
+    import subprocess
+
+    pidfile = tmp_path / "started.pid"
+    program = """import gc, pathlib, sys, threading
+from libvt import spawn
+from libvt.events import Resized
+kind, file = sys.argv[1:]
+owners = []
+def receive(event):
+    if isinstance(event, Resized) and owners:
+        owners.clear()
+        gc.collect()
+target = ("import os,pathlib,sys,time; "
+          "pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); "
+          "print('READY', flush=True); " +
+          ("pass" if kind == "completed" else "time.sleep(10)"))
+manager = spawn([sys.executable, '-u', '-c', target, file], on_event=receive)
+if kind in ('closed','exception'):
+    try:
+        with manager as child:
+            child.wait_for('READY', timeout=10)
+            if kind == 'exception': raise GeneratorExit
+    except GeneratorExit:
+        pass
+elif kind != 'prepared':
+    child = manager.__enter__()
+    child.wait_for('READY', timeout=10)
+    if kind == 'manual':
+        child.close()
+        del manager
+        gc.collect()
+    elif kind == 'completed':
+        assert child.wait_exit(timeout=10) == 0
+        child.wait_closed(timeout=10)
+        del manager
+        gc.collect()
+    elif kind == 'callback':
+        owners.append(manager)
+        del manager
+        child.resize(rows=7, cols=19)
+        assert not owners
+    elif kind == 'drop':
+        held = [manager]
+        del manager
+        def discard():
+            held.clear()
+            gc.collect()
+        worker = threading.Thread(target=discard)
+        worker.start()
+        worker.join(10)
+        assert not worker.is_alive()
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-W",
+            "always::ResourceWarning",
+            "-c",
+            program,
+            schedule,
+            str(pidfile),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=35,
+    )
+    if schedule == "prepared":
+        assert not pidfile.exists() and not result.stderr
+        return
+    pid = int(pidfile.read_text(encoding="utf-8"))
+    if os.name == "posix":
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    else:
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x100000, 0, pid)
+        if handle:
+            try:
+                assert kernel.WaitForSingleObject(wintypes.HANDLE(handle), 0) == 0
+            finally:
+                kernel.CloseHandle(wintypes.HANDLE(handle))
+    if schedule in ("exit", "drop", "callback"):
+        assert result.stderr.count("ResourceWarning: unclosed native process") == 1
+    else:
+        assert not result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_native_factory_defers_platform_imports() -> None:
+    """Selecting the public factory leaves the actual host adapter unimported."""
+    import subprocess
+
+    program = """import sys
+import libvt
+assert "libvt.session" not in sys.modules
+from libvt import spawn
+assert callable(spawn)
+for name in ("asyncio", "pty", "termios", "ctypes", "pytest", "syrupy",
+             "libvt._posix", "libvt._windows"):
+    assert name not in sys.modules, name
+"""
+    subprocess.run([sys.executable, "-I", "-c", program], check=True, timeout=15)

@@ -12,8 +12,8 @@ import zlib
 from dataclasses import dataclass, field
 
 from docs._ext.vt_player_schema import GraphicsBox
-from libvt.graphics import extract_png_dimensions, scan_sixel_geometry
-from libvt.parser import CsiParams, Parser
+from libvt.graphics import Placement, extract_png_dimensions, scan_sixel_geometry
+from libvt.parser import Params, Parser
 from libvt.terminal import Terminal
 
 _SIXEL_DEFAULT_PALETTE: t.Final[tuple[tuple[int, int, int], ...]] = (
@@ -65,15 +65,15 @@ class _GfxTapEffects:
     def on_execute(self, byte: int) -> None:
         pass
 
-    def on_esc(self, intermediates: bytes, final: int) -> None:
+    def on_esc(self, intermediates: str, final: str) -> None:
         pass
 
     def on_csi(
         self,
-        prefix: int,
-        params: CsiParams,
-        intermediates: bytes,
-        final: int,
+        prefix: str,
+        params: Params,
+        intermediates: str,
+        final: str,
     ) -> None:
         pass
 
@@ -82,14 +82,17 @@ class _GfxTapEffects:
 
     def on_dcs(
         self,
-        prefix: int,
-        params: CsiParams,
-        intermediates: bytes,
-        final: int,
+        prefix: str,
+        params: Params,
+        intermediates: str,
+        final: str,
         data: bytes,
     ) -> None:
-        if prefix == 0 and not intermediates and final == ord("q"):
+        if not prefix and not intermediates and final == "q":
             self.sixel_payloads.append(data)
+
+    def on_diagnostic(self, kind: str, offset: int, detail: str) -> None:
+        pass
 
     def on_apc(self, data: bytes) -> None:
         if not data.startswith(b"G"):
@@ -170,10 +173,7 @@ def capture_graphics_wires() -> collections.abc.Generator[_TapRegistry]:
         /,
     ) -> None:
         raw = bytes(data)
-        reg.cell_metrics = (
-            max(1, int(self.profile.screen.cell_width_px)),
-            max(1, int(self.profile.screen.cell_height_px)),
-        )
+        reg.cell_metrics = self.frame.cell_pixels or (8, 16)
         tid = id(self)
         pair = reg.parsers.get(tid)
         if pair is None:
@@ -183,21 +183,19 @@ def capture_graphics_wires() -> collections.abc.Generator[_TapRegistry]:
         parser, sink = pair
         before_k = len(sink.kitty_uploads)
         before_s = len(sink.sixel_payloads)
-        before_placements = {(p.protocol.value, p.image_id) for p in self.placements}
+        before_placements = {(p.protocol, p.image_id) for p in self.frame.graphics}
         parser.feed_to(raw, sink)
         orig_feed(self, data)
-        after_placements = self.placements
+        after_placements = self.frame.graphics
         new_kitty_ids = [
             p.image_id
             for p in after_placements
-            if p.protocol.value == "kitty"
-            and ("kitty", p.image_id) not in before_placements
+            if p.protocol == "kitty" and ("kitty", p.image_id) not in before_placements
         ]
         new_sixel_ids = [
             p.image_id
             for p in after_placements
-            if p.protocol.value == "sixel"
-            and ("sixel", p.image_id) not in before_placements
+            if p.protocol == "sixel" and ("sixel", p.image_id) not in before_placements
         ]
         for idx, (explicit_id, explicit_num, wire_obj) in enumerate(
             sink.kitty_uploads[before_k:]
@@ -211,7 +209,7 @@ def capture_graphics_wires() -> collections.abc.Generator[_TapRegistry]:
                 reg.wires[("kitty", target_id)] = wire_obj
         for p in after_placements:
             if (
-                p.protocol.value == "kitty"
+                p.protocol == "kitty"
                 and ("kitty", p.image_id) not in reg.wires
                 and len(new_kitty_ids) == 1
                 and reg.kitty_by_number
@@ -701,8 +699,9 @@ def normalize_graphics(
                 proto_attr = str(getattr(item, "protocol", "kitty")).lower()
             lit_proto = "sixel" if "sixel" in str(proto_attr) else "kitty"
             image_id = int(getattr(item, "image_id", idx))
-            p_rows = int(getattr(item, "rows", 1))
-            p_cols = int(getattr(item, "cols", 1))
+            rect = item.rect if isinstance(item, Placement) else None
+            p_rows = rect.rows if rect else int(getattr(item, "rows", 1))
+            p_cols = rect.cols if rect else int(getattr(item, "cols", 1))
             sx = int(getattr(item, "source_x", 0))
             sy = int(getattr(item, "source_y", 0))
             sw = int(getattr(item, "source_width", 0))
@@ -749,8 +748,8 @@ def normalize_graphics(
                 GraphicsBox(
                     placement_id=int(getattr(item, "placement_id", idx)),
                     protocol=lit_proto,
-                    row=int(getattr(item, "abs_row", getattr(item, "origin_row", 0))),
-                    col=int(getattr(item, "col", getattr(item, "origin_col", 0))),
+                    row=rect.row if rect else int(getattr(item, "abs_row", 0)),
+                    col=rect.col if rect else int(getattr(item, "col", 0)),
                     rows=p_rows,
                     cols=p_cols,
                     label=f"#{image_id} {lit_proto.upper()}",

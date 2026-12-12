@@ -1,78 +1,85 @@
-"""Sphinx configuration for libvt."""
+"""Build the Published Frame handbook and executable recipes using the project theme."""
 
 from __future__ import annotations
 
+import os
 import pathlib
 import sys
+from importlib import metadata
 
-from gp_sphinx.config import make_linkcode_resolve, merge_sphinx_config
+from gp_sphinx.config import merge_sphinx_config
 from gp_sphinx.defaults import DEFAULT_SPHINX_FONT_PRELOAD
 
-import libvt
+root = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root))
 
-cwd = pathlib.Path(__file__).parent
-project_root = cwd.parent
-project_src = project_root / "src"
-
-sys.path.insert(0, str(project_root))
-sys.path.insert(0, str(project_src))
-sys.path.insert(0, str(cwd / "_ext"))
-
-about: dict[str, str] = {}
-with (project_src / "libvt" / "__about__.py").open(encoding="utf-8") as fp:
-    exec(fp.read(), about)
-
+# A local preview has no public canonical address.
+site_url = os.environ.get("LIBVT_DOCS_URL")
 conf = merge_sphinx_config(
-    project=about["__title__"],
-    version=about["__version__"],
-    copyright=about["__copyright__"],
-    source_repository=f"{about['__github__']}/",
-    docs_url=about["__docs__"],
-    source_branch="master",
+    project="libvt",
+    version=metadata.version("libvt"),
+    copyright="Tony Narlock and libvt contributors",
+    docs_url=site_url,
+    intersphinx_mapping={
+        "pytest": (
+            "https://docs.pytest.org/en/stable/",
+            str(root / "docs" / "_intersphinx" / "pytest-9.2.inv"),
+        )
+    },
     light_logo="img/libvt.svg",
     dark_logo="img/libvt.svg",
     extra_extensions=[
+        "sphinx.ext.doctest",
         "sphinx_autodoc_api_style",
+        "docs._ext.vt_reference",
+        "docs._ext.vt_diagrams",
         "sphinx_autodoc_pytest_fixtures",
-        "sphinx.ext.todo",
-        "vt_player",
-        "vt_examples",
+        "docs._ext.vt_player",
+        "docs._ext.vt_examples",
     ],
-    intersphinx_mapping={
-        "python": ("https://docs.python.org/3/", None),
-        "pytest": ("https://docs.pytest.org/en/stable/", None),
-    },
-    linkcode_resolve=make_linkcode_resolve(libvt, about["__github__"], src_dir="src"),
-    theme_options={
-        "announcement": (
-            "<em>Notice:</em> tmux-python/libvt is now"
-            " <a href='https://github.com/libvt/libvt-python'>"
-            "libvt/libvt-python</a>"
-            " (<a href='https://github.com/libvt/libvt-python/issues/224'>"
-            "details</a>)."
-        ),
-    },
+    remove_extensions=[] if site_url else ["sphinx_gp_opengraph", "sphinx_gp_sitemap"],
+    theme_options={"footer_icons": []},
+    html_title="libvt · Published Frame",
     html_favicon="_static/brand/favicon.ico",
-    ogp_image="_static/brand/opengraph-light.png",
-    ogp_image_alt="libvt for Python",
-    html_css_files=["css/libvt.css", "css/vt-player.css", "css/vt-examples.css"],
+    html_css_files=[
+        "css/libvt.css",
+        "css/vt-player.css",
+        "css/vt-examples.css",
+        "css/published-frame.css",
+        "css/example-glyphs.css",
+    ],
     html_js_files=[("js/vt-player.js", {"defer": "defer"})],
+    html_extra_path=["manifest.json"],
     sphinx_font_preload=[
         *DEFAULT_SPHINX_FONT_PRELOAD,
         ("IBM Plex Mono", 600, "normal"),
     ],
-    html_extra_path=["manifest.json"],
+    root_doc="index",
     rediraffe_redirects="redirects.txt",
-    exclude_patterns=[
-        "_build",
-        "AGENTS.md",
-        "CLAUDE.md",
-        "project/adr/_template.md",
+    exclude_patterns=["_build", "**/.pytest_cache"],
+    include_patterns=[
+        "index.md",
+        "quickstart.md",
+        "player.rst",
+        "examples/index.md",
+        "examples/**/*.md",
+        "topics/index.md",
+        "topics/migrating-from-pyte.md",
+        "topics/*.rst",
+        "api/index.md",
+        "api/*.rst",
+        "api/**/*.rst",
+        "project/*.md",
+        "project/adr/index.md",
+        "project/adr/00*.md",
+        "project/adr/published-frames.md",
+        "history.md",
+        "migration.rst",
     ],
+    autodoc_typehints="signature",
+    autodoc_class_signature="mixed",
+    autodoc_typehints_format="short",
+    autodoc_preserve_defaults=True,
 )
-conf.setdefault("autodoc_default_options", {})["private-members"] = False
-conf["html_context"] = {
-    **conf.get("html_context", {}),
-    "brand_twitter_image": f"{about['__docs__']}/_static/brand/twitter-light.png",
-}
+conf["autodoc_default_options"] = {"member-order": "bysource"}
 globals().update(conf)
