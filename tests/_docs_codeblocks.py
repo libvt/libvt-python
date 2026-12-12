@@ -47,6 +47,11 @@ _INSTALL_PREFIXES = (
     ("uv", "pip", "install"),
     ("python", "-m", "pip", "install"),
 )
+_JUST_RECIPES = {
+    "bench": "bench *args:",
+    "test-implementations": "test-implementations *args:",
+    "engine-share": "engine-share:",
+}
 _CONTRIBUTOR_COMMANDS = frozenset(
     {
         "uv sync --group dev",
@@ -1086,12 +1091,12 @@ def _classify_single_command(
             "requires external compiled libghostty-vt shared library",
         )
 
-    # 4. External just bench runner.
-    if tokens == ["just", "bench"]:
+    # Avoid invoking a benchmark or recursively launching the engine matrix.
+    if len(tokens) == 2 and tokens[0] == "just" and tokens[1] in _JUST_RECIPES:
         return ConsoleClassification(
             ConsoleKind.NON_RUNNABLE,
             "optional-external-tool",
-            "slow benchmark invocation via optional just binary",
+            "benchmark or full test run via the optional just binary",
         )
 
     # 5. Python commands (`python -m libvt ...`, `examples/...`, `scripts/...`).
@@ -1291,10 +1296,12 @@ def _run_non_runnable_checks(
         justfile = repo_root / "justfile"
         if not justfile.is_file() and not (repo_root / ".git").exists():
             pytest.skip(f"{location}: repository justfile required")
-        if not justfile.is_file() or "bench *args:" not in justfile.read_text(
-            encoding="utf-8"
+        recipe = _JUST_RECIPES[tokens[1]]
+        if (
+            not justfile.is_file()
+            or recipe not in justfile.read_text("utf-8").splitlines()
         ):
-            msg = f"{location}: 'just bench' recipe missing from justfile"
+            msg = f"{location}: {cmd.command!r} recipe missing from justfile"
             raise CodeBlockError(msg)
     elif classification.category == "optional-native-library":
         pyproject = tomllib.loads(
