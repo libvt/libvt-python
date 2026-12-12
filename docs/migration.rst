@@ -43,6 +43,14 @@ Move an existing caller
      - Restore a :class:`~libvt.recording.Checkpoint` or replay a :class:`~libvt.recording.Recording`. See :doc:`the checkpoint guide </topics/checkpoints>`.
 
 
+Compare earlier visual goldens
+-------------------------------
+
+Syrupy accepts earlier version-one spellings of the same written intervals.
+A capture with an unreported cursor field now preserves that uncertainty,
+including in a crop. Review cursor changes before updating older snapshots.
+See :doc:`Store a styled snapshot </topics/visual-snapshots>`.
+
 Import optional integrations
 ----------------------------
 

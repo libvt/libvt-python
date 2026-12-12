@@ -10,7 +10,7 @@ from collections import abc, deque
 from dataclasses import dataclass
 
 from . import session
-from ._aio_rows import AsyncRows, Reader, Writer
+from ._aio_rows import AsyncRows, ByteWrite, Reader, Writer
 from ._buffers import wire_bytes
 from ._pty_session import _watermarks
 from .config import _count
@@ -119,7 +119,7 @@ class AsyncTerminalStream[R: Reader]:
         self._sink = self._accept_replies
         self._input = self._rows._answer
         self._pending: deque[bytes | None] = deque()
-        self._inflight = 0
+        self._inflight: ByteWrite | None = None
         self._size = 0
         self._write_error: Exception | None = None
         self._write_task: asyncio.Task[None] | None = None
@@ -181,11 +181,12 @@ class AsyncTerminalStream[R: Reader]:
         else:
             assert self.writer is not None
             try:
-                self.writer.write(raw)
+                transfer = ByteWrite(raw)
+                transfer.offer(self.writer)
             except Exception as exc:
                 self._write_error = exc
                 raise
-            self._inflight = len(raw)
+            self._inflight = transfer
         self._size += len(raw)
         self._ensure_writer()
 
@@ -198,21 +199,27 @@ class AsyncTerminalStream[R: Reader]:
     async def _flush(self) -> None:
         assert self.writer is not None
         try:
-            while self._inflight:
+            while (transfer := self._inflight) is not None:
                 await self.writer.drain()
-                self._size -= self._inflight
-                self._inflight = 0
+                self._size -= transfer.accepted
+                if not self._closing and transfer.offset < len(transfer.payload):
+                    if not transfer.accepted:
+                        await asyncio.sleep(0)
+                    transfer.offer(self.writer)
+                    continue
+                self._inflight = None
                 if self._closing or not self._pending:
                     return
                 payload = self._pending.popleft()
                 if payload is None:
                     self._half_close()
                     return
-                self.writer.write(payload)
-                self._inflight = len(payload)
+                self._inflight = ByteWrite(payload)
+                self._inflight.offer(self.writer)
         except Exception as exc:  # noqa: BLE001 - propagate the supplied writer's failure
             self._write_error = exc
-            self._size = self._inflight = 0
+            self._size = 0
+            self._inflight = None
             self._pending.clear()
 
     def _writable(self) -> None:
@@ -424,7 +431,8 @@ class AsyncTerminalStream[R: Reader]:
                 read_owned=self._read_owned,
             )
             self._pending.clear()
-            self._size = self._inflight = 0
+            self._size = 0
+            self._inflight = None
             self._closed = True
         if self._read_error is not None:
             raise self._read_error

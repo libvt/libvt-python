@@ -95,6 +95,64 @@ def test_stream_waits_preserve_gaps_and_do_not_consume_invalid_searches() -> Non
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("prepared", [False, True])
+def test_counted_byte_writer_commits_each_prefix_once(prepared: bool) -> None:
+    """Read output during a blocked short write, then drain user input and replies."""
+    from libvt.aio import attach
+
+    async def run() -> None:
+        reader = asyncio.StreamReader()
+        pause = asyncio.Event()
+        stalled = asyncio.Event()
+        output = bytearray()
+
+        class Writer:
+            attempts = 0
+
+            def write(self, data: bytes) -> int:
+                self.attempts += 1
+                if self.attempts == 1:
+                    return 0
+                count = min(2, len(data))
+                output.extend(data[:count])
+                return count
+
+            async def drain(self) -> None:
+                if not pause.is_set():
+                    stalled.set()
+                    await pause.wait()
+
+            def close(self) -> None:
+                pass
+
+            async def wait_closed(self) -> None:
+                pass
+
+        if prepared:
+            stream = AsyncTerminalStream(reader, Writer())
+            try:
+                stream.send(b"abcdef")
+                await asyncio.wait_for(stalled.wait(), 2)
+                reader.feed_data(b"\x1b[5nREADY")
+                assert "READY" in (await stream.wait_for("READY")).text
+                pause.set()
+                await asyncio.wait_for(stream.drain(), 2)
+            finally:
+                await stream.aclose()
+        else:
+            async with attach(reader, Writer()) as attached:
+                await attached.send(b"abcdef")
+                await asyncio.wait_for(stalled.wait(), 2)
+                reader.feed_data(b"\x1b[5nREADY")
+                assert "READY" in (await attached.wait_for("READY")).text
+                pause.set()
+                await attached.drain(timeout=2)
+                reader.feed_eof()
+        assert output == b"abcdef\x1b[0n"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("activate", ["start", "read", "send"])
 def test_only_the_current_writer_receives_terminal_replies(activate: str) -> None:
     """Attach a prepared successor by starting, reading or sending."""

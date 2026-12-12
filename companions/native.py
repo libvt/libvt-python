@@ -49,6 +49,7 @@ def main() -> None:
         assert py[:2] == native[:2]
         pterm = libvt.Terminal()
         nterm = libvt.Terminal()
+        select(pterm, None)
         select(nterm, out)
         for chunk in (b"\x1b[1", b"m\xe7", b"\x95", b"\x8c\x1b[6", b"n"):
             pterm.feed(chunk)

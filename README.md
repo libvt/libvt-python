@@ -5,7 +5,8 @@ Use Python 3.12 or newer. Install from a checkout with `python -m pip install .`
 
 A terminal publishes immutable frames. Read a row with `frame[row]` and a
 cell with `frame[row, col]`. Positions start at zero. A wide character
-occupies two columns.
+occupies two columns. The [retained-frame example](docs/topics/packed-cells.rst)
+follows a linked glyph through scrollback eviction and resize.
 
 ~~~python
 import libvt as vt
@@ -41,9 +42,16 @@ with vt.spawn([sys.executable, "-u", "-c", program], rows=5, cols=20) as child:
     assert "ACK:enip" in child.wait_eof(timeout=5).lines
 ~~~
 
+A wait returns when the text appears. The timeout limits how long a failing
+test waits. See [Test a full-screen program](docs/topics/full-screen-programs.rst)
+for curses, readline and fzf examples.
+
 Install with `python -m pip install '.[syrupy]'` to use the pytest fixtures.
-In pytest, `vt_spawn` enters and cleans up the child context. `vt_snapshot`
-stores a deterministic representation of a frame. Keep the returned publication
+Use `vt_spawn` for a child process, `vt_async_spawn` for asyncio or `vt_tmux`
+for a private tmux server. Set `LIBVT_TIMEOUT_SCALE=3` to triple every
+deadline you write as `vt_timeout(seconds)` on a slow CI runner.
+
+`vt_snapshot` stores a deterministic representation of a frame. Keep the returned publication
 when choosing a crop for a visual assertion.
 
 ~~~python

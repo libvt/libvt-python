@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import pathlib
@@ -242,3 +243,64 @@ time.sleep(30)
                 await asyncio.gather(worker, return_exceptions=True)
 
     asyncio.run(cancel())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the mux launches POSIX PTYs")
+def test_mux_clips_children_to_slots_and_routes_only_the_focused_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clipped child glyph and cursor cannot cross the fixed pane divider."""
+    mux_class = runpy.run_path(str(_EXAMPLES.parent / "companions/mux.py"))[
+        "Multiplexer"
+    ]
+    worker = r"""
+import os
+os.write(1, b"READY")
+while (key := os.read(0, 1)) != b"!":
+    if key == b"w":
+        os.write(1, b"\x1b[4;28H\x1b[1;44m\x1b]8;;urn:wide\x1b\\" +
+                 "界".encode() + b"\x1b]8;;\x1b\\\x1b[m\x1b[5;1HDONE\x1b[6;31H")
+    elif key == b"h":
+        os.write(1, b"\x1b[Hinside")
+"""
+    monkeypatch.setitem(mux_class.__init__.__globals__, "_WORKER", worker)
+    with contextlib.ExitStack() as stack:
+        mux = mux_class(stack)
+        display = Terminal(rows=6, cols=57)
+        for proc in mux.panes.values():
+            proc.wait_for("READY", timeout=5)
+        mux.draw(display.feed)
+        for name, edge in (("right", 56), ("left", 27)):
+            mux.select(name)
+            proc = mux.panes[name]
+            proc.resize(rows=6, cols=31)
+            mux.send("w")
+            source = proc.wait_for(
+                lambda f: f.cursor is not None and f.cursor.position == (5, 30),
+                timeout=5,
+            )
+            assert source[3, 27].text == "界" and source[3, 28].role == "continuation"
+            frame = mux.draw(display.feed)
+            cell = frame[3, edge]
+            assert (cell.text, cell.width, cell.written) == (" ", 1, False)
+            assert cell.style.bg == source[3, 27].style.bg
+            assert not cell.style.bold and cell.hyperlink is None
+            assert frame[3, 28].text == "│"
+            assert frame.cursor and not frame.cursor.visible
+            assert (display.frame.grid, display.frame.cursor) == (
+                frame.grid,
+                frame.cursor,
+            )
+            mux.send("h")
+            proc.wait_for("inside", timeout=5)
+            frame = mux.draw(display.feed)
+            assert frame.cursor and frame.cursor.visible
+            assert frame.cursor.position == (0, 6 if name == "left" else 35)
+        mux.panes["left"].resize(rows=2, cols=12)
+        frame = mux.draw(display.feed)
+        assert frame[3, 27].style.bg is None and frame[4, 0].text == " "
+        assert frame[3, 56].style.bg is not None and frame[4, 29].text == "D"
+        assert (display.frame.grid, display.frame.cursor) == (frame.grid, frame.cursor)
+        wires: list[bytes] = []
+        mux.draw(wires.append)
+        assert wires == [b""]

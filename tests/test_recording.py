@@ -57,6 +57,34 @@ def test_replay_verifies_version_one_assertions(
     assert saved.output(term)[1] == 1
 
 
+@pytest.mark.parametrize("reopen", [False, True], ids=["shared", "reopened"])
+@pytest.mark.parametrize("chunk", [None, 1], ids=["whole", "bytewise"])
+def test_replaying_a_link_keeps_the_scrollback_charge(
+    tmp_path: pathlib.Path, *, reopen: bool, chunk: int | None
+) -> None:
+    """Adjacent cells share a charge only while the same link stays open."""
+    start = b"\x1b]8;;https://example.test/\x07"
+    stop = b"\x1b]8;;\x07"
+    wire = start + b"A" + (stop + start if reopen else b"") + b"B" + stop
+    config = vt.Config(limits=vt.Limits(max_scrollback_bytes=75))
+    term = vt.Terminal(rows=1, cols=2, config=config)
+    for i in range(0, len(wire), chunk or len(wire)):
+        term.feed(wire[i : i + (chunk or len(wire))])
+    fork = term.fork()
+    restored = term.checkpoint().restore()
+    with term.record() as recording:
+        term.feed(b"\r\nC")
+    path = tmp_path / "links.vtr"
+    recording.save(path)
+    for copy in (fork, restored):
+        copy.feed(b"\r\nC")
+    for copy in (term, fork, restored, Recording.load(path).replay(chunk_size=chunk)):
+        assert tuple(row.text for row in copy.frame.history) == (
+            () if reopen else ("AB",)
+        )
+        assert copy.frame.lines == ("C",)
+
+
 def test_recording_captures_the_state_at_entry(tmp_path: pathlib.Path) -> None:
     """The checkpoint and first action meet at the same input boundary."""
     term = vt.Terminal(rows=1, cols=6)
@@ -614,6 +642,15 @@ def test_complete(vt_factory):
     assert (
         first.text == "OK!" and first.cursor is not None and first.cursor.pending_wrap
     )
+    reported = subprocess.run(
+        [sys.executable, "-I", "-m", "libvt", "replay", str(complete)],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert reported.returncode == 0 and reported.stdout == b"OK!\n"
+    assert b"expected 'b', actual 'O'" in reported.stderr
+
     for before, after in ((b"\x1b[31m", b"\x1b[32m"), (b"\x1b[0m", b"\x1b[3G")):
         old = b'"' + base64.b64encode(before) + b'"'
         new = b'"' + base64.b64encode(after) + b'"'
@@ -959,6 +996,20 @@ def test_replay_preserves_a_producers_own_drops_and_reuses_the_drained_budget(
     assert replay.take_replies() == b"ABCD"
 
 
+def test_replaying_a_held_update_publishes_the_rest_of_the_read() -> None:
+    """A journal with no host handler still owns the last publication."""
+    term = vt.Terminal(
+        rows=3, cols=8, config=vt.Config(policy=vt.Policy(clipboard_read="ask"))
+    )
+    term.feed(b"\x1b[?2026h")
+    with term.record() as journal:
+        term.feed(b"\x1b[?2026l\x1b[Hready")
+    assert term.frame.lines == ("ready", "", "")
+    for replay in (journal.replay(), journal.replay(chunk_size=1)):
+        assert replay.frame.lines == term.frame.lines
+        assert replay.checkpoint().restore().frame.lines == term.frame.lines
+
+
 def test_a_recording_preserves_the_absence_of_a_clipboard_handler(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -974,3 +1025,28 @@ def test_a_recording_preserves_the_absence_of_a_clipboard_handler(
             replay.checkpoint().restore().frame.lines
             == term.checkpoint().restore().frame.lines
         )
+
+
+@pytest.mark.parametrize("note", [None, "Screen text differs"])
+def test_earlier_sparse_assertion_presentation_can_be_replayed(
+    note: str | None,
+) -> None:
+    """Keep the recorded assertion from the earlier version-one writer usable."""
+    from libvt._failure_replay import AssertionView
+
+    digest = bytes.fromhex(
+        "df0b096985a132500445ef5a6b08ee70ad070732f59eceb510e25f9dc43b1517"
+    )
+    raw = ("published", False, 0, 0, 1, 6, digest)
+    saved = AssertionView.read(raw if note is None else (*raw, note))
+    term = vt.Terminal(rows=1, cols=6)
+    term.feed(b"A\x1b[31m\x1b[4GB\x1b[0m")
+    assert saved.output(term) == ("A  B", 0)
+
+    term = vt.Terminal(rows=1, cols=6)
+    term.feed(b"A  \x1b[31mB\x1b[0m")
+    assert saved.output(term)[1] == 1
+
+    term = vt.Terminal(rows=1, cols=6)
+    term.feed(b"A\x1b[32m\x1b[4GB\x1b[0m")
+    assert saved.output(term)[1] == 1

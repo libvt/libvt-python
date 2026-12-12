@@ -311,7 +311,11 @@ versions raise ValueError.
 ``logical_text`` joins soft wraps whose original right margin is visible.
 A short, flagged tmux line continues through the blank columns between
 its last glyph and that margin. Plain text omits trailing unwritten
-rows, including rows with only a background color.
+rows, including rows with only a background color. Erasing or deleting a
+character also preserves the written status of surviving blanks. For example,
+moving to column four, writing ``X``, returning to column four and erasing
+to the right leaves an empty line. Typing three spaces before ``X`` leaves
+those three spaces in ``frame.lines``.
 
 ``frame.viewport(offset)`` scrolls upward by physical rows in a saved
 publication. The offset clamps at the oldest retained row. The region

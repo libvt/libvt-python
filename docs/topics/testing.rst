@@ -28,6 +28,12 @@ Choose the evidence your test needs
 
       Compare styles or scrub a path in Amber.
 
+   .. grid-item-card:: Drive a full-screen program
+      :link: full-screen-programs
+      :link-type: doc
+
+      Run readline, curses or fzf in a test and wait for each screen.
+
    .. grid-item-card:: Replay a failed test
       :link: failure-replay
       :link-type: doc
@@ -52,6 +58,8 @@ fresh terminal and a recorder for each test.
 
    screen-assertions
    visual-snapshots
+   full-screen-programs
    failure-replay
    checkpoints
+   checkpoint-format
    example-programs

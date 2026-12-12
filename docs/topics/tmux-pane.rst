@@ -33,12 +33,27 @@ Read the available evidence
      - ``metadata["modify_other_keys"]`` holds the reported level (0, 1 or 2).
        An unknown level appears in ``fidelity.unavailable``. The passive frame
        still has no complete input state.
+   * - A sampled mode flag
+     - ``0`` reports off and ``1`` reports on. A missing, negative or
+       unrecognized value leaves the flag unavailable unless a complete DEC
+       private-mode inventory supplies it. ANSI insert mode requires ``insert_flag``.
    * - Row flags or matching joined lines
      - Soft wraps. Ambiguity appears in :attr:`~libvt.frame.Frame.fidelity`.
    * - Saved primary sample and history
      - The primary viewport and its retained history while the active pane is alternate.
    * - Matching generation before and after capture
      - The samples describe a single generation.
+
+>>> from libvt.contrib import tmux
+>>> auto = tmux.decode_capture("A", rows=1, cols=3)
+>>> off = tmux.decode_capture("A", rows=1, cols=3, metadata={"wrap_flag": False})
+>>> 7 in auto.frame.modes, "wrap_flag" in auto.fidelity.unavailable
+(False, True)
+>>> 7 in off.frame.modes, "wrap_flag" in off.fidelity.unavailable
+(False, False)
+
+The legacy boxed header spells unknown autowrap ``?DECAWM`` and known
+disabled autowrap ``!DECAWM``.
 
 Inspect :class:`~libvt.contrib.tmux.PaneCapture` for flags and metadata.
 The :doc:`tmux profile recipe </examples/tmux/tmux-profile>` configures the inner guest.

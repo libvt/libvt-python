@@ -47,6 +47,40 @@ jobs:
           uv run python -m coverage combine
           uv run python -m coverage report
 
+  test-native:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          version-file: .tool-versions
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Build the optional engine from this checkout
+        run: uv sync --frozen --extra native --reinstall-package libvt-native
+      - name: Locate the installed engine
+        run: |
+          library=$(uv run --no-sync python -c 'from libvt_native import _vtengine; print(_vtengine.__file__)')
+          test -f "$library"
+          echo "LIBVT_NATIVE_ENGINE=$library" >> "$GITHUB_ENV"
+      - name: Stress native style tables and retained frames
+        env:
+          LIBVT_IMPLEMENTATION: native
+        run: uv run --no-sync pytest -m slow tests/test_native_engine.py
+      - name: Run the suite with the installed engine
+        env:
+          LIBVT_IMPLEMENTATION: native
+        run: uv run --no-sync pytest -n 2
+      - name: Compare Python and native observations across all read sizes
+        run: uv run --no-sync pytest -m slow tests/test_implementation_contract.py tests/test_checkpoint_format.py
+      - name: Rebuild and install both wheels from the source distribution
+        run: uv run --no-sync pytest -m slow tests/test_libvt.py
+
   test-macos:
     runs-on: macos-latest
     permissions:
@@ -178,7 +212,7 @@ jobs:
 
   release:
     runs-on: ubuntu-latest
-    needs: [test, test-macos, test-windows, test-pypy, test-ghostty]
+    needs: [test, test-native, test-macos, test-windows, test-pypy, test-ghostty]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
     timeout-minutes: 10
     permissions:

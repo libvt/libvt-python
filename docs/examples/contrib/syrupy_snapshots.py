@@ -21,7 +21,7 @@ import libvt
 from libvt.contrib.syrupy import VtSnapshotExtension
 from libvt.testing import vt_screen
 
-# @step: tip="Feed dynamic port output", caption="Draws bold green READY badge plus an ephemeral PID that would otherwise flake CI.", call="term.feed(...)", returns="None"
+# @step: tip="Read a process ID", caption="The output contains READY and a process ID. The next step masks the changing number.", call="term.feed(...)", returns="None"
 term = libvt.Terminal(rows=2, cols=20)
 wire = b"\x1b[1;32mREADY\x1b[0m  pid=48210\r\nok"
 term.feed(wire)

@@ -22,6 +22,11 @@ Send a line and read its acknowledgement
 (0, True, True)
 
 :meth:`~libvt.session.Process.drain` confirms native acceptance of queued input.
+If output ends during a write,
+:meth:`Process.drain() <libvt.session.Process.drain>` or
+:meth:`AsyncProcess.drain() <libvt.aio.AsyncProcess.drain>` can still confirm
+that write's accepted bytes. A drain with unsent bytes raises
+:exc:`~libvt.errors.ClosedSession`.
 The child's ACK establishes which text reached the application.
 :meth:`~libvt.session.Process.send_line` accepts one logical line. An embedded
 CR or LF raises :exc:`~libvt.errors.UnsafePasteError`, including with
@@ -30,6 +35,21 @@ when the peer has enabled bracketed paste. Without brackets, the default
 is to reject line breaks. Pass ``allow_unbracketed_newlines=True`` only
 when the application should receive each line as input.
 :meth:`~libvt.session.Process.wait_exit` observes the direct child.
+
+For a POSIX child using canonical mode, the session accounts for input
+already queued on the current line, including encoded paste markers.
+A :meth:`~libvt.session.Process.send_line` that would lose bytes raises
+:exc:`ValueError` before queuing its text or Enter. On Linux the standard
+line discipline allows 4,096 bytes including the delimiter. Other POSIX
+hosts use the terminal's reported :code:`PC_MAX_CANON` when available.
+The check samples the current line discipline on each submission. Raw-mode
+children receive the full encoded line.
+
+For an application with its own smaller line budget, use
+:func:`~libvt.backends.canonical_line` and send its bytes. The budget counts
+the encoded text and final CR. A cooked slave can translate CR to LF. A raw
+slave receives the original CR. The child's response establishes which bytes
+its program read.
 :meth:`~libvt.session.Process.wait_eof` returns the final display after output ends.
 
 Release the terminal channel
@@ -164,22 +184,24 @@ master can report EOF when the child exits.
    >>> asyncio.run(read_existing())
    ('ready', 0)
 
-A successful construction transfers the master and direct child. To register a
-waiter before the first read, prepare the session and schedule
-:meth:`~libvt.aio.PtySession.wait_for` before calling :meth:`~libvt.aio.PtySession.start`.
-The first input operation also starts a prepared session.
-With a zero write high-water mark, :meth:`~libvt.aio.PtySession.drain` waits
-for the master to accept every queued byte. If closing abandons an unwritten
-suffix, the pending drain raises :exc:`OSError` with ``errno.ECANCELED``.
-A fully accepted write can finish draining during close even when the child
-has yet to read the input.
-:meth:`~libvt.aio.PtySession.aclose` reaps the child, drains buffered terminal
-output and closes the master once. A cancelled caller waits for the same cleanup
-as a second concurrent closer. The original terminal keeps its final published
-:class:`~libvt.frame.Frame`.
-If a waiter closes the last slave while handling a buffered frame,
-:attr:`~libvt.aio.PtySession.eof` reflects the peer EOF. A slave kept open by
-the caller remains usable after local close.
+Once constructed, the session owns the master and the child. You can control
+when it begins reading and how it finishes a write.
+
+* **Start reading.** To catch the first output, schedule
+  :meth:`~libvt.aio.PtySession.wait_for` before :meth:`~libvt.aio.PtySession.start`.
+  The first input operation also starts a prepared session.
+* **Drain a write.** With a zero write high-water mark,
+  :meth:`~libvt.aio.PtySession.drain` waits until the master accepts every queued byte.
+  The child can read those bytes later. If close abandons a suffix, the pending
+  drain raises :exc:`OSError` with ``errno.ECANCELED``.
+* **Close the session.** :meth:`~libvt.aio.PtySession.aclose` reaps the child,
+  drains buffered output and closes the master once. Concurrent or cancelled
+  callers wait for that cleanup. The terminal retains its final
+  :class:`~libvt.frame.Frame`.
+
+Closing the last slave while handling a buffered frame sets
+:attr:`~libvt.aio.PtySession.eof`. A caller that keeps a slave open can still
+use it after closing the session.
 
 Closing with ignored child signals on macOS
 --------------------------------------------
@@ -187,3 +209,30 @@ Closing with ignored child signals on macOS
 On macOS, if the host ignores ``SIGCHLD`` while another child is alive,
 :meth:`~libvt.session.Process.close` can wait for that other child to exit.
 Keep the default signal disposition when using concurrent native children.
+
+Prepare a child environment
+---------------------------
+
+:func:`~libvt.backends.clean_environment` makes an explicit launch mapping for
+a nested terminal. Pass the configured profile's ``identity.term`` to advertise
+its terminfo entry. Outer pane identifiers and size hints are removed.
+``PATH``, locale and ``NO_COLOR`` remain available to the application.
+
+.. doctest::
+
+   >>> import sys
+   >>> from libvt import Config, run
+   >>> from libvt.backends import clean_environment
+   >>> from libvt.profiles import GHOSTTY
+   >>> config = Config(profile=GHOSTTY)
+   >>> env = clean_environment({"TMUX_PANE": "%3", "NO_COLOR": "1"}, term=config.profile.identity.term)
+   >>> command = [sys.executable, "-c", "import os; print(os.getenv('TERM'), os.getenv('TMUX_PANE'))"]
+   >>> finished = run(command, config=config, env=env, check=True, timeout=20)
+   >>> finished.frame.lines[0]
+   'xterm-ghostty None'
+
+:func:`~libvt.session.spawn` and :func:`~libvt.aio.spawn` also accept a
+caller-supplied mapping verbatim, including an empty mapping. With ``env=None``
+they copy the parent at launch, select the profile's ``TERM``, set
+``TERM_PROGRAM=libvt``, and remove ``TERM_PROGRAM_VERSION``, ``VTE_VERSION``
+and ``COLORTERM``.

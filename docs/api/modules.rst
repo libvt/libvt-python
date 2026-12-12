@@ -17,6 +17,12 @@ Read and emulate a terminal
 
       Read immutable rows, geometry, cursor and history.
 
+   .. grid-item-card:: Compose panes
+      :link: surface
+      :link-type: doc
+
+      Send a clipped frame to a display and repaint a changed pane.
+
    .. grid-item-card:: Terminal emulation
       :link: terminal/index
       :link-type: doc
@@ -183,7 +189,7 @@ Test, record and configure
       :link: accelerator/index
       :link-type: doc
 
-      Select a native printable-run accelerator.
+      Use the native engine or select a printable-run accelerator.
 
 .. toctree::
    :hidden:

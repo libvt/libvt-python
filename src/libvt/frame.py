@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import enum
 import itertools
@@ -9,6 +10,7 @@ import typing as t
 from collections import abc
 from dataclasses import dataclass, field
 
+from . import _short_repr
 from .config import Theme, UnicodeBehavior
 from .status import ProgramStatus
 from .style import Appearance, Hyperlink, Style
@@ -99,6 +101,7 @@ class Revision:
 class Cell:
     """One captured display column, with its grapheme, width, style and link."""
 
+    __repr__ = _short_repr.cell_repr
     text: str = " "
     width: int = 1
     role: str = "normal"
@@ -125,12 +128,17 @@ def _display_glyph(cells: tuple[Cell, ...], col: int) -> str:
     return cell.text
 
 
+def _continuation(lead: Cell) -> Cell:
+    """Return the second column of a wide glyph with its original attributes."""
+    return dataclasses.replace(lead, text="", width=0, role="continuation")
+
+
 def _unwrapped(cells: tuple[Cell, ...]) -> tuple[Cell, ...]:
     """Remove a wrap marker while keeping the full width of a retained glyph."""
     if not cells or cells[-1].role != "spacer":
         return cells
     if _spacer_pair(cells, len(cells) - 1):
-        tail = dataclasses.replace(cells[-2], text="", width=0, role="continuation")
+        tail = _continuation(cells[-2])
     else:
         tail = Cell(style=Style(bg=cells[-1].style.bg))
     return (*cells[:-1], tail)
@@ -151,6 +159,7 @@ class Run:
 class Row:
     """An immutable sequence of display columns and its soft-wrap boundary."""
 
+    __repr__ = _short_repr.row_repr
     cells: tuple[Cell, ...]
     wrapped: bool = False
     identity: int = field(default=0, compare=False)
@@ -276,25 +285,42 @@ class Row:
         out = []
         start = 0
         used = self.used
+        if not used:
+            return ()
+        cells = self.cells
         while start < used:
-            first = self.cells[start]
+            first = cells[start]
             stop = start + 1
             while stop < used and (
-                self.cells[stop].style,
-                self.cells[stop].hyperlink,
+                cells[stop].style,
+                cells[stop].hyperlink,
             ) == (first.style, first.hyperlink):
                 stop += 1
             out.append(
                 Run(
                     start,
                     stop,
-                    "".join(c.text for c in self.cells[start:stop]),
+                    "".join(c.text for c in cells[start:stop]),
                     first.style,
                     first.hyperlink,
                 )
             )
             start = stop
         return tuple(out)
+
+    def _head_text(self, columns: int) -> str:
+        """Return the text of the first ``columns`` columns, unwritten ones included."""
+        return "".join(text for _, _, text in self._glyphs(columns))
+
+    def _glyphs(self, stop: int) -> t.Iterator[tuple[int, int, str]]:
+        """Yield the column, width and text of each glyph, including blank gaps."""
+        for col, cell in enumerate(self.cells[:stop]):
+            if cell.width:
+                yield col, cell.width, cell.text
+
+    def _origin_reader(self) -> abc.Callable[[int], int]:
+        """Read the glyph origin of a matched column in this row."""
+        return lambda column: self.cells[column]._origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,10 +441,45 @@ class StatusMap(abc.Mapping[str, ProgramStatus]):
         raise KeyError(key)
 
 
+class _Backed:
+    """Holds the engine snapshot behind a frame whose fields are filled on first use."""
+
+    __slots__ = ("_lazy",)
+    _lazy: _Sealed | None
+
+
+class _Sealed:
+    """A sealed engine snapshot and the frame that supplies the fields it lacks."""
+
+    __slots__ = ("lines", "snapshot", "template")
+
+    def __init__(self, snapshot: _Snapshot, template: Frame) -> None:
+        self.snapshot = snapshot
+        self.template = template
+        self.lines: tuple[str, ...] | None = None
+
+
+class _Snapshot(t.Protocol):
+    """What a sealed engine publication offers: counts, text and rows on demand."""
+
+    serial: int
+    charge: int
+    scrolled: int
+    nrows: int
+    cursor: tuple[int, int, bool]
+    hist_count: int
+
+    def rows(self) -> tuple[Row, ...]: ...
+    def lines(self) -> tuple[str, ...]: ...
+    def history(self) -> tuple[Row, ...]: ...
+    def shared_history_bytes(self, added: int, /) -> int: ...
+
+
 @dataclass(frozen=True, slots=True)
-class Region:
+class Region(_Backed):
     """An immutable rectangular selection in local display coordinates."""
 
+    __repr__ = _short_repr.region_repr
     grid: tuple[Row, ...]
     cols: int
     cursor: Cursor | None = None
@@ -438,6 +499,12 @@ class Region:
     _source_at: Position = field(
         default=Position(0, 0), repr=False, compare=False, kw_only=True
     )
+    _cursor_missing: frozenset[str] = field(
+        default=frozenset(), repr=False, kw_only=True
+    )
+
+    def _unknown_cursor_fields(self) -> frozenset[str]:
+        return self._cursor_missing
 
     @property
     def rows(self) -> int:
@@ -515,12 +582,7 @@ class Region:
     def logical_text(self) -> str:
         """Join soft wraps at visible margins and preserve interior display gaps."""
         return "\n".join(
-            "".join(
-                cell.text
-                for row, stop in parts
-                for cell in row.cells[:stop]
-                if cell.role != "spacer"
-            )
+            "".join(row._head_text(stop) for row, stop in parts)
             for parts in self._logical_lines()
         ).rstrip("\n")
 
@@ -584,6 +646,7 @@ class Region:
             _source_revision=self._source_revision,
             _history_start=self._history_start,
             _source_at=Position(self._source_at.row + top, self._source_at.col + left),
+            _cursor_missing=self._unknown_cursor_fields(),
         )
 
     def find_cells(self, text: str, /) -> tuple[CellSpan, ...]:
@@ -619,36 +682,64 @@ class Region:
         if not text:
             msg = "empty search"
             raise ValueError(msg)
-        pieces = []
-        boundaries = {0}
-        columns: list[Span] = []
+        # Keep offsets in the joined text. A hit on an ASCII row already names
+        # its columns. Only rows with more complex glyphs need a column map.
+        pieces: list[str] = []
+        starts: list[int] = []
+        lines: list[tuple[str, int]] = []
         sections = [0]
-        i = 0
+        offset = 0
         for parts in self._logical_lines():
             for index, (row, stop) in enumerate(parts):
-                for j, cell in enumerate(row.cells[:stop]):
-                    if not cell.width:
-                        continue
-                    pieces.append(cell.text)
-                    columns.extend([Span(i, j, j + cell.width)] * len(cell.text))
-                    boundaries.add(len(columns))
+                line = row._head_text(stop)
+                starts.append(offset)
+                lines.append((line, stop))
+                pieces.append(line)
+                offset += len(line)
                 if index + 1 == len(parts):
                     pieces.append("\n")
-                    columns.append(Span(i, stop, stop))
-                    boundaries.add(len(columns))
+                    offset += 1
                 elif not across_wraps:
-                    sections.append(len(columns))
-                i += 1
-        sections.append(len(columns))
+                    sections.append(offset)
         joined = "".join(pieces).rstrip("\n")
+        if text not in joined:
+            return ()
+        sections.append(len(joined))
+        mapped: dict[int, list[Span]] = {}
+
+        def span_at(point: int) -> Span:
+            y = bisect.bisect_right(starts, point) - 1
+            pos = point - starts[y]
+            line, limit = lines[y]
+            if pos == len(line):
+                return Span(y, limit, limit)
+            if line.isascii() and len(line) == limit:
+                return Span(y, pos, pos + 1)
+            if y not in mapped:
+                spans: list[Span] = []
+                for col, width, glyph in self.grid[y]._glyphs(limit):
+                    spans.extend([Span(y, col, col + width)] * len(glyph))
+                mapped[y] = spans
+            return mapped[y][pos]
+
+        def boundary(point: int) -> bool:
+            return (
+                point == 0
+                or point == len(joined)
+                or span_at(point - 1) != span_at(point)
+            )
+
+        current: Row | None = None
+        origin_at: abc.Callable[[int], int] | None = None
         out = []
         for start, stop in itertools.pairwise(sections):
             for n in _occurrences(joined, text, start, stop):
                 end = n + len(text)
-                if n not in boundaries or end not in boundaries:
+                if not boundary(n) or not boundary(end):
                     continue
                 found: list[Span] = []
-                for span in columns[n:end]:
+                for point in range(n, end):
+                    span = span_at(point)
                     if (
                         found
                         and found[-1].row == span.row
@@ -662,7 +753,12 @@ class Region:
                         found.append(span)
                 first = next((s for s in found if s.start < s.stop), found[0])
                 row = self.grid[first.row]
-                origin = row[first.start]._origin if first.start < first.stop else 0
+                origin = 0
+                if first.start < first.stop:
+                    if current is not row or origin_at is None:
+                        current = row
+                        origin_at = row._origin_reader()
+                    origin = origin_at(first.start)
                 anchor = row.identity, row.columns.start + first.start
                 out.append(
                     Match(
@@ -680,6 +776,7 @@ class Region:
 class Frame(Region):
     """One immutable publication of a terminal viewport and its metadata."""
 
+    __repr__ = _short_repr.frame_repr
     history: tuple[Row, ...] = ()
     cell_pixels: CellPixels | None = None
     buffer_kind: str = "primary"
@@ -702,6 +799,74 @@ class Frame(Region):
     window_name: str | None = field(default=None, kw_only=True)
     _byte_charge: int = field(default=-1, init=False, compare=False, repr=False)
 
+    @classmethod
+    def _sealed(cls, snapshot: _Snapshot, template: Frame, revision: Revision) -> Frame:
+        """Wrap a sealed engine snapshot without touching a row.
+
+        Only the revision is set. The first read of any other field takes it from the
+        snapshot or the template frame, so a publication nobody reads builds no row,
+        cursor or history. The result is an ordinary Frame in every other respect.
+        """
+        frame = cls.__new__(cls)
+        object.__setattr__(frame, "_lazy", _Sealed(snapshot, template))
+        object.__setattr__(frame, "revision", revision)
+        return frame
+
+    if not t.TYPE_CHECKING:  # a typed Frame must not accept any attribute name
+
+        def __getattr__(self, name: str) -> object:
+            """Fill a slot a sealed frame left unset, from its snapshot or template."""
+            if name == "_lazy":
+                object.__setattr__(self, "_lazy", None)  # an ordinary frame
+                return None
+            lazy = self._lazy
+            if lazy is None or name.startswith("__"):
+                msg = f"{type(self).__name__!r} object has no attribute {name!r}"
+                raise AttributeError(msg)
+            snap = lazy.snapshot
+            if name == "grid":
+                value: object = snap.rows()
+            elif name == "history":
+                value = snap.history()
+            elif name == "cursor":
+                y, x, pending = snap.cursor
+                proto = lazy.template.cursor
+                assert proto is not None
+                value = Cursor(
+                    Position(y, x), proto.visible, proto.shape, proto.blinking, pending
+                )
+            elif name == "_scrolled":
+                value = snap.scrolled if lazy.template.buffer_kind == "primary" else 0
+            elif name == "_byte_charge":
+                return snap.charge  # frame_bytes stores its own sum; this one is shared
+            else:
+                value = getattr(lazy.template, name)
+            object.__setattr__(self, name, value)
+            return value
+
+    @property
+    def _template(self) -> Frame:
+        """The frame that supplies the fields a sealed frame has not read yet."""
+        lazy = self._lazy
+        return self if lazy is None else lazy.template
+
+    def _unknown_cursor_fields(self) -> frozenset[str]:
+        return self.fidelity.unavailable & {
+            "cursor_position",
+            "cursor_shape",
+            "cursor_visible",
+        }
+
+    @property
+    def lines(self) -> tuple[str, ...]:
+        """Written contents of each physical row, read without building a row."""
+        lazy = self._lazy
+        if lazy is None:
+            return tuple(row.text for row in self.grid)
+        if lazy.lines is None:
+            lazy.lines = lazy.snapshot.lines()
+        return lazy.lines
+
     @property
     def frame(self) -> Frame:
         """Return this publication to callers accepting a frame source."""
@@ -718,6 +883,9 @@ class Frame(Region):
 
     def _shared_history_bytes(self, added: int, total: int | None) -> int:
         """Exclude previously charged rows from a subscriber's next publication."""
+        lazy = self._lazy
+        if lazy is not None:
+            return lazy.snapshot.shared_history_bytes(added)
         if added >= len(self.history):
             return 0
         if total is None:
@@ -728,8 +896,11 @@ class Frame(Region):
 
     @property
     def _row_counts(self) -> tuple[int, int]:
-        """Count the viewport and archived rows without reading their cells."""
-        return len(self.grid), len(self.history)
+        """Count the viewport rows and the scrollback rows, building no row."""
+        lazy = self._lazy
+        if lazy is None:
+            return len(self.grid), len(self.history)
+        return lazy.snapshot.nrows, lazy.snapshot.hist_count
 
     @property
     def evicted_total(self) -> int:
@@ -789,6 +960,7 @@ class Frame(Region):
             _source_revision=self._source_revision,
             _history_start=start if archived else self._history_start,
             _source_at=origin,
+            _cursor_missing=self._unknown_cursor_fields(),
         )
 
     def viewport(self, offset: int = 0) -> Region:

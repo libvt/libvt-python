@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import itertools
 import math
@@ -28,6 +29,7 @@ from .frame import (
     Position,
     Revision,
     Row,
+    Span,
     _SourceScope,
     changes,
 )
@@ -41,7 +43,6 @@ _VIEW_IDS = itertools.count(1)
 
 type Condition = str | abc.Callable[[Frame], bool]
 type _WaitStart = t.Literal["current", "next", "appearance"]
-
 
 _ROW_POINTER = 8
 
@@ -136,7 +137,8 @@ class Publications:
     """Publish immutable frames to independent, bounded subscribers."""
 
     def __init__(self) -> None:
-        self.condition = threading.Condition(threading.RLock())
+        self.lock = threading.RLock()
+        self.condition = threading.Condition(self.lock)
         self.listeners: set[Observer] = set()
         self.callback_thread: int | None = None
         self._latest: Frame | None = None
@@ -194,24 +196,52 @@ class Publications:
         shared = frame._shared_history_bytes(new, history_bytes)
         return size - shared + (_ROW_POINTER * archived if new else 0)
 
+    def _trim(self) -> None:
+        while len(self._charges) > 64 or (
+            len(self._charges) > 1 and self._recent_bytes > 16 * 1024 * 1024
+        ):
+            revision, charge = self._charges.popitem(last=False)
+            self._recent_bytes -= charge
+            self.baselines.pop(revision, None)
+
+    def catch_up(
+        self, entries: abc.Iterable[tuple[Revision, int]], latest: Frame
+    ) -> None:
+        """Account for publications an optional engine sealed with nobody listening."""
+        with self.condition:
+            for revision, size in entries:
+                self._charges[revision] = size
+                self._recent_bytes += size
+                self._trim()
+            self._scrolled_in(latest)
+            self._latest = latest
+            self.condition.notify_all()
+
     def publish(self, frame: Frame, *, history_bytes: int | None = None) -> None:
         """Account for the new revision and deliver it to continuous subscribers."""
         with self.condition:
             size = frame_bytes(frame, history_bytes)
             self._charges[frame.revision] = size
             self._recent_bytes += size
-            while len(self._charges) > 64 or (
-                len(self._charges) > 1 and self._recent_bytes > 16 * 1024 * 1024
-            ):
-                revision, charge = self._charges.popitem(last=False)
-                self._recent_bytes -= charge
-                self.baselines.pop(revision, None)
+            self._trim()
             self._latest = frame
             added = self._offered(frame, size, history_bytes)
             if not self.ended:
                 for watcher in tuple(self.listeners):
                     watcher._offer(frame, added)
             self.condition.notify_all()
+
+    def publish_sealed(self, frame: Frame, size: int) -> None:
+        """Publish a frame whose charge is known; the caller holds ``lock``."""
+        self._charges[frame.revision] = size
+        self._recent_bytes += size
+        self._trim()
+        self._latest = frame
+        added = self._offered(frame, size)
+        if not self.ended:
+            for watcher in tuple(self.listeners):
+                watcher._offer(frame, added)
+        self.condition.notify_all()
 
     def finish(self, error: BaseException | None = None) -> None:
         """Wake readers at the end of the stream or after a source failure."""
@@ -249,6 +279,16 @@ class Publications:
             return watcher
 
 
+class _Scan:
+    """The two newest publications one wait has read."""
+
+    __slots__ = ("before", "newest")
+
+    def __init__(self, before: Frame) -> None:
+        self.before = before
+        self.newest: Frame | None = None
+
+
 class Observer:
     """An ordered cursor over one continuous publication interval."""
 
@@ -262,15 +302,16 @@ class Observer:
         self._budget = budget
         self._bytes = 0
         self._queue: collections.deque[tuple[Frame, int]] = collections.deque()
+        self._held: Frame | None = None
         self._lost: ObservationGap | None = None
         self._closed = False
-        self._wake: abc.Callable[[], None] | None = None
+        self._wakes: list[abc.Callable[[], None]] = []
         self._acknowledge: abc.Callable[[], None] | None = None
         self._evaluating = False
 
     def _notify(self) -> None:
-        if self._wake is not None:
-            wake, self._wake = self._wake, None
+        wakes, self._wakes = self._wakes, []
+        for wake in wakes:
             wake()
 
     def _gap(self, reason: str, baseline: Frame | None) -> None:
@@ -278,6 +319,7 @@ class Observer:
             self._hub.remember(baseline)
         self._lost = ObservationGap(reason, self.last.revision, baseline)
         self._queue.clear()
+        self._held = None
         self._bytes = 0
         self._hub.listeners.discard(self)
         self._notify()
@@ -294,6 +336,7 @@ class Observer:
         """Release queued frames and wake a blocked reader."""
         with self._hub.condition:
             self._queue.clear()
+            self._held = None
             self._finish()
 
     def _finish(self) -> None:
@@ -323,33 +366,47 @@ class Observer:
         except EndOfStream:
             raise StopIteration from None
 
-    def _next(self, timeout: float | None) -> Frame:
+    def _next(self, timeout: float | None, scan: _Scan | None = None) -> Frame:
         self._hub.guard()
         with self._hub.condition:
             if not _wait_condition(
                 self._hub.condition,
-                lambda: self._lost or self._closed or self._queue or self._hub.ended,
+                lambda: (
+                    self._lost
+                    or self._closed
+                    or self._held is not None
+                    or self._queue
+                    or self._hub.ended
+                ),
                 timeout,
             ):
                 raise self._wait_error(WaitTimeout)
-            ready = self._poll()
+            ready = self._poll(scan=scan)
             assert ready is not None
             return ready
 
-    def _poll(self, wake: abc.Callable[[], None] | None = None) -> Frame | None:
+    def _poll(
+        self, wake: abc.Callable[[], None] | None = None, scan: _Scan | None = None
+    ) -> Frame | None:
         with self._hub.condition:
             if self._lost:
                 raise self._lost
-            if self._queue:
-                self.last, size = self._queue.popleft()
+            frame, self._held = self._held, None
+            if frame is None and self._queue:
+                frame, size = self._queue.popleft()
                 self._bytes -= size
+            if frame is not None:
+                if scan is not None:
+                    scan.before, scan.newest = self.last, frame
+                self.last = frame
                 self._evaluating = self._acknowledge is not None
-                return self._hub.remember(self.last)
+                return self._hub.remember(frame)
             if self._hub.failure:
                 raise self._hub.failure
             if self._closed or self._hub.ended:
                 raise self._wait_error(EndOfStream)
-            self._wake = wake
+            if wake is not None and wake not in self._wakes:
+                self._wakes.append(wake)
             return None
 
     def _wait_error[E: WaitTimeout | EndOfStream](self, kind: type[E]) -> E:
@@ -361,8 +418,8 @@ class Observer:
 
     def _unlisten(self, wake: abc.Callable[[], None]) -> None:
         with self._hub.condition:
-            if self._wake is wake:
-                self._wake = None
+            if wake in self._wakes:
+                self._wakes.remove(wake)
 
     def _matches(self, frame: Frame, condition: Condition) -> bool:
         try:
@@ -371,7 +428,7 @@ class Observer:
             if self._acknowledge is not None:
                 with self._hub.condition:
                     self._evaluating = False
-                    caught_up = not self._queue
+                    caught_up = not self._queue and self._held is None
                 if caught_up:
                     self._acknowledge()
 
@@ -383,6 +440,43 @@ class Observer:
             raise ValueError(msg)
         return start != "next" and matches(self.last, condition)
 
+    @contextlib.contextmanager
+    def _scanning(self, start: _WaitStart) -> abc.Generator[_Scan | None, None, None]:
+        """Track what a wait reads, and give back the newest publication if it raises.
+
+        A current-state wait keeps nothing: its observer is private and closes after.
+        """
+        scan = None if start == "current" else _Scan(self.last)
+        try:
+            yield scan
+        except BaseException:
+            if scan is not None:
+                self._give_back(scan)
+            raise
+
+    def _give_back(self, scan: _Scan) -> None:
+        """Offer the newest publication a failed wait read to the next read first.
+
+        It counts against neither ``capacity`` nor ``max_bytes``, so a retry loop
+        cannot end its own observer. The older publications the wait read stay
+        consumed. Nothing is given back after another reader took a later one.
+        """
+        newest = scan.newest
+        if newest is None:
+            return
+        with self._hub.condition:
+            if (
+                self._lost
+                or self._closed
+                or self._held is not None
+                or self.last is not newest
+            ):
+                return
+            self._held = newest
+            self.last = scan.before
+            self._notify()
+            self._hub.condition.notify_all()
+
     def _wait(
         self, condition: Condition, timeout: float | None, start: _WaitStart
     ) -> Frame:
@@ -390,27 +484,45 @@ class Observer:
         previous = self._initial_match(condition, start)
         if previous and start == "current":
             return self.last
-        while True:
-            try:
-                frame = self._next(
-                    None if deadline is None else max(0.0, deadline - time.monotonic())
-                )
-            except (WaitTimeout, EndOfStream) as error:
-                error.condition = condition
-                raise
-            hit = self._matches(frame, condition)
-            if hit and (start != "appearance" or not previous):
-                return frame
-            previous = hit
+        with self._scanning(start) as scan:
+            while True:
+                try:
+                    frame = self._next(
+                        None
+                        if deadline is None
+                        else max(0.0, deadline - time.monotonic()),
+                        scan,
+                    )
+                except (WaitTimeout, EndOfStream) as error:
+                    error._awaiting(
+                        condition, timeout, appearance=start == "appearance"
+                    )
+                    raise
+                hit = self._matches(frame, condition)
+                if hit and (start != "appearance" or not previous):
+                    return frame
+                previous = hit
 
     def wait_for(self, condition: Condition, *, timeout: float | None = 2) -> Frame:
-        """Consume subsequent publications through the first matching frame."""
+        """Consume subsequent publications through the first matching frame.
+
+        A wait that raises, whether by timeout, end of stream, an error in the
+        predicate or cancellation, gives back the newest publication it read. The
+        next read starts from that frame, the one on screen now, and the older
+        publications the wait read stay consumed. A closed or gapped observer
+        gives nothing back.
+        """
         return self._wait(condition, timeout, "next")
 
     def wait_for_appearance(
         self, condition: Condition, *, timeout: float | None = 2
     ) -> Frame:
-        """Consume through a false-to-true transition for the predicate."""
+        """Consume through a false-to-true transition for the predicate.
+
+        A wait that raises gives back its newest publication as :meth:`wait_for`
+        does. The next wait compares that frame with the one before it, so a change
+        at that frame still counts as an appearance.
+        """
         return self._wait(condition, timeout, "appearance")
 
 
@@ -457,22 +569,25 @@ class Expired:
 
 
 class View:
-    """An independent scroll position over the terminal's published content."""
+    """A reader's scroll position, selection and adjacent rows for painting."""
 
     def __init__(
         self,
         source: FrameSource,
         *,
+        overscan: int = 0,
         _buffers: abc.Callable[[], tuple[Frame, tuple[Row, ...]]] | None = None,
     ) -> None:
         self.source = source
         self._view_id = next(_VIEW_IDS)
         self._buffers = _buffers
         self._anchor: Bookmark | None = None
+        self.overscan = overscan
+        self._ends: tuple[Bookmark, bool, Bookmark, bool] | None = None
         self._revision = 0
-        self._cache: collections.OrderedDict[Revision, Frame] = (
-            collections.OrderedDict()
-        )
+        self._cache: collections.OrderedDict[
+            Revision, tuple[Frame, tuple[Span, ...]]
+        ] = collections.OrderedDict()
         self._previous = None
 
     @property
@@ -481,9 +596,9 @@ class View:
         return self._project(self.source.frame)
 
     def _project(self, current: Frame) -> Frame:
-        key = (current.revision, self._anchor)
+        key = (current.revision, self._anchor, self._ends)
         if self._previous == key:
-            return next(reversed(self._cache.values()))
+            return next(reversed(self._cache.values()))[0]
         rows = current.history + current.grid
         start = len(current.history)
         mark = self._anchor
@@ -513,7 +628,23 @@ class View:
             revision=rev,
             _scrolled=current.evicted_total + start,
         )
-        self._cache[rev] = result
+        spans: tuple[Span, ...] = ()
+        bounds = self._selection_bounds(current, rows)
+        if bounds is not None:
+            first, last = bounds
+            spans = tuple(
+                Span(
+                    y - start,
+                    first.col if y == first.row else 0,
+                    last.col if y == last.row else current.cols,
+                )
+                for y in range(
+                    max(first.row, start), min(last.row + 1, start + current.rows)
+                )
+                if (first.col if y == first.row else 0)
+                < (last.col if y == last.row else current.cols)
+            )
+        self._cache[rev] = result, spans
         if len(self._cache) > 64:
             self._cache.popitem(last=False)
         self._previous = key
@@ -546,10 +677,148 @@ class View:
         """Return the viewport to the live publication."""
         self._anchor = None
 
+    @property
+    def overscan(self) -> int:
+        """Maximum rows to sample above and below this view."""
+        return self._overscan
+
+    @overscan.setter
+    def overscan(self, count: int) -> None:
+        self._overscan = _count(count, "overscan")
+
+    @property
+    def overscan_rows(self) -> tuple[tuple[Row, ...], tuple[Row, ...]]:
+        """Return the available rows immediately before and after the viewport."""
+        if not self._overscan:
+            return (), ()
+        current = self.source.frame
+        start = len(self._project(current).history)
+        stop = start + current.rows
+        rows = current.history + current.grid
+        return (
+            tuple(
+                r._at_width(current.cols)
+                for r in rows[max(0, start - self._overscan) : start]
+            ),
+            tuple(
+                r._at_width(current.cols) for r in rows[stop : stop + self._overscan]
+            ),
+        )
+
+    def select(self, start: Position, end: Position) -> None:
+        """Select a half-open viewport range, expanding intersected wide glyphs."""
+        frame = self.frame
+        for y, x in (start, end):
+            if not (0 <= y < frame.rows and 0 <= x <= frame.cols):
+                raise IndexError((y, x))
+        if start == end:
+            self.clear_selection()
+            return
+        first, last = sorted((start, end))
+
+        def endpoint(point: Position, after: bool) -> Bookmark:
+            y, x = point
+            row = frame[y]
+            x -= int(after)
+            if x and row[x].role == "continuation":
+                x -= 1
+            return Bookmark(
+                frame.revision.source,
+                frame.revision.epoch,
+                row.identity,
+                x,
+                frame.buffer_kind,
+                _scope=frame.revision._scope,
+                _origin=row[x]._origin,
+            )
+
+        after_first, after_last = first.col == frame.cols, last.col > 0
+        self._ends = (
+            endpoint(first, after_first),
+            after_first,
+            endpoint(last, after_last),
+            after_last,
+        )
+
+    def clear_selection(self) -> None:
+        """Remove the highlighted range from this view."""
+        self._ends = None
+
+    def _selection_bounds(
+        self, current: Frame, rows: tuple[Row, ...]
+    ) -> tuple[Position, Position] | None:
+        if self._ends is None:
+            return None
+        left, after_left, right, after_right = self._ends
+        if (
+            left._scope is not current.revision._scope
+            or left.epoch != current.revision.epoch
+            or left.buffer != current.buffer_kind
+        ):
+            return None
+        a, b = left._find(rows), right._find(rows)
+        if a is None or b is None:
+            return None
+
+        def boundary(p: Position, after: bool) -> Position:
+            col = p.col + (max(1, rows[p.row][p.col].width) if after else 0)
+            return Position(p.row, min(current.cols, col))
+
+        lo, hi = sorted((boundary(a, after_left), boundary(b, after_right)))
+        return lo, hi
+
+    @property
+    def selection(self) -> tuple[Span, ...]:
+        """Return the visible highlight as half-open physical column spans."""
+        return self._cache[self.frame.revision][1]
+
+    @property
+    def selected_text(self) -> str:
+        """Copy retained selection text across soft wraps and physical line breaks."""
+        current = self.source.frame
+        rows = current.history + current.grid
+        bounds = self._selection_bounds(current, rows)
+        if bounds is None:
+            return ""
+        first, last = bounds
+        parts: list[str] = []
+        for y in range(first.row, last.row + 1):
+            row = rows[y]
+            lo = first.col if y == first.row else 0
+            hi = last.col if y == last.row else min(current.cols, row.text_used)
+            parts.append("".join(c.text for c in row.cells[lo:hi] if c.width))
+            if y < last.row and not row.wrapped:
+                parts.append("\n")
+        return "".join(parts)
+
     def changes_since(self, revision: Revision | None = None) -> Changes:
         """Compare this view with the renderer's previous view revision."""
         f = self.frame
-        return changes(self._cache.get(revision) if revision else None, f, revision)
+        previous = self._cache.get(revision) if revision else None
+        damage = changes(previous[0] if previous else None, f, revision)
+        highlighted = self._cache[f.revision][1]
+        if previous is None or damage.full_repaint or previous[1] == highlighted:
+            return damage
+        old = {s.row: s for s in previous[1]}
+        new = {s.row: s for s in highlighted}
+        dirty = list(damage.spans)
+        for y in old.keys() | new.keys():
+            a, b = old.get(y), new.get(y)
+            if a is None or b is None:
+                dirty.extend(s for s in (a, b) if s is not None)
+            elif a != b:
+                edges = sorted({a.start, a.stop, b.start, b.stop})
+                for lo, hi in itertools.pairwise(edges):
+                    if (a.start <= lo < a.stop) != (b.start <= lo < b.stop):
+                        dirty.append(Span(y, lo, hi))
+        merged: list[Span] = []
+        for item in sorted(dirty):
+            if merged and merged[-1].row == item.row and merged[-1].stop >= item.start:
+                last = merged[-1]
+                merged[-1] = Span(last.row, last.start, max(last.stop, item.stop))
+            else:
+                merged.append(item)
+        return dataclasses.replace(damage, spans=tuple(merged))
 
     def bookmark(self, match: Match) -> Bookmark:
         """Identify the beginning of a still-retained match."""
@@ -572,7 +841,8 @@ class View:
                 _scope=match.revision._scope,
             )
         else:
-            f = self._cache.get(match.revision)
+            previous = self._cache.get(match.revision)
+            f = previous[0] if previous else None
             if f is None and current.revision == match.revision:
                 f = current
             if f is None:

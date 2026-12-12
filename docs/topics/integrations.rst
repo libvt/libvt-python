@@ -57,8 +57,12 @@ Test a POSIX child with asyncio
 
 :fixture:`vt_pty` returns a :class:`~libvt.contrib.pytest.PtyFactory`. Its
 async context opens a native PTY on entry and reaps the child on exit.
-Use :fixture:`vt_spawn` for an entered synchronous process. Both
-factories capture output from the first read when replay recording is enabled.
+Use :fixture:`vt_spawn` for an entered synchronous process and
+:fixture:`vt_async_spawn` for the same native child driven from asyncio. All
+three factories capture output from the first read when replay recording is
+enabled. :fixture:`vt_tmux` starts a tmux server on a private socket, and
+:fixture:`vt_timeout` scales wait deadlines for a slow machine. The
+:doc:`full-screen program recipes </topics/full-screen-programs>` show each one.
 
 .. code-block:: python
 
@@ -109,4 +113,5 @@ executable on the caller's PATH and an existing server socket.
 :func:`~libvt.contrib.accelerator.select` loads a shared library supplied by
 the caller. Install the ``tmux`` executable or compile the scanner
 separately. The ``tmux`` and ``accelerator`` package extras add no Python
-dependencies.
+dependencies. The ``native`` extra installs the ``libvt-native`` engine, which
+:doc:`the first terminal loads automatically <packed-cells>`.

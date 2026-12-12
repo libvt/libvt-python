@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import functools
+import types
 import typing as t
+from collections import abc
+
+from ._short_repr import excerpt, quoted
 
 if t.TYPE_CHECKING:
     from .frame import Frame, Region, Revision
@@ -35,7 +40,7 @@ class VtError(Exception):
         state = self._error_state()
         if isinstance(self, _WaitError) and callable(self.condition):
             # Predicates can close over a live session or local test state.
-            state["condition"] = None
+            state["_condition"] = None
         return _restore_error, (type(self), self.args), state
 
 
@@ -51,24 +56,86 @@ class LimitExceeded(ProtocolError):  # noqa: N818 - public contract name
     """A configured budget was exhausted."""
 
 
+def _predicate_name(condition: abc.Callable[[Frame], bool]) -> str:
+    """Describe functions and methods without evaluating a callable's properties."""
+    # A mock can advertise the function's __class__ without a usable code object.
+    target = condition.func if type(condition) is functools.partial else condition
+    if type(target) is types.MethodType:
+        target = target.__func__
+    if type(target) is not types.FunctionType:
+        if type(type(target)) is not type:
+            return "a predicate"
+        return "predicate " + quoted(type(target).__name__, 56)[1:-1]
+    code = target.__code__
+    base = code.co_filename.replace("\\", "/").rpartition("/")[2]
+    place = f"{quoted(base, 44)[1:-1]}:{code.co_firstlineno}"
+    label = (
+        "a lambda"
+        if code.co_name == "<lambda>"
+        else f"predicate {quoted(code.co_name, 40)[1:-1]}"
+    )
+    return f"{label} ({place})"
+
+
 class _WaitError(VtError):
     def __init__(
-        self, message: str, phase: str, frame: Frame, capture: Capture | None
+        self,
+        message: str,
+        phase: str,
+        frame: Frame,
+        capture: Capture | None,
+        timeout: float | None = None,
     ) -> None:
         self.phase, self.frame, self.capture = phase, frame, capture
-        self.condition: Condition | None = None
+        self._headline = message
+        self._condition: Condition | None = None
+        self._appearance = False
+        self._seconds = timeout
         self.parser_state: str | None = None
         self.recent_bytes = capture.raw_tail[-256:] if capture else b""
         self.eof = bool(capture and capture.eof)
-        # The retained frame is complete; an exception headline fits one line.
-        rows = (
-            "".join(c.text[:120] for c in row.cells[:120]).rstrip()
-            for row in frame.grid[:3]
+        self._screen = excerpt(frame)
+        super().__init__(self._text())
+
+    def _after(self) -> str:
+        return ""
+
+    def _text(self) -> str:
+        """Say what ended, what was awaited, in which phase and what was on screen."""
+        condition = self._condition
+        if condition is None:
+            awaited = ""
+        elif isinstance(condition, str):
+            clipped = quoted(condition, 72)
+            awaited = f" waiting for text {clipped}" + (
+                " to appear" if self._appearance else ""
+            )
+        else:
+            awaited = f" waiting for {_predicate_name(condition)}" + (
+                " to become true" if self._appearance else ""
+            )
+        return (
+            f"{self._headline}{self._after()}{awaited} during {self.phase}; "
+            f"last screen {self._screen}"
         )
-        excerpt = repr("\n".join(rows).rstrip("\n")[:160])
-        if len(excerpt) > 240:
-            excerpt = excerpt[:239] + "…"
-        super().__init__(f"{message} during {phase} ({excerpt})")
+
+    def _awaiting(
+        self, condition: Condition, timeout: float | None, *, appearance: bool = False
+    ) -> None:
+        """Name the awaited condition, deadline and kind of wait in the message."""
+        self._condition, self._appearance = condition, appearance
+        self._seconds = timeout
+        self.args = (self._text(),)
+
+    @property
+    def condition(self) -> Condition | None:
+        """The text or predicate the wait was for, or ``None`` for a phase wait."""
+        return self._condition
+
+    @condition.setter
+    def condition(self, value: Condition | None) -> None:
+        self._condition = value
+        self.args = (self._text(),)
 
     def __copy__(self) -> t.Self:
         """Preserve the local wait condition when copying an exception."""
@@ -84,20 +151,45 @@ class _WaitError(VtError):
         result = _restore_error(type(self), self.args)
         memo[id(self)] = result
         state = self._error_state()
-        state.pop("condition", None)
+        state.pop("_condition", None)
         for key, value in copy.deepcopy(state, memo).items():
             setattr(result, key, value)
-        result.condition = self.condition
+        result._condition = self.condition
         return result
 
 
 class WaitTimeout(_WaitError, TimeoutError):  # noqa: N818 - public contract name
-    """A deadline expired with the most recent frame or capture attached."""
+    """A deadline expired with the most recent frame or capture attached.
+
+    The message names what was awaited, the deadline and a few lines of the last
+    screen, for example ``timed out after 2 s waiting for text 'ready' during
+    observation; last screen {0: 'booting'}``.
+    """
 
     def __init__(
-        self, phase: str, frame: Frame, capture: Capture | None = None
+        self,
+        phase: str,
+        frame: Frame,
+        capture: Capture | None = None,
+        *,
+        timeout: float | None = None,
     ) -> None:
-        super().__init__("timed out", phase, frame, capture)
+        super().__init__("timed out", phase, frame, capture, timeout)
+
+    def _after(self) -> str:
+        if self._seconds is None:
+            return ""
+        seconds = str(float(self._seconds)).removesuffix(".0")
+        return f" after {seconds} s"
+
+    @property
+    def timeout(self) -> float | None:
+        """The deadline in seconds the wait was given, or ``None`` when unknown."""
+        return self._seconds
+
+    def _set_timeout(self, value: float | None) -> None:
+        self._seconds = value
+        self.args = (self._text(),)
 
 
 class RunTimeout(WaitTimeout):
@@ -117,10 +209,19 @@ class RunTimeout(WaitTimeout):
         timeout: float,
         returncode: int | None,
     ) -> None:
-        super().__init__(phase, capture.frame, capture)
+        super().__init__(phase, capture.frame, capture, timeout=timeout)
         self.command = command
-        self.timeout = timeout
         self.returncode = returncode
+
+    @property
+    def timeout(self) -> float:
+        """The command deadline in seconds, always known for a timed run."""
+        assert self._seconds is not None
+        return self._seconds
+
+    @timeout.setter
+    def timeout(self, value: float) -> None:
+        self._set_timeout(value)
 
 
 class EndOfStream(_WaitError):  # noqa: N818 - public contract name

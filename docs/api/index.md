@@ -12,6 +12,12 @@
 Read a publication, locate a cell in history and export styled rows.
 :::
 
+:::{grid-item-card} Compose panes
+:link: surface
+:link-type: doc
+Clip a published frame and paint the cells changed since the last draw.
+:::
+
 :::{grid-item-card} Terminal emulation
 :link: terminal/index
 :link-type: doc
@@ -78,5 +84,6 @@ Installed library version.
 :hidden:
 
 frames
+surface
 modules
 ```

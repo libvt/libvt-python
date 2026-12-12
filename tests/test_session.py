@@ -68,6 +68,23 @@ def test_process_ack_and_rejected_resize() -> None:
         assert b"ACK:enip" in p.capture().raw_tail
 
 
+def test_a_session_wait_survives_a_wide_screen_with_full_scrollback() -> None:
+    """The private observer behind a wait is not ended by scrollback it shares."""
+    program = (
+        "import sys\n"
+        "for i in range(2200):\n"
+        "    print('line', i)\n"
+        "print('READY', flush=True)\n"
+        "input()\n"
+        "print('DONE', flush=True)\n"
+        "input()\n"
+    )
+    with vt.spawn([sys.executable, "-u", "-c", program], rows=24, cols=250) as p:
+        p.wait_for("READY", timeout=10)
+        p.send_line("go")
+        p.wait_for("DONE", timeout=10)
+
+
 @pytest.mark.skipif(
     os.name != "posix", reason="POSIX descendant owns an inherited slave"
 )
@@ -275,8 +292,8 @@ def test_one_shot_early_peer_exit_counts_native_input(
 @pytest.fixture
 def verify_volume_wire(
     monkeypatch: pytest.MonkeyPatch,
-) -> abc.Callable[[Capture, bytes], None]:
-    """Compare a full public capture with the bytes read from the native PTY."""
+) -> abc.Callable[[Capture, bytes | None], None]:
+    """Check native reads against the capture and any expected output."""
     if sys.platform == "win32":
         pytest.skip("native PTY read observation requires POSIX")
     from libvt._posix import Channel
@@ -292,10 +309,12 @@ def verify_volume_wire(
 
     monkeypatch.setattr(Channel, "read", watch)
 
-    def verify(capture: Capture, expected: bytes) -> None:
+    def verify(capture: Capture, expected: bytes | None) -> None:
         wire = capture.raw_tail
         assert capture.eof and capture.raw_total == len(wire)
         assert hashlib.sha256(wire).digest() == observed.digest()
+        if expected is None:
+            return
         if sys.platform.startswith("freebsd"):
             # The native line discipline can ring the bell under input pressure.
             assert wire.replace(b"\x07", b"") == expected
@@ -531,29 +550,39 @@ def test_cancelling_blocked_native_admission_sends_no_prefix(
 @pytest.mark.skipif(os.name != "posix", reason="POSIX line discipline echo")
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_cooked_input_keeps_the_echo_and_final_ack(
-    asynchronous: bool, verify_volume_wire: abc.Callable[[Capture, bytes], None]
+    asynchronous: bool, verify_volume_wire: abc.Callable[[Capture, bytes | None], None]
 ) -> None:
-    """A full terminal input queue leaves enough read progress for cooked echo."""
+    """Check the child's input, final acknowledgment and the captured native echo."""
     import asyncio
 
     from libvt import aio
 
     line = b"a" * 63 + b"\n"
+    payload = line * 1250 + b"END\n"
     command = [
         sys.executable,
         "-u",
         "-c",
         (
-            "import sys\nn=0\nfor line in sys.stdin:\n"
-            " if line.rstrip()=='END': break\n n+=1\nprint(f'LINES={n}')"
+            "import hashlib,sys,termios\ndigest=hashlib.sha256()\ncount=0\n"
+            "for line in sys.stdin.buffer:\n"
+            " digest.update(line)\n"
+            " if line==b'END\\n': break\n"
+            " count+=1\n"
+            "else: raise SystemExit(1)\n"
+            "print('CHILD-SHA256',digest.hexdigest())\n"
+            # FreeBSD can revoke unread slave output when the session leader exits.
+            "print('COOKED-ACK',count)\ntermios.tcdrain(1)"
         ),
     ]
-    expected = (line[:-1] + b"\r\n") * 1250 + b"END\r\nLINES=1250\r\n"
-    # Keep the host's complete output, including any pressure bells.
-    capacity = len(expected) + len(line) * 1250
+    digest = b"CHILD-SHA256 " + hashlib.sha256(payload).hexdigest().encode("ascii")
+    ack = b"COOKED-ACK 1250\r\n"
+    reply = digest + b"\r\n" + ack
+    expected = payload.replace(b"\n", b"\r\n") + reply
+    capacity = len(expected) + len(payload)
     if asynchronous:
 
-        async def exercise() -> None:
+        async def exercise() -> Capture:
             async with aio.spawn(command, raw_limit=capacity) as child:
                 await child.send(line * 1024)
                 await child.drain(timeout=120)
@@ -563,18 +592,22 @@ def test_cooked_input_keeps_the_echo_and_final_ack(
                 await child.drain(timeout=120)
                 capture = await child.wait_closed(timeout=120)
                 assert await child.wait_exit(timeout=120) == 0
-                verify_volume_wire(capture, expected)
-                assert "LINES=1250" in capture.frame.text
+                return capture
 
-        asyncio.run(exercise())
+        capture = asyncio.run(exercise())
     else:
-        result = vt.run(
-            command, input=line * 1250 + b"END\n", raw_limit=capacity, timeout=120
-        )
+        result = vt.run(command, input=payload, raw_limit=capacity, timeout=120)
         assert result.returncode == 0 and result.input_delivery
         assert result.input_delivery.complete
-        verify_volume_wire(result.capture, expected)
-        assert "LINES=1250" in result.frame.text
+        capture = result.capture
+
+    assert capture.raw_tail.endswith(ack)
+    assert capture.raw_tail.endswith(reply)
+    assert "COOKED-ACK 1250" in capture.frame.text
+    # FreeBSD can discard echo bytes under pressure after accepting the input.
+    verify_volume_wire(
+        capture, None if sys.platform.startswith("freebsd") else expected
+    )
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX direct child reaping")
@@ -926,6 +959,12 @@ def test_native_wait_failure_retains_diagnostics_and_leaves_child_live() -> None
     ]
     with vt.spawn(command, raw_limit=128) as child:
         child.wait_for("READY", timeout=5)
+        if os.name == "posix":
+            deadline = time.monotonic() + 5
+            while not child.capture().raw_tail.endswith(b"\x1b]0;partial"):
+                if time.monotonic() >= deadline:
+                    pytest.fail("child did not emit the unfinished OSC")
+                time.sleep(0.005)
         with pytest.raises(WaitTimeout) as timeout:
             child.wait_for("missing", timeout=0.03, attach_note=False)
         error = timeout.value
@@ -2050,3 +2089,32 @@ def test_a_pty_releases_clipboard_requests_it_cannot_deliver(
             assert await child.process.wait() == 0
 
     asyncio.run(check())
+
+
+def test_scripted_process_orders_short_writes_refused_resize_and_late_output() -> None:
+    """A deterministic child controls write credit, window size, exit and EOF."""
+    from libvt.frame import Size
+    from libvt.testing import ScriptedTransport
+
+    peer = ScriptedTransport(write_credit=2, reject_size=Size(4, 12))
+    with peer.open(rows=3, cols=12) as process, process.record() as log:
+        process.send(b"abcdef")
+        assert peer.take_input(2, timeout=2) == b"ab"
+        peer.fail_read(InterruptedError())
+        peer.fail_read(BlockingIOError())
+        peer.feed(b"READY\x1b[6n")
+        ready = process.wait_for("READY", timeout=2)
+        with pytest.raises(OSError, match="resize"):
+            process.resize(rows=4, cols=12)
+        assert process.host_size == ready.size and process.frame is ready
+        with pytest.raises(TimeoutError):
+            process.drain(timeout=0)
+        peer.allow_write()
+        process.drain(timeout=2)
+        assert peer.take_input(10, timeout=2) == b"cdef\x1b[1;6R"
+        peer.exit(23)
+        assert process.wait_exit(timeout=2) == 23 and not process.eof
+        peer.feed(b"\r\nFINAL")
+        peer.finish()
+        assert process.wait_eof(timeout=2).lines == ("READY", "FINAL", "")
+    assert log.replay().frame.lines == ("READY", "FINAL", "")

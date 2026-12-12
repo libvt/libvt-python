@@ -180,6 +180,19 @@ also continues a partially parsed terminal.
 
 
 PAGE_EXAMPLES = {
+    "syrupy/vtsnapshotextension": """
+.. doctest::
+
+   >>> from libvt import Terminal
+   >>> from libvt.contrib.syrupy import VtSnapshotExtension
+   >>> terminal = Terminal(rows=1, cols=6)
+   >>> terminal.feed(b"ready")
+   >>> amber = VtSnapshotExtension()
+   >>> amber.serialize(terminal).startswith("size=6x1 ")
+   True
+   >>> amber.serialize(terminal.frame).splitlines()[0]
+   'libvt-frame 2 1x6'
+""",
     "frames/compare-frames": r"""
 Compare two publications against the first frame's revision. Both paints
 return the cursor to column zero, so :attr:`Changes.spans` isolates the

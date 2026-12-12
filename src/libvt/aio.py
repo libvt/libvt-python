@@ -11,7 +11,7 @@ import typing as t
 from collections import abc
 
 from . import session
-from ._aio_rows import AsyncRows, Reader, Writer
+from ._aio_rows import AsyncRows, ByteWrite, Reader, Writer
 from ._buffers import wire_bytes
 from ._prepared_stream import AsyncTerminalStream
 from ._pty_session import (
@@ -28,7 +28,7 @@ from .errors import BackendError, ClosedSession, EndOfStream, WaitTimeout
 from .events import Event
 from .frame import CellPixels, Changes, Frame, Revision, Size
 from .input import InputEvent, InputState, Key, NewlineMode, Paste, Text
-from .observation import Condition, Observer, View, _deadline, _duration
+from .observation import Condition, Observer, View, _deadline, _duration, _Scan
 from .recorder import FlightRecorder
 from .terminal import Terminal
 
@@ -84,8 +84,8 @@ class AsyncObserver:
         """Iterate future publications in order."""
         return self
 
-    async def _next(self, deadline: float | None) -> Frame:
-        frame = self._o._poll()
+    async def _next(self, deadline: float | None, scan: _Scan | None = None) -> Frame:
+        frame = self._o._poll(scan=scan)
         if frame is not None:
             return frame
         loop = asyncio.get_running_loop()
@@ -97,7 +97,7 @@ class AsyncObserver:
         remaining = None if deadline is None else deadline - time.monotonic()
         try:
             async with asyncio.timeout(remaining):
-                while (frame := self._o._poll(wake)) is None:
+                while (frame := self._o._poll(wake, scan)) is None:
                     await changed.wait()
                     changed.clear()
         except TimeoutError as exc:
@@ -121,27 +121,41 @@ class AsyncObserver:
         previous = self._o._initial_match(condition, start)
         if previous and start == "current":
             return self._o.last
-        while True:
-            try:
-                f = await self._next(deadline)
-            except (WaitTimeout, EndOfStream) as error:
-                error.condition = condition
-                raise
-            hit = self._o._matches(f, condition)
-            if hit and (start != "appearance" or not previous):
-                return f
-            previous = hit
+        with self._o._scanning(start) as scan:
+            while True:
+                try:
+                    f = await self._next(deadline, scan)
+                except (WaitTimeout, EndOfStream) as error:
+                    error._awaiting(
+                        condition, timeout, appearance=start == "appearance"
+                    )
+                    raise
+                hit = self._o._matches(f, condition)
+                if hit and (start != "appearance" or not previous):
+                    return f
+                previous = hit
 
     async def wait_for(
         self, condition: Condition, *, timeout: float | None = 2
     ) -> Frame:
-        """Consume subsequent publications through the first matching frame."""
+        """Consume subsequent publications through the first matching frame.
+
+        A wait that raises or is cancelled gives back the newest publication it
+        read. The next read starts from that frame, the one on screen now, and the
+        older publications the wait read stay consumed. A closed or gapped
+        observer gives nothing back.
+        """
         return await self._wait(condition, timeout, "next")
 
     async def wait_for_appearance(
         self, condition: Condition, *, timeout: float | None = 2
     ) -> Frame:
-        """Await a false-to-true transition in the observed publications."""
+        """Await a false-to-true transition in the observed publications.
+
+        A wait that raises or is cancelled gives back its newest publication as
+        :meth:`wait_for` does. The next wait compares that frame with the one
+        before it, so a change at that frame still counts as an appearance.
+        """
         return await self._wait(condition, timeout, "appearance")
 
 
@@ -189,14 +203,18 @@ class _AsyncHandle:
         """Describe renderer damage since the supplied revision."""
         return self._owner.changes_since(revision)
 
-    def open_view(self) -> View:
+    def open_view(self, *, overscan: int = 0) -> View:
         """Create an independent scroll position on this session."""
-        return self._owner.open_view()
+        return self._owner.open_view(overscan=overscan)
 
     def observe(
         self, *, capacity: int = 64, max_bytes: int = 8_388_608
     ) -> AsyncObserver:
-        """Start a bounded ordered subscription from the current publication."""
+        """Start a bounded ordered subscription from the current publication.
+
+        ``capacity`` and ``max_bytes`` bound unread publications as
+        :meth:`~libvt.terminal.Terminal.observe` describes.
+        """
         return AsyncObserver(
             self._owner.observe(capacity=capacity, max_bytes=max_bytes)
         )
@@ -247,7 +265,7 @@ class _AsyncHandle:
                     pass
             if deadline is not None and time.monotonic() >= deadline:
                 msg = "close"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
 
     async def wait_eof(self, *, timeout: float | None = None) -> Frame:
@@ -261,7 +279,7 @@ class _AsyncHandle:
         while self._owner._reason == "open":
             if end is not None and time.monotonic() >= end:
                 msg = "eof"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
         return self._owner.wait_eof(timeout=0)
 
@@ -360,7 +378,7 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
                 if p._drained(target):
                     return
                 if end is not None and time.monotonic() >= end:
-                    raise p._drain_timeout()
+                    raise p._drain_timeout(timeout)
             await asyncio.sleep(0.002)
 
     async def set_theme(self, theme: Theme) -> None:
@@ -384,12 +402,13 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
         end = _deadline(timeout)
         while True:
             with self._process._cv:
-                if (
-                    self._process._exit_notified
-                    or self._process._child_error
-                    or (end is not None and time.monotonic() >= end)
-                ):
+                if self._process._exit_notified or self._process._child_error:
                     return self._process.wait_exit(timeout=0)
+                if end is not None and time.monotonic() >= end:
+                    phase = "exit"
+                    raise WaitTimeout(
+                        phase, self.frame, self.capture(), timeout=timeout
+                    )
             await asyncio.sleep(0.002)
 
     async def terminate(self) -> None:
@@ -484,10 +503,14 @@ class _Attached(AsyncRows):
                     if data is None:
                         return
                     assert self.writer is not None
-                    self.writer.write(data)
-                    await self.writer.drain()
-                    self.bytes -= len(data)
-                    self.written += len(data)
+                    transfer = ByteWrite(data)
+                    while transfer.offset < len(data):
+                        transfer.offer(self.writer)
+                        await self.writer.drain()
+                        self.bytes -= transfer.accepted
+                        self.written += transfer.accepted
+                        if not transfer.accepted:
+                            await asyncio.sleep(0)
                 finally:
                     self.queue.task_done()
         except asyncio.CancelledError:
@@ -572,7 +595,9 @@ class AsyncReadSession(_AsyncHandle):
                     await asyncio.shield(self._close_task)
             except TimeoutError as exc:
                 msg = "close"
-                raise WaitTimeout(msg, self.frame, self.capture()) from exc
+                raise WaitTimeout(
+                    msg, self.frame, self.capture(), timeout=timeout
+                ) from exc
         try:
             return self._owner.wait_closed(timeout=0)
         except BackendError:
@@ -625,7 +650,7 @@ class AsyncWriteSession(AsyncReadSession, _AsyncInput):
                 raise ClosedSession(msg)
             if end is not None and time.monotonic() >= end:
                 msg = "drain"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
 
 

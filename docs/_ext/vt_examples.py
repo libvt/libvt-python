@@ -308,10 +308,11 @@ _RECIPE_INTRO = {
         "{py:func}`~libvt.testing.assert_box`."
     ),
     "syrupy-snapshots": (
-        "Compare a published terminal using "
-        "{py:func}`~libvt.contrib.syrupy.vt_snapshot` and inspect the "
-        "representation saved by "
-        "{py:class}`~libvt.contrib.syrupy.VtSnapshotExtension`."
+        "Preview the Amber text written by "
+        "{py:class}`~libvt.contrib.syrupy.VtSnapshotExtension` after masking "
+        "a process ID. Use the "
+        "{ref}`Syrupy fixture test <save-a-snapshot-with-pytest>` "
+        "to save and compare a snapshot with pytest."
     ),
     "aio-stream-transport": (
         "Pass a reader and writer to {py:func}`~libvt.aio.attach`, wait for a "
@@ -495,6 +496,12 @@ _CURATED_RECIPES: dict[str, tuple[str, str, str]] = {
         "How to enforce parser limits and unsafe-paste policies in Python",
     ),
 }
+
+
+def recipe_search_text(example_id: str, *labels: str) -> str:
+    """Index the recipe slug and visible titles for both example filters."""
+    heading = _ACTION_TITLES.get(example_id, "")
+    return html.escape(" ".join((example_id, heading, *labels)).lower(), quote=True)
 
 
 def _short_nav_fallback(title: str) -> str:
@@ -892,19 +899,17 @@ def render_examples_index_markdown(
             ]
         )
         for spec, meta in recipes:
-            search_blob = html.escape(
-                " ".join(
-                    [
-                        meta.nav_title,
-                        meta.recipe_title,
-                        topic.nav_title,
-                        spec.primary_module,
-                        *spec.modules,
-                        spec.summary,
-                        *spec.keywords,
-                    ]
-                ).lower(),
-                quote=True,
+            search_blob = recipe_search_text(
+                spec.id,
+                spec.title,
+                spec.category,
+                meta.nav_title,
+                meta.recipe_title,
+                topic.nav_title,
+                spec.primary_module,
+                *spec.modules,
+                spec.summary,
+                *spec.keywords,
             )
             parts.extend(
                 [
@@ -1068,7 +1073,7 @@ def _render_recipe_aside_html(spec: ExampleSpec, meta: RecipeMeta) -> str:
         if view_kind == "terminal"
         else ""
     )
-    sync_hidden = "" if opening_frame.sync_active else " hidden"
+    sync_hidden = "" if opening_step.sync_active else " hidden"
     tip_text = opening_step.short_tip or "Before first call"
     return (
         '<section class="vt-recipe-aside" data-vt-recipe-aside'

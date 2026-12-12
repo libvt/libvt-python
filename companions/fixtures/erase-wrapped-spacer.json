@@ -1,0 +1,32 @@
+{
+  "id": "erase-wrapped-spacer/v1",
+  "size": {
+    "rows": 2,
+    "cols": 4
+  },
+  "input_hex": [
+    "414243",
+    "e7958c",
+    "1b5b313b3448",
+    "1b5b4b",
+    "1b5b366e"
+  ],
+  "expect": {
+    "lines": [
+      "ABC",
+      ""
+    ],
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "cursor": [
+      0,
+      3
+    ],
+    "bold_columns": [],
+    "reply_hex": "1b5b313b3452"
+  }
+}

@@ -78,6 +78,39 @@ assert_screen_box(term, box)
 assert_box(term.frame, box)
 ```
 
+#### Compare written spaces and wrapped paths (#243)
+
+A `libvt-frame 2` snapshot distinguishes a typed space from a gap between
+glyphs. Update saved frames with `pytest --snapshot-update` and check the
+changed columns. A bare terminal keeps its active buffer and selected modes
+such as bracketed paste in the `size=` presentation. Use
+{func}`~libvt.testing.vt_screen` to request that presentation for a frame.
+
+Scrubbers and masks match across soft wraps. Pass a path object for a
+literal directory or a string for a regular expression.
+{func}`~libvt.testing.path_mask` emits `DeprecationWarning`.
+
+```python
+# Before
+golden(frame, mask=[path_mask(path)])
+
+# After
+golden(frame, mask=[path])
+```
+
+#### Retry a failed wait (#243)
+
+A failed observer wait keeps the newest publication it examined for the
+next wait. A retry can succeed immediately. To require a change, wait for
+an appearance or compare revisions. See {doc}`session waits <topics/session-waits>`.
+
+#### Read a saved terminal in another process (#243)
+
+New checkpoints and recordings use format 2. Upgrade readers before
+writing new files. The reader also accepts format 1. Saving a loaded
+checkpoint preserves its bytes. Resuming it and taking another checkpoint
+writes the {doc}`versioned JSON format <topics/checkpoint-format>`.
+
 ### What's new
 
 #### Retained displays and independent readers (#242)
@@ -159,7 +192,89 @@ fixtures, Python and JavaScript readers, a printable-run scanner, a
 renderer, a multiplexer and a recorded game. See the
 {doc}`companion programs <topics/companions>`.
 
+#### Search and repaint retained frames (#243)
+
+{meth}`~libvt.frame.Region.find` searches packed rows in display
+coordinates. A retained frame keeps its glyphs, links and colors across
+eviction, repaint and resize. Forking preserves the byte charge of an open
+link. Restoring a finished command counts its storage once, as on the
+live terminal. Each {class}`~libvt.observation.View` has its
+own selection and overscan. The selection follows retained text as it
+reflows.
+
+{class}`~libvt.surface.Surface` places clipped panes side by side.
+{func}`~libvt.surface.diff_vt` sends the changes from the last displayed
+frame, including soft wraps and cursor appearance.
+
+#### Accelerate a terminal on Linux (#243)
+
+Install `libvt[native]` to use the optional C engine. The first terminal
+selects an implementation, including when the process starts by restoring a
+checkpoint. `LIBVT_IMPLEMENTATION=python` selects Python and `native`
+requires an available engine. The default `auto` uses Python if the engine
+is unavailable. The base wheel has no runtime dependencies.
+
+{func}`~libvt.contrib.accelerator.status` reports the selection.
+{func}`~libvt.contrib.accelerator.select` overrides it for one terminal.
+Both paths expose the same terminal, frame and row types. See
+{doc}`packed rows <topics/packed-cells>` for memory costs and the cases
+that use the Python parser.
+
+#### Drive programs in tests (#243)
+
+{fixture}`vt_async_spawn` opens an async process. {fixture}`vt_tmux`
+starts a private tmux server and stops it at teardown. {fixture}`vt_timeout`
+scales a deadline by `LIBVT_TIMEOUT_SCALE`. For tests that control each
+read and write, {class}`~libvt.testing.ScriptedTransport` can refuse a
+resize or deliver process exit and output EOF separately.
+
+#### Explain failed assertions and waits (#243)
+
+Pytest names differing rows and columns, styles and cursor state when an
+equality assertion compares two frames, regions or goldens. Short text
+representations show the first occupied rows. A wait timeout reports the
+condition, deadline when known and last display.
+
+With `--vt-replay-dir`, a failed test can save its reason alongside the
+recording. The replay command prints the screen on standard output and the
+reason on standard error. A wait retains the display it saw before test
+cleanup. A strict parser error retains the last published display before
+the rejected control. The pytest plugin loads the Syrupy adapter on demand.
+
+#### Control child input and clipboard replies (#243)
+
+{func}`~libvt.backends.clean_environment` removes inherited pane identifiers
+and stale dimensions. {func}`~libvt.backends.canonical_line` checks a line
+against a byte limit including Enter. A native POSIX session accounts for
+input already in the canonical line before accepting a submission.
+
+An attached writer can report a partial write. A MIME clipboard read
+(`OSC 5522`) requires the same host decision as an `OSC 52` read.
+The host can approve one complete reply or decline the request.
+
+### Fixes
+
+#### Retain the evidence in a tmux capture (#243)
+
+A pane capture records which mode and cursor fields tmux supplied. A
+missing flag remains distinct from a reported false value. Decoding
+control records and selecting a pane profile leave the emulator and async
+transport unloaded.
+
+#### Query standard and private modes separately (#243)
+
+Insert and newline modes use ANSI numbers `4` and `20`. The private
+numbers `10004` and `10020` leave those settings alone. Queries for an
+omitted or zero mode number report an unrecognized mode.
+
 ### Documentation
+
+#### Test an interactive program (#243)
+
+The {doc}`program recipes <topics/full-screen-programs>` drive readline,
+curses and fzf with process fixtures. The
+{doc}`object guide <topics/object-graph>` shows where each operation lives.
+Search the example gallery by title or recipe name.
 
 #### Examples next to the API (#242)
 

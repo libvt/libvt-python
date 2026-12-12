@@ -2,15 +2,31 @@ Testing and persistence
 =======================
 
 Install the pytest extra to get ``vt_terminal``, ``vt_factory``, ``vt_parser``,
-``vt_recorder`` and ``vt_spawn``. Install the Syrupy extra to enable
-``vt_snapshot``. Use a predicate on the frame returned by the wait when the
-application can repaint quickly.
+``vt_recorder``, ``vt_spawn``, ``vt_async_spawn``, ``vt_pty``, ``vt_tmux`` and
+``vt_timeout``. Install the Syrupy extra to enable ``vt_snapshot``. Use a
+predicate on the frame returned by the wait when the application can repaint
+quickly. ``vt_tmux`` starts a tmux server on a private socket and skips the test
+when tmux is missing. ``vt_timeout(seconds)`` multiplies a wait deadline by the
+``LIBVT_TIMEOUT_SCALE`` environment variable, so a slow CI runner can wait
+longer without editing each test. A wait that you call with a literal deadline
+keeps it. The :doc:`full-screen program recipes </topics/full-screen-programs>`
+drive readline, curses and fzf children with these fixtures.
 
 ``assert_screen`` checks physical rows and written spaces. ``assert_box``
 compares an outer box by display columns. An application's own borders remain
 literal interior cells. ``golden`` stores row contents, style spans, width
-roles and optional cursor. A mask uses display-width-preserving placeholders
-on matched glyphs. ``path_mask`` accepts POSIX and Windows path spellings.
+roles and optional cursor. ``scrubbers=`` and ``mask=`` take the same rules:
+a regular expression, or a path object. A path object matches the POSIX and
+Windows spellings of the directory and macOS's ``/private`` spelling of
+``/var``, ``/tmp`` and ``/etc``. A rule matches a line that a soft wrap split
+over several rows, using only the wrap flag the terminal stored. A scrubber
+replaces the text and a shorter line gives up its trailing rows. A mask uses
+display-width-preserving placeholders on matched glyphs. ``path_mask`` is
+deprecated: pass the path itself to either argument.
+The versioned row stores its written extent and the half-open ranges of
+unwritten columns before that extent. A scrubber that shortens a path also
+moves the ranges for subsequent cells into their new display columns.
+
 A changed golden names the half-open column range of the complete glyph.
 Replacing a two-column glyph at column 1 reports ``cols 1..3`` and marks
 both columns in the guide.

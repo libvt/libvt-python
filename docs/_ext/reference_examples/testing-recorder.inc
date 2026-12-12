@@ -225,7 +225,7 @@ Save a presentation before the guest repaints. Serializing the :class:`Golden` a
 
 .. example-for:: testing/path-mask
 
-Mask only the selected filesystem spelling. Regex punctuation inside the path stays literal.
+Deprecated: pass the path itself to ``golden(mask=[path])`` or ``scrubbers=[(path, "<TMP>")]``. The pattern below matches only the selected filesystem spelling, and regex punctuation inside the path stays literal.
 
 .. doctest::
 
@@ -291,3 +291,22 @@ Resolve the installed Syrupy adapter, then serialize a real publication through 
    >>> extension = get_vt_snapshot_extension()()
    >>> "│OK  │" in extension.serialize(term.frame)
    True
+.. example-for:: testing/scriptedtransport
+
+Read a device reply while a synthetic guest stays alive. Its direct exit and
+final output arrive independently.
+
+.. doctest::
+
+   >>> from libvt.testing import ScriptedTransport
+   >>> peer = ScriptedTransport()
+   >>> with peer.open(rows=2, cols=8) as child:
+   ...     peer.feed(b"OK\x1b[6n")
+   ...     reply = peer.take_input(6)
+   ...     peer.exit(7)
+   ...     status = child.wait_exit(timeout=2)
+   ...     peer.feed(b"\r\nlast")
+   ...     peer.finish()
+   ...     lines = child.wait_eof(timeout=2).lines
+   >>> reply, status, lines
+   (b'\x1b[1;3R', 7, ('OK', 'last'))

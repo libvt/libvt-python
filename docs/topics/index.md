@@ -37,7 +37,9 @@ and programs those adapters use.
 
 ## Read or render cells
 
+- {doc}`packed-cells` keeps a linked glyph after the live display evicts its row.
 - {doc}`coordinates` uses {py:meth}`~libvt.frame.Region.find_cells` and physical slices.
+- {doc}`retained-output` reads a status line after the primary screen wraps to one column.
 - {doc}`graphics` locates images through {py:meth}`~libvt.graphics.Placement.occupies`.
 - {doc}`buffers` reads both sides of an alternate-screen transition.
 
@@ -49,13 +51,19 @@ and programs those adapters use.
 - {doc}`input` and {doc}`guest-profiles` show how modes affect encoded keys and query replies.
 - {doc}`flight-recorder` captures a bounded raw tail for diagnostics.
 
+## Test a program
+
+- {doc}`full-screen-programs` drives readline, curses and fzf children, a tmux server and slow-machine deadlines.
+
 ```{toctree}
 :hidden:
 
 object-graph
 integrations
 publications
+packed-cells
 coordinates
+retained-output
 graphics
 buffers
 parsing

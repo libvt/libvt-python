@@ -313,7 +313,7 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
     view = step.view_dict or {}
     kind = str(view.get("kind", "terminal"))
     off_attr = "" if step.index == opening else " data-off"
-    sync_flag = "true" if frame.sync_active else "false"
+    sync_flag = "true" if step.sync_active else "false"
 
     if kind == "diff":
         b_label = html.escape(str(view.get("beforeLabel", "Before")))
@@ -521,6 +521,8 @@ def _render_picker_from_manifest(
     default_id: str,
 ) -> str:
     """Render the searchable dropdown example picker from *manifest*."""
+    from docs._ext.vt_examples import recipe_search_text
+
     icons = t.cast("dict[str, str]", manifest["icons"])
     entries = t.cast("list[dict[str, object]]", manifest["examples"])
     default_entry = next(
@@ -547,9 +549,17 @@ def _render_picker_from_manifest(
             )
             selected = ex_id == default_id
             sel_attr = "true" if selected else "false"
-            search_text = html.escape(
-                f"{title} {cat} {' '.join(mods)} {summary} {keywords}".lower(),
-                quote=True,
+            search_text = recipe_search_text(
+                ex_id,
+                title,
+                cat,
+                str(ex.get("navTitle", "")),
+                str(ex.get("recipeTitle", "")),
+                str(ex.get("topic", "")),
+                primary_mod,
+                *mods,
+                summary,
+                keywords,
             )
             check_hidden = "" if selected else " hidden"
             opt_id = html.escape(f"vt-opt-{ex_id}", quote=True)
@@ -796,7 +806,7 @@ def render_player_from_bootstrap(
     else:
         open_label = "Events view"
 
-    sync_hidden = "" if opening_frame.sync_active else " hidden"
+    sync_hidden = "" if opening_step.sync_active else " hidden"
     cursor_hidden = "" if opening_kind == "terminal" else " hidden"
     count_text = (
         f"Final \u00b7 {total} steps"

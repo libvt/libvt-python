@@ -7,6 +7,7 @@ import dataclasses
 import typing as t
 from collections import abc
 
+from ._packed import PackedRow, Viewport, as_packed, blank_columns, blank_metrics
 from .config import Config, _count
 from .frame import BLANK, Cell, Position, PromptZone, Rect, Row, Size
 from .graphics import Placement, _anchored, _crop, _erase_sixel, _scroll_placement
@@ -45,7 +46,7 @@ class Grid:
         self.config = config
         self.sequence = archive.sequence if archive is not None else 0
         self.glyph_sequence = archive.glyph_sequence if archive is not None else 0
-        self.lines = [self.blank() for _ in range(size.rows)]
+        self.lines = Viewport(self.blank() for _ in range(size.rows))
         self.placements: list[Placement] = []
         self.history: list[Row] = archive.history if archive is not None else []
         self.hist_bytes = archive.hist_bytes if archive is not None else 0
@@ -73,7 +74,12 @@ class Grid:
     def blank(self, style: Style = BLANK.style) -> Row:
         """Allocate a blank row with this buffer's next row identity."""
         self.sequence += 1
-        return Row(
+        if style.bg is None:
+            cols = self.size.cols
+            return PackedRow.from_columns(
+                blank_columns(cols), False, self.sequence, metrics=blank_metrics(cols)
+            )
+        return PackedRow(
             (dataclasses.replace(BLANK, style=Style(bg=style.bg)),) * self.size.cols,
             False,
             self.sequence,
@@ -106,21 +112,22 @@ class Grid:
     def history_snapshot(self) -> tuple[Row, ...]:
         """Share the immutable archive until an operation changes a retained row."""
         if self._history_snapshot is None:
-            self._history_snapshot = tuple(self.history)
+            frozen = getattr(self.history, "_frozen", None)
+            self._history_snapshot = tuple(self.history) if frozen is None else frozen()
         return self._history_snapshot
 
     def restore_history(self, rows: tuple[Row, ...]) -> None:
         """Install an immutable archive from a capture or restored checkpoint."""
-        self.history = list(rows)
+        self.history = [as_packed(row).archived() for row in rows]
         self.hist_bytes = sum(row._retained_bytes for row in rows)
-        self._history_snapshot = rows
+        self._history_snapshot = tuple(self.history)
 
     def remember(self, row: Row) -> None:
         """Append a retained primary row and evict over-budget history."""
         if not self.primary or not self.config.scrollback:
             return
         self._history_snapshot = None
-        self.history.append(row)
+        self.history.append(as_packed(row).archived())
         self.hist_bytes += self.cost(row)
         while len(
             self.history
@@ -419,12 +426,13 @@ class Grid:
         spacer = previous[-1].role == "spacer"
         if spacer_only and not spacer:
             return
-        store[idx] = Row(
+        updated = PackedRow(
             previous._unwrapped_cells(),
             False,
             previous.identity,
             _reflow_glyph=previous._reflow_glyph,
         )
+        store[idx] = updated if y else updated.archived()
         if not y:
             self._history_snapshot = None
             self.hist_bytes += self.cost(store[idx]) - self.cost(previous)
@@ -559,42 +567,36 @@ class Grid:
         """Place a printable ASCII run, installing each ordinary row once."""
         index = 0
         while index < len(text):
-            if not index or self.pending:
+            if self.pending or (
+                not index and (self.leading or self.anchor is not None)
+            ):
                 # The first glyph can join a prior cluster or wrap at the margin.
                 self.put(
                     text[index], style, link, protected, modes, on_scroll=on_scroll
                 )
                 index += 1
                 continue
-            row = self.lines[self.y]
             right = self.right if self.x <= self.right else self.size.cols - 1
             count = min(right + 1 - self.x, len(text) - index)
             end = self.x + count
-            if any(cell.width != 1 for cell in row.cells[self.x : end]):
+            run = text[index : index + count]
+            direction = 1 if self.primary else -1
+            if not self.lines.write_ascii(
+                self.y,
+                self.x,
+                run,
+                style,
+                link,
+                protected,
+                direction * (self.glyph_sequence + 1),
+                direction,
+            ):
                 self.put(
                     text[index], style, link, protected, modes, on_scroll=on_scroll
                 )
                 index += 1
                 continue
-            run = text[index : index + count]
-            replacements = tuple(
-                Cell(
-                    ch,
-                    1,
-                    "normal",
-                    style,
-                    link,
-                    True,
-                    protected,
-                    _origin=self.new_origin(),
-                )
-                for ch in run
-            )
-            self.lines[self.y] = Row(
-                row.cells[: self.x] + replacements + row.cells[end:],
-                row.wrapped,
-                row.identity,
-            )
+            self.glyph_sequence += count
             self.anchor = Position(self.y, end - 1)
             self.last = run[-1]
             self.x = min(right, end)
@@ -628,7 +630,7 @@ class Grid:
             return
         a = self.anchor
         if a is not None:
-            old = self.lines[a.row][a.col]
+            old = self.lines.column(a.row, a.col)
             if len(ch) == 1 and joins(old.text, ch, 2027 in modes):
                 if not self.config.limits._within(
                     "max_grapheme_codepoints", len(old.text) + 1
@@ -646,9 +648,9 @@ class Grid:
                 ):
                     return
                 if span == old.width:
-                    cells = list(self.lines[a.row].cells)
-                    cells[a.col] = dataclasses.replace(old, text=cluster)
-                    self.set_row(a.row, cells)
+                    self.lines.set_column(
+                        a.row, a.col, dataclasses.replace(old, text=cluster)
+                    )
                     if not self.config.profile.screen.rep_uses_last_graphic:
                         self.last = cluster
                     return
@@ -674,7 +676,6 @@ class Grid:
         made_spacer = False
         if self.pending or self.x + span - 1 > right:
             if 7 in modes:
-                row = self.lines[self.y]
                 full = (
                     left == 0
                     and right == self.size.cols - 1
@@ -682,15 +683,14 @@ class Grid:
                 )
                 if not self.pending and span == 2 and self.x == right:
                     made_spacer = full
-                    cells = list(row.cells)
                     padding = Style(bg=style.bg)
-                    cells[right] = (
+                    spacer = (
                         Cell("", 0, "spacer", padding, written=True)
                         if full
                         else dataclasses.replace(BLANK, style=padding, written=True)
                     )
-                    row = dataclasses.replace(row, cells=tuple(cells))
-                self.lines[self.y] = dataclasses.replace(row, wrapped=full)
+                    self.lines.set_column(self.y, right, spacer)
+                self.lines.set_wrapped(self.y, full)
                 self.newline(style, wrapping=True, on_scroll=on_scroll)
                 self.x = left
             elif self.x + span - 1 > right:
@@ -699,19 +699,31 @@ class Grid:
             self.edit(span, True, style)
         x, y = self.x, self.y
         self._erase_graphic_cells(y, x, x + span)
-        if x + span == self.size.cols and self.lines[y][-1].role == "spacer":
+        if (
+            x + span == self.size.cols
+            and self.lines.column(y, self.size.cols - 1).role == "spacer"
+        ):
             self.erase(y, self.size.cols - 1, self.size.cols, style)
-        cells = list(self.lines[y].cells)
+        first = self.lines.column(y, x)
         if not made_spacer and (
-            (x == 0 and cells[x].width == 2)
-            or (x == 1 and cells[x].role == "continuation")
+            (x == 0 and first.width == 2) or (x == 1 and first.role == "continuation")
         ):
             self._end_incoming(y, spacer_only=True)
-        if cells[x].role == "continuation" and x:
-            cells[x - 1] = self._overwritten_half(cells[x - 1], style, written=True)
+        if first.role == "continuation" and x:
+            self.lines.set_column(
+                y,
+                x - 1,
+                self._overwritten_half(
+                    self.lines.column(y, x - 1), style, written=True
+                ),
+            )
         end = x + span
-        if end < len(cells) and cells[end].role == "continuation":
-            cells[end] = self._overwritten_half(cells[end], style, written=False)
+        if end < self.size.cols:
+            tail = self.lines.column(y, end)
+            if tail.role == "continuation":
+                self.lines.set_column(
+                    y, end, self._overwritten_half(tail, style, written=False)
+                )
         cell = Cell(
             ch,
             span,
@@ -722,12 +734,13 @@ class Grid:
             protected,
             _origin=origin or self.new_origin(),
         )
-        cells[x] = cell
+        self.lines.set_column(y, x, cell)
         if span == 2:
-            cells[x + 1] = dataclasses.replace(
-                cell, text="", width=0, role="continuation"
+            self.lines.set_column(
+                y,
+                x + 1,
+                dataclasses.replace(cell, text="", width=0, role="continuation"),
             )
-        self.set_row(y, cells)
         self.anchor = Position(y, x)
         self.last = ch[0] if self.config.profile.screen.rep_uses_last_graphic else ch
         self.pending = end > right and 7 in modes
@@ -748,7 +761,7 @@ class Grid:
         if self.size == size:
             return
         old = self.size
-        old_lines = self.history + self.lines
+        old_lines = [*self.history, *self.lines]
         sy, sx, saved_pending, style, link, protected = self.saved
         flowing = self.primary and reflow and size.cols != old.cols
         cursors = [
@@ -922,7 +935,7 @@ class Grid:
         self.restore_history(())
         for row in rebuilt[: -size.rows]:
             self.remember(row)
-        self.lines = rebuilt[-size.rows :]
+        self.lines = Viewport(rebuilt[-size.rows :])
         self.top = self.left = 0
         self.bottom = size.rows - 1
         self.right = size.cols - 1

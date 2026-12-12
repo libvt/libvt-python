@@ -1,4 +1,4 @@
-"""Build the Published Frame handbook and executable recipes using the project theme."""
+"""Build the libvt documentation and executable recipes using the project theme."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ conf = merge_sphinx_config(
     ],
     remove_extensions=[] if site_url else ["sphinx_gp_opengraph", "sphinx_gp_sitemap"],
     theme_options={"footer_icons": []},
-    html_title="libvt · Published Frame",
+    html_title="libvt",
     html_favicon="_static/brand/favicon.ico",
     html_css_files=[
         "css/libvt.css",
@@ -48,7 +48,10 @@ conf = merge_sphinx_config(
         "css/published-frame.css",
         "css/example-glyphs.css",
     ],
-    html_js_files=[("js/vt-player.js", {"defer": "defer"})],
+    html_js_files=[
+        ("js/site-navigation.js", {"defer": "defer"}),
+        ("js/vt-player.js", {"defer": "defer"}),
+    ],
     html_extra_path=["manifest.json"],
     sphinx_font_preload=[
         *DEFAULT_SPHINX_FONT_PRELOAD,
@@ -66,6 +69,8 @@ conf = merge_sphinx_config(
         "topics/index.md",
         "topics/migrating-from-pyte.md",
         "topics/*.rst",
+        "topics/retained-output.md",
+        "topics/object-graph.md",
         "api/index.md",
         "api/*.rst",
         "api/**/*.rst",

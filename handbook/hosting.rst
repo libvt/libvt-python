@@ -143,6 +143,25 @@ Each active or saved primary cursor requires both of its own coordinates.
 A capture missing either coordinate carries ``cursor=None`` and
 ``cursor_position`` in that set. ``input_state`` is unknown on imported
 frames because tmux cannot report the complete keyboard state.
+
+A sampled mode has two parts. Membership in ``frame.modes`` gives its
+enabled value and ``frame.fidelity.unavailable`` identifies missing fields.
+For example, an omitted ``wrap_flag`` is unavailable. Supplying
+``{"wrap_flag": False}`` reports autowrap off. Native flag formats use
+``0`` and ``1``. An empty format, a negative value or an unrecognized string
+supplies no Boolean. A complete ``private_modes`` inventory supplies DEC
+private flags without a dedicated Boolean. An explicit Boolean takes
+precedence. An empty collection is a known empty inventory. A blank native
+format cannot establish one. ANSI insert mode requires ``insert_flag``.
+
+>>> from libvt.contrib import tmux
+>>> unknown = tmux.decode_capture("A", rows=1, cols=3)
+>>> off = tmux.decode_capture("A", rows=1, cols=3, metadata={"wrap_flag": False})
+>>> 7 in unknown.frame.modes, "wrap_flag" in unknown.fidelity.unavailable
+(False, True)
+>>> 7 in off.frame.modes, "wrap_flag" in off.fidelity.unavailable
+(False, False)
+
 ``capture.primary_history`` includes supplied primary scrollback even when
 the active frame is alternate. A separate ``saved_primary_capture`` and
 its companions populate ``capture.primary``. A saved cursor coordinate of

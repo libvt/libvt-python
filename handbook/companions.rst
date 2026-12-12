@@ -10,8 +10,10 @@ classes and controls lie outside this example's capability claim. Its native
 interface is the exported JavaScript class ``Terminal(rows, cols)``, with
 ``feed(Uint8Array)`` and ``result(widthCount)``. The smoke checks run the shared
 fixture, a separate cursor movement, overwriting half a bold wide glyph,
-a wide glyph at the margin, a combining accent, and a partial erase. Both
-languages reject incorrect cursor and style expectations.
+a wide glyph at the margin, a combining accent, and all three EL modes.
+Erasing either end of a wide wrap restores its neighboring cells. A cursor
+skip stays unwritten when an erase exposes it. A typed space survives.
+Both languages reject incorrect cursor and style expectations.
 
 .. code-block:: console
 
@@ -21,12 +23,15 @@ The source archive includes ``companions/capabilities.json``. Its ``module``
 and each claim's ``fixtures`` resolve from the source distribution root.
 The ``published-frame/portable-v1`` profile records its encoding, width
 rules, coordinate system and observation boundary. The smoke consumer runs
-all seven listed fixtures in both languages using the supplied chunks, one
-whole input, and one byte per feed. Run a single case against JavaScript with this command.
+each fixture in both languages using the supplied chunks, one whole input,
+and one byte per feed. ``lines`` includes every physical row and preserves
+typed trailing spaces. ``widths`` and ``bold_columns`` describe the first row.
+The portable result has no per-cell written bitmap or soft-wrap flag.
+Run a single case against JavaScript with this command.
 
 .. code-block:: console
 
-   $ node companions/port.mjs companions/fixtures/streamed-wide-reply.json
+   $ node companions/port.mjs companions/fixtures/erase-unwritten-gap.json
 
 The optional C scanner locates the end of a printable byte run. The smoke
 compiles a private shared library with a C compiler, selects it only on one
@@ -57,7 +62,11 @@ prints the requirement and exits before starting the child. Run without
 
 The multiplexer launches two POSIX children. Each reports the position its
 own terminal sent in reply to CPR. The smoke selects each pane, sends a key,
-and verifies its distinct acknowledgment in the composite. Use
+and verifies its distinct acknowledgment in the composite. It then widens
+the left child to 31 columns. The child writes a blue wide glyph spanning
+its 28-column slot edge. The composite retains a blue blank beside the
+divider and hides the child's cursor in column 31. Shrinking a child clears
+the uncovered part of its slot. Use
 ``--interactive`` to select panes and send additional keys.
 
 .. code-block:: console

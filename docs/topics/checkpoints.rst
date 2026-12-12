@@ -36,9 +36,16 @@ Continue a partial control
 'X'
 
 :meth:`~libvt.recording.Checkpoint.load` accepts a file or borrowed binary
-stream. It rejects truncated, trailing or over-budget data. The recipient's
-default continuation budget is zero. Resolve pending host decisions before
-saving. On POSIX a successful save installs an owner-only file.
+stream. It rejects truncated, trailing or over-budget data and any file that
+does not follow :doc:`the checkpoint format <checkpoint-format>` with
+:exc:`~libvt.errors.CheckpointError`. The recipient's default continuation
+budget is zero. Resolve pending host decisions before saving. On POSIX a
+successful save installs an owner-only file.
+
+New checkpoints use format 2. A recording that starts from a format 2 state
+uses journal version 2. Readers here also accept format 1. Update the reader
+before sending it new files. To retain a format 1 checkpoint, save the loaded
+checkpoint directly. Taking a fresh checkpoint after resuming writes format 2.
 
 Set the receiving status and reply limits
 -----------------------------------------

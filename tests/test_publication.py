@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import gc
 import pathlib
+import string
 import weakref
 
 import pytest
@@ -142,6 +143,134 @@ def test_wait_consumes_each_matching_publication_once() -> None:
         list(seen)
         with pytest.raises(EndOfStream):
             seen.wait_for("ACK", timeout=0)
+
+
+def _show(term: vt.Terminal, text: str) -> vt.Frame:
+    """Replace the one visible line, publish it and return the frame."""
+    term.feed(b"\r\x1b[K" + text.encode())
+    return term.frame
+
+
+def test_failed_wait_gives_back_only_its_newest_publication() -> None:
+    """A timeout, a raising predicate or the end of the stream keeps the frame shown."""
+    term = vt.Terminal(rows=1, cols=8)
+    with term.observe() as seen:
+        _show(term, "A")
+        _show(term, "B")
+        newest = _show(term, "C")
+        with pytest.raises(WaitTimeout) as timed_out:
+            seen.wait_for("never", timeout=0)
+        assert timed_out.value.frame is newest
+        for older in ("A", "B"):
+            with pytest.raises(WaitTimeout):
+                seen.wait_for(older, timeout=0)
+        assert seen.wait_for("C", timeout=0) is newest
+
+        def broken(frame: vt.Frame) -> bool:
+            if frame.text == "E":
+                raise LookupError
+            return False
+
+        _show(term, "D")
+        shown = _show(term, "E")
+        later = _show(term, "F")
+        with pytest.raises(LookupError):
+            seen.wait_for(broken, timeout=0)
+        assert seen.wait_for("E", timeout=0) is shown
+        assert seen.wait_for("F", timeout=0) is later
+        with pytest.raises(WaitTimeout):
+            seen.wait_for("F", timeout=0)
+        _show(term, "G")
+        final = _show(term, "H")
+        term.finish()
+        with pytest.raises(EndOfStream):
+            seen.wait_for("never", timeout=0)
+        with pytest.raises(EndOfStream):
+            seen.wait_for("G", timeout=0)
+        assert seen.wait_for("H", timeout=0) is final
+        with pytest.raises(EndOfStream):
+            seen.wait_for("H", timeout=0)
+
+
+def test_failed_wait_keeps_the_state_an_appearance_wait_compares_against() -> None:
+    """The publication before the one given back is the baseline of the next wait."""
+    term = vt.Terminal(rows=1, cols=8)
+    with term.observe() as seen:
+        _show(term, "X")
+        _show(term, "x")
+        newest = _show(term, "X")
+        with pytest.raises(WaitTimeout):
+            seen.wait_for("never", timeout=0)
+        assert seen.wait_for_appearance("X", timeout=0) is newest
+        with pytest.raises(WaitTimeout):
+            seen.wait_for_appearance("X", timeout=0)
+
+    term = vt.Terminal(rows=1, cols=8)
+    term.feed(b"X")
+    with term.observe() as shown:
+        _show(term, "X1")
+        _show(term, "X2")
+        for _ in range(2):
+            with pytest.raises(WaitTimeout):
+                shown.wait_for_appearance("X", timeout=0)
+
+
+def test_wait_may_read_more_publications_than_the_observer_holds() -> None:
+    """A match is not limited by capacity, and a long wait keeps no more than that."""
+    term = vt.Terminal(rows=1, cols=8)
+    theme = vt.Theme(foreground=(31, 41, 59))
+    first = weakref.ref(theme)
+    with term.observe(capacity=2) as seen:
+        term.set_theme(theme)
+        term.set_theme(vt.Theme())
+        del theme
+        letters = iter(string.ascii_lowercase * 4)
+
+        def last(frame: vt.Frame) -> bool:
+            if frame.revision.serial > 90:
+                gc.collect()
+                assert first() is None
+            if (letter := next(letters, None)) is not None:
+                term.feed(letter.encode())
+            return frame.revision.serial >= 100
+
+        assert seen.wait_for(last, timeout=0).revision.serial >= 100
+        with pytest.raises(WaitTimeout):
+            seen.wait_for("never", timeout=0)
+
+
+def test_closing_an_observer_during_a_wait_does_not_refill_it() -> None:
+    """A wait that ends because its observer closed gives nothing back."""
+    term = vt.Terminal(rows=1, cols=8)
+    with term.observe() as seen:
+        term.feed(b"A")
+        term.feed(b"B")
+
+        def closer(frame: vt.Frame) -> bool:
+            seen.close()
+            return False
+
+        with pytest.raises(EndOfStream):
+            seen.wait_for(closer, timeout=0)
+        with pytest.raises(EndOfStream):
+            seen.wait_for("A", timeout=0)
+
+
+@pytest.mark.parametrize(
+    ("history", "limit"), [(0, {}), (2000, {}), (0, {"capacity": 1})]
+)
+def test_a_retry_loop_of_instant_waits_never_ends_its_observer(
+    history: int, limit: dict[str, int]
+) -> None:
+    """Polling with a zero timeout leaves one publication behind, however long."""
+    term = vt.Terminal(rows=4, cols=40)
+    term.feed(b"".join(b"line %d\r\n" % n for n in range(4 + history)))
+    with term.observe(**limit) as seen:
+        for n in range(500):
+            term.feed(b"tick %d\r\n" % n)
+            with pytest.raises(WaitTimeout):
+                seen.wait_for("never", timeout=0)
+        assert seen.wait_for("tick 499", timeout=0) is term.frame
 
 
 def test_publications_that_share_scrollback_are_charged_for_it_once() -> None:
@@ -491,6 +620,65 @@ def test_bookmarks_follow_the_selected_grapheme_across_reflow_and_edits() -> Non
     assert view.locate(right) == Visible(vt.frame.Position(1, 1))
     term.feed(b"\r\n4\r\n5")
     assert view.locate(right) == Expired()
+
+
+def test_consumer_overscan_selection_and_paint_revisions_are_independent() -> None:
+    """A scrolled renderer prefetches adjacent rows and paints its own highlight."""
+    from libvt.frame import Position, Span
+
+    term = vt.Terminal(rows=2, cols=5, config=vt.Config(scrollback=5))
+    term.feed_text("old\r\nA界B\r\nlast\r\nnext")
+    reader = term.open_view(overscan=1)
+    live = term.open_view()
+    reader.scroll(1)
+    before, after = reader.overscan_rows
+    assert [row.text for row in before] == ["old"]
+    assert [row.text for row in after] == ["next"]
+    assert live.overscan_rows == ((), ())
+    base, live_base = reader.frame.revision, live.frame.revision
+    reader.select(Position(1, 2), Position(0, 2))
+    assert reader.selected_text == "界B\nla" and live.selected_text == ""
+    assert reader.selection == (Span(0, 1, 5), Span(1, 0, 2))
+    assert reader.changes_since(base).spans == reader.selection
+    marked = reader.frame.revision
+    assert not reader.changes_since(marked).spans
+    assert not live.changes_since(live_base).spans
+    reader.follow()
+    assert reader.selected_text == "界B\nla" and reader.selection == (Span(0, 0, 2),)
+    reader.clear_selection()
+    assert reader.selected_text == "" and live.frame.revision == live_base
+    reader.scroll(1)
+    assert not reader.changes_since(base).spans
+    with pytest.raises(ValueError, match="overscan"):
+        reader.overscan = -1
+    with pytest.raises(IndexError):
+        reader.select(Position(2, 0), Position(0, 0))
+
+
+def test_selected_content_tracks_reflow_soft_wrap_and_expiry() -> None:
+    """Selection endpoints retain grapheme identity until a replacement or eviction."""
+    from libvt.frame import Position, Span
+
+    term = vt.Terminal(rows=3, cols=5, config=vt.Config(scrollback=1))
+    term.feed_text("ab界cdef")
+    reader = term.open_view(overscan=99)
+    reader.select(Position(0, 3), Position(0, 3))
+    assert reader.selection == () and reader.selected_text == ""
+    reader.select(Position(0, 2), Position(0, 3))
+    assert reader.selection == (Span(0, 2, 4),) and reader.selected_text == "界"
+    reader.select(Position(0, 5), Position(1, 0))
+    assert reader.selection == () and reader.selected_text == ""
+    reader.select(Position(0, 3), Position(1, 2))
+    assert reader.selected_text == "界cde"
+    term.resize(rows=3, cols=4)
+    assert reader.selected_text == "界cde"
+    assert reader.selection == (Span(0, 2, 4), Span(1, 0, 3))
+    term.feed(b"\x1b[?1049hALT")
+    assert reader.selected_text == "" and reader.selection == ()
+    term.feed(b"\x1b[?1049l")
+    assert reader.selected_text == "界cde"
+    term.feed(b"\r\n1\r\n2\r\n3\r\n4")
+    assert reader.selected_text == "" and reader.selection == ()
 
 
 def test_search_preserves_interior_gaps_and_literal_breaks() -> None:

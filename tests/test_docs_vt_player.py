@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import importlib.util
 import json
 import os
@@ -9,16 +10,23 @@ import pathlib
 import re
 import runpy
 import sys
+import types
 import typing as t
 
 import docutils.utils
 import pytest
 from docutils import nodes
 
+from docs._ext.vt_examples import (
+    _collect_grouped_recipes,
+    render_examples_index_markdown,
+)
 from docs._ext.vt_player import (
     DemoExample,
     DemoStep,
+    _enrich_store_for_sphinx,
     _inject_player_no_flicker,
+    _render_picker_from_manifest,
     render_player_from_bootstrap,
     render_player_html,
 )
@@ -345,6 +353,35 @@ def test_example_cache_publishes_complete_items(
     (published,) = tmp_path.glob("*.json")
     assert json.loads(published.read_bytes())["payload"] == first.payload
     assert runner.compile_store_item(spec, variant).digest8 == first.digest8
+
+
+def test_home_picker_indexes_the_gallery_recipe_names() -> None:
+    """A recipe is findable by its URL slug, gallery heading and published title."""
+    builder = types.SimpleNamespace(format="html", get_target_uri=str)
+    app = types.SimpleNamespace(env=types.SimpleNamespace(), builder=builder)
+    manifest, _ = _enrich_store_for_sphinx(app)
+    entries = t.cast("list[dict[str, object]]", manifest["examples"])
+    picker = _render_picker_from_manifest(manifest, "walkthrough")
+    terms = {
+        slug: html.unescape(value)
+        for slug, value in re.findall(
+            r'data-vt-example-opt="([^"]+)"\s+data-search="([^"]*)"', picker
+        )
+    }
+    gallery = render_examples_index_markdown(_collect_grouped_recipes())
+    gallery_terms = {
+        html.unescape(value)
+        for value in re.findall(r'data-vt-recipe-search="([^"]*)"', gallery)
+    }
+    assert set(terms.values()) == gallery_terms
+    for entry in entries:
+        slug = str(entry["id"])
+        for field in ("id", "title", "navTitle", "recipeTitle", "topic"):
+            assert str(entry[field]).lower() in terms[slug], (slug, field)
+    graphics = terms["graphics-placements"]
+    assert "locate sixel and kitty images" in graphics
+    assert "placements" in graphics
+    assert "graphics-placements" not in terms["walkthrough"]
 
 
 def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
@@ -1691,7 +1728,10 @@ def test_built_gallery_links_and_pixel_payloads(tmp_path: pathlib.Path) -> None:
 
 def test_synchronized_walkthrough_labels_both_observations() -> None:
     """The hold shows a labeled working paint beside the retained publication."""
-    steps = _compile_default("walkthrough").payload["steps"]
+    from docs._ext.vt_player import _render_step_view_html
+
+    walkthrough = _compile_default("walkthrough")
+    steps = walkthrough.payload["steps"]
     assert isinstance(steps, list), "the walkthrough payload lists its steps"
     step = steps[6]
     assert isinstance(step, dict), "step 6 is an object"
@@ -1704,6 +1744,18 @@ def test_synchronized_walkthrough_labels_both_observations() -> None:
     )
     assert step["result"]["committed_row_3"] == ""
     assert "STATUS" in step["result"]["working_row_3"]
+    assert view["before"]["sync"] is False and view["after"]["sync"] is True
+    assert view["sync"] is True
+    assert view["lines"] == [
+        {"kind": "hdr", "text": "Row 4"},
+        {"kind": "add", "text": step["result"]["working_row_3"]},
+    ]
+    assert 'data-sync="true"' in _render_step_view_html(
+        walkthrough.example.steps[6], opening=6
+    )
+    assert 'data-sync="false"' in _render_step_view_html(
+        walkthrough.example.steps[7], opening=7
+    )
 
 
 def test_recipe_captions_match_the_observed_process_and_parser() -> None:

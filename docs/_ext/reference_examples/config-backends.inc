@@ -297,6 +297,45 @@ Select the built-in scanner for one terminal. The :doc:`native scanner guide </t
    >>> term.frame.text, term.frame[0, 1].style.bold
    ('AB', True)
 
+.. example-for:: accelerator/status
+
+Ask which implementation new terminals use and why. The :doc:`packed-cells guide </topics/packed-cells>` covers ``LIBVT_IMPLEMENTATION`` and the ``native`` extra.
+
+.. doctest::
+
+   >>> from libvt import Terminal
+   >>> from libvt.contrib.accelerator import status
+   >>> term = Terminal(rows=1, cols=8)
+   >>> report = status()
+   >>> report.requested in ("auto", "python", "native"), isinstance(report.reason, str)
+   (True, True)
+
+.. example-for:: accelerator/counters
+
+Read the default engine's work counters; the result is empty while the engine is not in use.
+
+.. doctest::
+
+   >>> from libvt import Terminal
+   >>> from libvt.contrib.accelerator import counters
+   >>> term = Terminal(rows=1, cols=8)
+   >>> term.feed(b"hello")
+   >>> report = counters()
+   >>> report == {} or report["native_calls"] > 0
+   True
+
+.. example-for:: accelerator/implementationstatus
+
+Read the request, the outcome and the reason from one immutable value.
+
+.. doctest::
+
+   >>> from libvt import Terminal
+   >>> from libvt.contrib.accelerator import ImplementationStatus, status
+   >>> term = Terminal(rows=1, cols=8)
+   >>> isinstance(status(), ImplementationStatus)
+   True
+
 .. example-for:: backends/backend
 
 Choose an explicit request for the current host and inspect its name with :func:`probe`.
@@ -369,3 +408,31 @@ Probe both supported transports by name before choosing defaults for a launcher.
    >>> from libvt.backends import ConPty, PosixPty, probe
    >>> [probe(request).name for request in (PosixPty(), ConPty(eof="close_on_exit"))]
    ['posix-pty', 'conpty']
+
+.. example-for:: backends/clean-environment
+
+Copy only the environment you intend to supply to
+:func:`~libvt.session.spawn`. Terminal dimensions and outer pane IDs are
+removed. Locale, executable search paths and application preferences remain.
+
+.. doctest::
+
+   >>> from libvt.backends import clean_environment
+   >>> from libvt.profiles import GHOSTTY
+   >>> outer = {"TMUX_PANE": "%3", "LINES": "40", "NO_COLOR": "1"}
+   >>> child = clean_environment(outer, term=GHOSTTY.identity.term)
+   >>> sorted(child.items())
+   [('NO_COLOR', '1'), ('TERM', 'xterm-ghostty'), ('TERM_PROGRAM', 'libvt')]
+   >>> outer["TMUX_PANE"]
+   '%3'
+
+.. example-for:: backends/canonical-line
+
+Set the byte budget for the guest's cooked line, including Enter. Supply the
+result to :meth:`~libvt.session.Process.send` when the application reads a line.
+
+.. doctest::
+
+   >>> from libvt.backends import canonical_line
+   >>> canonical_line("界", max_bytes=4).hex()
+   'e7958c0d'

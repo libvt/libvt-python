@@ -16,8 +16,17 @@ from collections import abc
 from dataclasses import dataclass
 
 from . import events
-from ._buffers import wire_bytes
-from .backends import Backend, BackendInfo, ConPty, Feature, PosixPty, probe
+from ._buffers import accepted_prefix, wire_bytes
+from ._clipboard import Decision
+from .backends import (
+    Backend,
+    BackendInfo,
+    ConPty,
+    Feature,
+    PosixPty,
+    _copy_environment,
+    probe,
+)
 from .config import _DEFAULT_CONFIG, Config, Theme, _count
 from .errors import (
     BackendError,
@@ -61,19 +70,23 @@ if t.TYPE_CHECKING:
 type Argv = abc.Sequence[str | os.PathLike[str]]
 
 
-type _Submission = bytes | InputEvent | tuple[InputEvent, ...]
+class _Line(tuple[InputEvent, ...]):
+    """One buffered line ending with Enter, encoded when the owner admits it."""
+
+
+type _Submission = bytes | InputEvent | _Line
 _MAX_PENDING_INPUT = 8_388_608
 _WAITER_TURN = 0.05
 
 
-def _line(text: str, sanitize: bool) -> tuple[InputEvent, ...]:
+def _line(text: str, sanitize: bool) -> _Line:
     if "\n" in text or "\r" in text:
         msg = "single input line contains an embedded line break"
         raise UnsafePasteError(msg)
     clean = _paste_content(text, sanitize)
 
     enter = Key("enter")
-    return (Paste(clean), enter) if clean else (enter,)
+    return _Line((Paste(clean), enter) if clean else (enter,))
 
 
 class SpawnOptions(t.TypedDict, total=False):
@@ -231,7 +244,7 @@ class Session:
             msg = "clipboard decision expired"
             raise RequestExpired(msg)
 
-    def _answer(self, request: events.ClipboardRead, text: str | None) -> None:
+    def _answer(self, request: events.ClipboardRead, text: Decision) -> None:
         with self._cv:
             self._check_request(request)
             self._host_update("host_answer", lambda: self._term._answer(request, text))
@@ -363,7 +376,11 @@ class Session:
             )
 
     def observe(self, *, capacity: int = 64, max_bytes: int = 8_388_608) -> Observer:
-        """Register a reader for subsequent publications and its initial frame."""
+        """Register a reader for subsequent publications and its initial frame.
+
+        ``capacity`` and ``max_bytes`` bound unread publications as
+        :meth:`~libvt.terminal.Terminal.observe` describes.
+        """
         with self._cv:
             return self._term.observe(capacity=capacity, max_bytes=max_bytes)
 
@@ -381,9 +398,9 @@ class Session:
                 watcher.close()
             self._waiter_advanced()
 
-    def open_view(self) -> View:
+    def open_view(self, *, overscan: int = 0) -> View:
         """Create an independent scroll position over session publications."""
-        return View(self, _buffers=self._term._published_buffers)
+        return View(self, overscan=overscan, _buffers=self._term._published_buffers)
 
     def changes_since(self, revision: Revision | None = None) -> Changes:
         """Describe renderer damage since an earlier publication."""
@@ -477,7 +494,7 @@ class Session:
             if not _wait_condition(
                 self._cv, lambda: check() or self._failure or self._closed, timeout
             ):
-                raise WaitTimeout(phase, self.frame, self.capture())
+                raise WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
             if self._failure:
                 raise self._failure
             if not check():
@@ -502,10 +519,14 @@ class Session:
         with self._cv:
             if not _wait_condition(self._cv, self._closed_ready, timeout):
                 phase = "close"
-                raise WaitTimeout(phase, self.frame, self.capture())
+                raise WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
             if self._failure:
                 raise self._failure
-        return self._closed_capture(deadline)
+        try:
+            return self._closed_capture(deadline)
+        except WaitTimeout as error:
+            error._set_timeout(timeout)
+            raise
 
     def _closed_capture(self, _deadline: float | None, /) -> Capture:
         with self._cv:
@@ -539,10 +560,12 @@ class Process(Session):
         raw: FlightRecorder | None = None,
         *,
         command: tuple[str, ...] = (),
+        input_discipline: abc.Callable[[bytes, bool], None] | None = None,
     ) -> None:
         super().__init__(term, source, sync_timeout, raw)
         self._command = command
         self._ch = channel
+        self._input_discipline = input_discipline
         self.backend = backend
         self.pid = channel.pid
         self.host_size = term.frame.size
@@ -599,7 +622,10 @@ class Process(Session):
         outcome: bytes | BaseException | None
         try:
             while True:
-                data = self._ch.read()
+                try:
+                    data = self._ch.read()
+                except (InterruptedError, BlockingIOError):
+                    continue
                 if data is None:
                     with self._cv:
                         if not self._closed or self.backend.name == "conpty":
@@ -783,7 +809,11 @@ class Process(Session):
                         if self._closed or self._eof or self._failure:
                             return
                         self._write_end = self._written + len(view)
-                    n = self._ch.write(view)
+                    try:
+                        n = self._ch.write(view)
+                    except (InterruptedError, BlockingIOError):
+                        n = 0
+                    n = accepted_prefix(n, len(view))
                     with self._cv:
                         self._write_end = 0
                         view = view[n:]
@@ -847,6 +877,14 @@ class Process(Session):
             msg = "terminal input closed"
             raise ClosedSession(msg)
 
+    def _admit(
+        self, operation: _Submission, queued: int, *, immediate: bool = False
+    ) -> bytes | None:
+        data = super()._admit(operation, queued, immediate=immediate)
+        if data and self._input_discipline is not None:
+            self._input_discipline(data, isinstance(operation, _Line))
+        return data
+
     def _send_replies(self) -> None:
         reply = self._term.take_replies()
         if reply:
@@ -856,6 +894,8 @@ class Process(Session):
             ):
                 msg = "pending reply admission exceeded"
                 raise BufferError(msg)
+            if self._input_discipline is not None:
+                self._input_discipline(reply, False)
             self._enqueue(reply, is_input=False)
 
     def _enqueue(self, data: bytes, *, is_input: bool) -> None:
@@ -912,9 +952,9 @@ class Process(Session):
         """Queue a single logical line and Enter together."""
         self._submit(_line(text, sanitize))
 
-    def _drain_timeout(self) -> WaitTimeout:
+    def _drain_timeout(self, timeout: float | None = None) -> WaitTimeout:
         phase = "drain"
-        return WaitTimeout(phase, self.frame, self.capture())
+        return WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
 
     def _drained(self, target: int) -> bool:
         if self._written >= target:
@@ -935,7 +975,7 @@ class Process(Session):
         with self._cv:
             target = self._admitted
             if not _wait_condition(self._cv, lambda: self._drained(target), timeout):
-                raise self._drain_timeout()
+                raise self._drain_timeout(timeout)
 
     def _input_chunks(self, value: bytes | str) -> tuple[int, abc.Iterator[bytes]]:
         with self._cv:
@@ -987,7 +1027,7 @@ class Process(Session):
                 self._cv, lambda: self._exit_notified or self._child_error, timeout
             ):
                 msg = "exit"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             if self._child_error:
                 raise BackendError(
                     self.backend.name, "wait_exit", self.capture()
@@ -1026,7 +1066,7 @@ class Process(Session):
             if call.error is not None:
                 raise call.error
 
-    def _answer(self, request: events.ClipboardRead, text: str | None) -> None:
+    def _answer(self, request: events.ClipboardRead, text: Decision) -> None:
         resolve = super()._answer
         self._on_reader(lambda: resolve(request, text), decision=request)
 
@@ -1148,23 +1188,7 @@ def _environment(env: abc.Mapping[str, str] | None, config: Config) -> dict[str,
             values.pop(key, None)
         values.update(TERM=config.profile.identity.term, TERM_PROGRAM="libvt")
         return values
-    if not isinstance(env, abc.Mapping):
-        msg = "env must be a mapping of text names to text values"
-        raise TypeError(msg)
-    values = {}
-    for k, v in env.items():
-        if not isinstance(k, str) or not isinstance(v, str):
-            msg = "environment names and values must be strings"
-            raise TypeError(msg)
-        if not k or "=" in k or "\0" in k + v:
-            msg = "invalid environment entry"
-            raise ValueError(msg)
-        key = k.upper() if os.name == "nt" else k
-        if key in values:
-            msg = "duplicate environment key"
-            raise ValueError(msg)
-        values[key] = v
-    return values
+    return _copy_environment(env)
 
 
 @contextlib.contextmanager
@@ -1229,6 +1253,7 @@ def _spawn(
     info = probe(backend)
     if not info.available:
         raise UnsupportedFeature(info.reason)
+    input_discipline = None
     if info.name == "conpty":
         if config.encoding != "utf-8":
             msg = "ConPTY uses UTF-8"
@@ -1253,6 +1278,7 @@ def _spawn(
             values,
             term.frame.cell_pixels,
         )
+        input_discipline = channel.admit_input
     process = Process(
         term,
         channel,
@@ -1265,6 +1291,7 @@ def _spawn(
         sync_timeout,
         raw,
         command=tuple(args),
+        input_discipline=input_discipline,
     )
     try:
         if _before_start is not None:

@@ -7,8 +7,8 @@ Use {py:class}`~libvt.terminal.Terminal` to emulate saved output. Use
 
 ## Install
 
-From the Published Frame checkout or unpacked source distribution, install
-the package in a Python 3.12 or newer environment. The optional Syrupy extra
+From this edition's checkout or unpacked source distribution, install the
+package in a Python 3.12 or newer environment. The optional Syrupy extra
 also installs the fixtures in {py:mod}`libvt.contrib.pytest`. The
 {doc}`optional integrations guide <topics/integrations>` covers native tmux,
 explicit plugin loading and the C scanner.
@@ -60,6 +60,12 @@ with vt.spawn([sys.executable, "-u", "-c", program], rows=5, cols=20) as child:
     assert "ACK:enip" in child.wait_eof(timeout=15).lines
 ```
 
+Each `timeout` is a failure deadline. A wait returns as soon as its text
+appears, so a passing run does not spend the 15 seconds. The README example
+uses 5 seconds for the same program, and neither value is tuned. In pytest,
+pass a deadline through the {fixture}`vt_timeout` fixture and set
+`LIBVT_TIMEOUT_SCALE=3` to give a slow CI runner three times as long.
+
 {py:meth}`~libvt.observation.Observer.wait_for_appearance` can recognize a publication even when the program
 immediately paints over it. Exit status and final output have independent
 waits. See {doc}`sessions and adapters <topics/hosting>` for input draining,
@@ -76,8 +82,7 @@ term.feed_text("\x1b[1;32m界!\x1b[m")
 assert_box(term, "┌────┐\n│界! │\n└────┘", cursor=(0, 3))
 ```
 
-For stored visual assertions, pass {py:func}`~libvt.testing.golden` the frame and use the {py:func}`~libvt.contrib.syrupy.vt_snapshot`
-fixture's equality comparison and run `pytest --snapshot-update` once.
-The {doc}`Syrupy recipe <examples/testing/syrupy-snapshots>` shows the saved
-representation. {doc}`Testing and persistence <topics/testing>` describes
-wide-cell differences and replaying a failed test.
+Download and run the {ref}`Syrupy fixture test <save-a-snapshot-with-pytest>`
+to save a styled wide cell and compare it on later runs.
+{doc}`Replay a failed test <topics/failure-replay>` shows how to save the
+input leading up to a mismatch.

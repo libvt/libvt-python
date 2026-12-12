@@ -1,6 +1,6 @@
 [project]
 name = "libvt"
-version = "0.0.1a8+published.1"
+version = "0.0.1a8+packed.cells.1"
 description = "Headless terminal emulator and VT parser for Python."
 requires-python = ">=3.12,<4.0"
 authors = [
@@ -33,6 +33,9 @@ dependencies = []
 
 [project.optional-dependencies]
 accelerator = []
+native = [
+  "libvt-native>=0.0.1a8",
+]
 tmux = []
 pytest = [
   "pytest>=8.0",
@@ -126,6 +129,11 @@ include = [
   "CONSTITUTION.md", "docs/project/*.md", "docs/redirects.txt", "tests/fixtures/pty_process_group.py",
   "docs/quickstart.md", "docs/player.rst", "docs/migration.rst", "docs/manifest.json", "docs/_ext",
   "docs/_intersphinx", "scripts/*.py",
+  "docs/topics/retained-output.md", "docs/topics/object-graph.md",
+  "native/engine/vtengine.h", "native/engine/vtengine.c", "native/engine/_vtengine.c",
+  "native/engine/build.sh",
+  "native/libvt-native/pyproject.toml", "native/libvt-native/libvt_native_build.py",
+  "native/libvt-native/README.md", "native/libvt-native/src",
   "docs/examples/**/*.py", "docs/examples/**/*.json", "docs/topics/index.md", "docs/topics/*.rst",
   "docs/topics/migrating-from-pyte.md", "docs/api/index.md", "docs/api/*.rst", "docs/history.md",
   "docs/project/adr/*.md", "docs/_templates", "docs/_static/brand",
@@ -136,6 +144,9 @@ include = [
 
 [tool.uv]
 python-preference = "system"
+
+[tool.uv.sources]
+libvt-native = { path = "native/libvt-native" }
 
 [tool.uv.exclude-newer-package]
 ty = false
@@ -275,7 +286,7 @@ addopts = ["--tb=short", "--strict-markers", "-p", "no:sphinx", "-m", "not slow"
 testpaths = ["tests", "README.md", "docs"]
 xfail_strict = true
 markers = [
-  "slow: builds docs or packages, or tests examples and plugins in fresh processes",
+  "slow: builds, fresh test sessions and exhaustive engine comparisons",
   "documentation: executable documentation",
   "ghostty: differential tests against compiled libghostty-vt 1.0 shared library",
   "integration: native integration",

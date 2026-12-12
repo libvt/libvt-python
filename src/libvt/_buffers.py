@@ -11,3 +11,13 @@ def wire_bytes(data: abc.Buffer, /) -> bytes:
         return data
     with memoryview(data) as view:
         return view.tobytes()
+
+
+def accepted_prefix(count: int | None, offered: int) -> int:
+    """Normalize buffered and counted byte-writer results."""
+    if count is None:
+        return offered
+    if type(count) is not int or not 0 <= count <= offered:
+        msg = "byte writer returned an invalid accepted prefix length"
+        raise ValueError(msg)
+    return count

@@ -26,6 +26,10 @@ Authorize one host decision with :class:`~libvt.config.Policy`. Answering the re
    >>> request.selection, term.take_replies()
    ('c', b'\x1b]52;c;T0s=\x1b\\')
 
+For a MIME request, inspect :attr:`~libvt.events.ClipboardRead.mime_types`
+and :attr:`~libvt.events.ClipboardRead.request_id` before disclosing text.
+The :doc:`consent example </topics/callbacks>` declines one request and checks the wire.
+
 .. example-for:: events/clipboardwrite
 
 With clipboard delivery enabled, decode the guest's base64 payload for the host application.

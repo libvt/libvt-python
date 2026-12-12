@@ -298,6 +298,7 @@ def test_visible_guide_blocks_run_in_a_fresh_namespace(reference_site: Path) -> 
         *(reference_site / route / "index.html" for route in page_examples),
         *(reference_site / route / "index.html" for route in member_examples),
         reference_site / "api/frames/index.html",
+        reference_site / "api/surface/index.html",
         reference_site / "api/module-paths/index.html",
         reference_site / "api/index.html",
         reference_site / "api/style/rgb/index.html",
@@ -322,6 +323,7 @@ def test_visible_guide_blocks_run_in_a_fresh_namespace(reference_site: Path) -> 
                 assert outcome.failed == 0, route
                 examples[route] = examples.get(route, 0) + 1
     assert authored <= examples.keys() | executable_files
+    assert examples["api/surface"] >= 2
     for name in ("buffers", "callbacks", "coordinates", "input", "shell"):
         assert examples[f"topics/{name}"] >= 1
     for route, members in member_examples.items():
@@ -646,6 +648,12 @@ def test_optional_modules_keep_canonical_and_earlier_targets(
 
     owners = inventory.data["py:module"]
     assert _public_modules() <= owners.keys()
+    from libvt import accelerator
+
+    for entries in inventory.data.values():
+        for name in entries:
+            if name.startswith("libvt.accelerator."):
+                assert name.split(".")[2] in accelerator.__all__, name
     for canonical, previous, symbol, role in (
         ("libvt.contrib.pytest", "libvt.pytest_plugin", "vt_factory", "py:fixture"),
         ("libvt.contrib.accelerator", "libvt.accelerator", "select", "py:function"),
@@ -828,13 +836,24 @@ def test_fixture_examples_run_from_the_displayed_imports(
         example = tree.select_one("article .libvt-pytest-example")
         if example is None:
             continue
+        if source.parent.name in {"asyncprocessfactory", "ptyfactory"}:
+            assert tree.select_one('article dt[id$=".__call__"]'), source
+        if source.parent.name == "vt-tmux":
+            signature = one(tree, "article dt.sig").get_text(strip=True)
+            assert "→TmuxServer" in signature, signature
+        assert not tree.select("article dl.py.fixture div.highlight pre"), source
         code = "\n\n".join(
             pre.get_text() for pre in example.select("div.highlight pre")
         )
         dst = tmp_path / ("test_" + source.parent.name.replace("-", "_") + ".py")
         dst.write_text(code + "\n", encoding="utf-8")
         collected.append(dst)
-    assert len(collected) == 10
+    assert len(collected) == 15
+    import shutil
+
+    expected = len(collected) - (2 if os.name == "nt" else 0)
+    if not shutil.which("tmux"):
+        expected -= 2
     args = [sys.executable, "-I", "-m", "pytest", "-q", "--disable-warnings"]
     env = {
         k: v
@@ -846,7 +865,7 @@ def test_fixture_examples_run_from_the_displayed_imports(
             [*args, *flags], cwd=tmp_path, capture_output=True, env=env, check=False
         )
         assert run.returncode == 0, (run.stdout, run.stderr)
-        assert (b"8 passed" if os.name == "nt" else b"10 passed") in run.stdout
+        assert f"{expected} passed".encode() in run.stdout, run.stdout
     (snapshot,) = tmp_path.rglob("*.ambr")
     assert "界OK" in snapshot.read_text(encoding="utf-8")
     changed = tmp_path / "test_vt_snapshot.py"
@@ -857,6 +876,55 @@ def test_fixture_examples_run_from_the_displayed_imports(
         [*args, changed.name], cwd=tmp_path, capture_output=True, env=env, check=False
     )
     assert red.returncode == 1 and b"1 failed" in red.stdout
+
+
+def test_snapshot_guides_route_to_the_downloaded_pytest_case(
+    reference_site: Path, tmp_path: Path
+) -> None:
+    """Follow the snapshot task from either guide and run the supplied file."""
+    fixture_route = "api/syrupy/vt-snapshot"
+    fragment = "save-a-snapshot-with-pytest"
+    for route in ("quickstart", "examples/testing/syrupy-snapshots"):
+        path = reference_site / route / "index.html"
+        guide = BeautifulSoup(path.read_bytes(), "html.parser")
+        link = guide.select_one(f'article a[href$="{fixture_route}/#{fragment}"]')
+        assert link is not None, route
+
+    directory = reference_site / fixture_route
+    page = BeautifulSoup((directory / "index.html").read_bytes(), "html.parser")
+    assert page.select_one(f"article #{fragment}") is not None
+    download = page.select_one('article a.download[href$="/fixture_usage.py"]')
+    assert download is not None
+    href = download["href"]
+    assert isinstance(href, str)
+    fixture = tmp_path / "fixture_usage.py"
+    fixture.write_bytes((directory / href).read_bytes())
+    target = f"{fixture.name}::test_saved_snapshot"
+    advertised = page.select_one("article .highlight-console pre")
+    assert advertised is not None
+    assert advertised.get_text().strip().splitlines() == [
+        f"$ python -m pytest {target} --snapshot-update",
+        f"$ python -m pytest {target}",
+    ]
+
+    command = [sys.executable, "-I", "-m", "pytest", "-q", target]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"PYTEST_ADDOPTS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"}
+    }
+    for options in (["--snapshot-update"], []):
+        result = subprocess.run(
+            [*command, *options],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0 and b"1 passed" in result.stdout, result.stdout
+    assert "界OK" in (tmp_path / "__snapshots__/fixture_usage.ambr").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_live_tmux_reference_uses_the_downloaded_client(

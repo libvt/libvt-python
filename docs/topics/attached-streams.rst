@@ -52,6 +52,12 @@ draining. :meth:`~libvt.aio.AsyncReadSession.wait_closed` includes the final
 write and owned-writer cleanup. An explicit close can abandon queued input.
 :exc:`~libvt.errors.BackendError` carries the transport exception and capture.
 
+A byte writer may return the length of the prefix accepted by ``write()``.
+Both attached stream APIs call ``drain()`` before submitting the unwritten
+suffix. An asyncio writer returning ``None`` accepts all offered bytes.
+:class:`~libvt.testing.ScriptedTransport` lets a test grant individual write
+credits or refuse a resize while the process session keeps reading output.
+
 Continue an existing terminal one read at a time
 ------------------------------------------------
 

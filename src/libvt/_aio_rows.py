@@ -9,6 +9,8 @@ import typing as t
 from collections import abc
 
 from . import session
+from ._buffers import accepted_prefix
+from ._clipboard import Decision
 from .events import ClipboardRead
 from .terminal import HoldToken
 
@@ -24,8 +26,8 @@ class Reader(t.Protocol):
 class Writer(t.Protocol):
     """An attached connection's write, drain and close operations."""
 
-    def write(self, data: bytes) -> object:
-        """Admit bytes to the transport."""
+    def write(self, data: bytes) -> int | None:
+        """Return the accepted prefix length, or None after accepting all bytes."""
         ...
 
     async def drain(self) -> None:
@@ -39,6 +41,23 @@ class Writer(t.Protocol):
     async def wait_closed(self) -> None:
         """Wait until connection close finishes."""
         ...
+
+
+class ByteWrite:
+    """Track accepted prefixes across drain calls on an attached byte writer."""
+
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+        self.offset = self.accepted = 0
+        self.window = len(payload)
+
+    def offer(self, writer: Writer) -> None:
+        end = min(len(self.payload), self.offset + self.window)
+        offered = self.payload[self.offset : end]
+        n = accepted_prefix(writer.write(offered), len(offered))
+        self.offset += n
+        self.accepted = n
+        self.window = max(1, 2 * n if n == len(offered) else n)
 
 
 class AsyncRows(session.Session):
@@ -89,7 +108,7 @@ class AsyncRows(session.Session):
         if self._close_failed is not None:
             self._close_failed()
 
-    def _answer(self, request: ClipboardRead, text: str | None) -> None:
+    def _answer(self, request: ClipboardRead, text: Decision) -> None:
         with self._cv:
             self._check_request(request)
         loop = self._read_loop

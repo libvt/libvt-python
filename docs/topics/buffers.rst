@@ -47,6 +47,18 @@ remembers the selected value of each mode. XTRESTORE uses that value for
 a saved mode. :class:`~libvt.config.ScreenBehavior` selects profile-specific
 alternate-screen, margin and reset behavior.
 
+The standard mode numbers come from :class:`~libvt.modes.AnsiMode`.
+Set insert mode with ``CSI 4 h``. A private query for 10004 reports zero
+(unrecognized), even while the frame records standard insert mode as 10004.
+
+>>> from libvt import Terminal
+>>> term = Terminal(rows=1, cols=6)
+>>> term.feed(b"\x1b[4h\x1b[?10004l\x1b[4$p\x1b[?10004$p")
+>>> term.take_replies()
+b'\x1b[4;1$y\x1b[?10004;0$y'
+>>> 10004 in term.frame.modes
+True
+
 Narrow a primary buffer
 -----------------------
 

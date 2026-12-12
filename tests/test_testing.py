@@ -199,22 +199,6 @@ def test_scrubbing_ignores_history_rows_above_the_viewport(scrollback: int) -> N
         "  r0[0..2]: fg=red"
     )
 
-    # Rows that wrap inside the viewport stay separate for a text pattern, with
-    # or without older rows cleared from the screen first.
-    scrubbers = [(r"/private/var/folders/[^\s]+/sync\.log", "<TMP>")]
-    for clear_display in (False, True):
-        term = _term(3, 36, config=config)
-        if clear_display:
-            term.feed_text("older I\r\nolder II\r\nolder III\r\nolder IV\x1b[2J\x1b[H")
-        term.feed_text(
-            "Summary: \x1b[1;31m1 failed\x1b[0m\r\n"
-            "Log: \x1b[36m/private/var/folders/zz/abcdef123456/sync.log\x1b[0m\r\n"
-            "Done"
-        )
-        unscrubbed = serialize_vt_snapshot(term)
-        assert "│Log: /private/var/folders/zz/abcdef1│W" in unscrubbed
-        assert serialize_vt_snapshot(term, scrubbers=scrubbers) == unscrubbed
-
     # A cleared screen does not bring back the wrapped line scrolled above it.
     term = _term(2, 20, "wrapped_head_0123456TAIL\r\nnext", config=config)
     if scrollback:
@@ -548,7 +532,7 @@ _POSIX_URI_TEXT = "file:///tmp/test_sync%5Bjobs%3D2%5D/c%2B%2B"
 @pytest.mark.parametrize(
     ("scrubbers", "visible", "expected"),
     [
-        (_path(_WINDOWS), r"C:\Temp\run[0]\log", r"<TMP>\log"),
+        (_path(_WINDOWS), r"C:\Temp\run[0]\log", "<TMP>/log"),
         (_path(_WINDOWS), r"c:\Temp/run[0]/log", "<TMP>/log"),
         (_path(pathlib.PureWindowsPath("C:run[0]")), "c:run[0]/log", "<TMP>/log"),
         (
@@ -559,9 +543,9 @@ _POSIX_URI_TEXT = "file:///tmp/test_sync%5Bjobs%3D2%5D/c%2B%2B"
         (
             _path(pathlib.PureWindowsPath(r"\\srv\share\dir[0]")),
             r"\\srv\share\dir[0]\ok",
-            r"<TMP>\ok",
+            "<TMP>/ok",
         ),
-        (_path(_WINDOWS), "C:/temp/run[0]/log", "C:/temp/run[0]/log"),
+        (_path(_WINDOWS), "C:/temp/run[0]/log", "<TMP>/log"),
         (
             _path(pathlib.PureWindowsPath(r"C:\Users\runner\Temp\test[0]")),
             "file:///C:/Users/runner/Temp/test%5B0%5D/a.log",

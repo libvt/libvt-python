@@ -107,7 +107,9 @@ class PtyOptions(t.TypedDict, total=False):
 
 def _payload_cost(value: object) -> int:
     if isinstance(value, ClipboardRead):
-        return _payload_cost(value.selection)
+        return _payload_cost(
+            value._mime if value._mime is not None else value.selection
+        )
     if isinstance(value, str):
         return len(value.encode("utf-8", "surrogatepass"))
     if isinstance(value, bytes):
@@ -332,6 +334,7 @@ class PtySession:
                 info,
                 session.Source("posix-master", info.name, None),
                 sync_timeout,
+                input_discipline=channel.admit_input,
             )
         owner._input_limit = maximum
         self._bind(owner, events, high, maximum)

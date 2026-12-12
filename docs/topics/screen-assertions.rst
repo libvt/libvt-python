@@ -18,6 +18,28 @@ Assert a wrapped row
 ``W`` marks a soft-wrapped row. A wide glyph in the interior occupies two
 columns. Borders drawn by the application remain ordinary interior cells.
 
+Compare two captured frames
+---------------------------
+
+In pytest, use ``assert before == after`` to compare two frames, regions
+or goldens. The failure names the first differing cells by row and
+column. It includes their styles and a boxed diff. A change outside the
+cells, such as a new title, appears by field name.
+
+>>> from libvt import Terminal
+>>> term = Terminal(rows=1, cols=6)
+>>> term.feed(b"ready")
+>>> before = term.frame
+>>> term.feed(b"\r\x1b[31mready")
+>>> before.lines == term.frame.lines
+True
+>>> before == term.frame
+False
+
+To compare only the text, pass the expected rows to
+:func:`~libvt.testing.assert_screen`. To check a saved reference, see
+:doc:`visual-snapshots`.
+
 Read the first difference
 -------------------------
 
@@ -25,3 +47,17 @@ Read the first difference
 * An invalid expected box raises ``ValueError`` for its border or width.
 * :func:`~libvt.testing.format_screen_box` renders a retained frame, including its wrap markers.
 * :func:`~libvt.testing.golden` also captures styles and hyperlinks. Its mask preserves the display width of each matched glyph.
+
+An existing glyph keeps its stored columns when later input changes
+grapheme mode. A mismatch after that glyph still points to the changed cell.
+
+>>> from libvt import Terminal
+>>> from libvt.errors import ScreenMismatch
+>>> from libvt.testing import assert_screen
+>>> term = Terminal(rows=1, cols=8)
+>>> term.feed_text("\x1b[?2027h👩‍🔧X\x1b[?2027l")
+>>> try:
+...     assert_screen(term.frame, ["👩‍🔧Y"])
+... except ScreenMismatch as error:
+...     print(str(error).splitlines()[2])
+First difference at row 0, column 2: expected 'Y', actual 'X'
