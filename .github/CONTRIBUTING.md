@@ -156,6 +156,47 @@ Run the suite continuously during development:
 $ uv run ptw .
 ```
 
+### The native engine
+
+With the optional `libvt-native` distribution installed, the engine tests run
+without further setup. They find the engine the way automatic activation does;
+`LIBVT_NATIVE_ENGINE`, set to a built `_vtengine` shared object, overrides it.
+Without an engine they skip, each with the reason `no native engine installed`.
+
+`tests/test_implementation_contract.py` replays a stream corpus under
+`LIBVT_IMPLEMENTATION=python` and `native` in two fresh interpreters, once per
+read schedule (whole, 1, 2, 7, 64 and 4,096 bytes, seeded random sizes, and a
+fixture's own split). It requires equal observation records and, for every
+stream that starts with text, bytes applied by the engine. It records the
+engine's share of each schedule. The default suite skips this replay. Run
+it once, without `xdist`, so that workers do not repeat the entire corpus.
+
+```console
+$ uv run --extra native pytest -m slow tests/test_implementation_contract.py
+```
+
+To exercise style table rollover and long-lived frames separately, run
+
+```console
+$ uv run --extra native pytest -m slow tests/test_native_engine.py
+```
+
+Run the default suite under `python`, `auto` and `native`, and list every
+test that skipped for lack of an engine:
+
+```console
+$ just test-implementations
+```
+
+Print the engine's share of each read schedule:
+
+```console
+$ just engine-share
+```
+
+Point `LIBVT_PYTHON` at another interpreter, for example one with a locally
+built engine, to run either recipe against it.
+
 ## Documentation
 
 Build once:

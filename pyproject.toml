@@ -286,7 +286,7 @@ addopts = ["--tb=short", "--strict-markers", "-p", "no:sphinx", "-m", "not slow"
 testpaths = ["tests", "README.md", "docs"]
 xfail_strict = true
 markers = [
-  "slow: builds docs or packages, or tests examples and plugins in fresh processes",
+  "slow: builds, fresh test sessions and exhaustive engine comparisons",
   "documentation: executable documentation",
   "ghostty: differential tests against compiled libghostty-vt 1.0 shared library",
   "integration: native integration",

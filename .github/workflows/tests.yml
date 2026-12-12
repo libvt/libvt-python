@@ -76,6 +76,8 @@ jobs:
         env:
           LIBVT_IMPLEMENTATION: native
         run: uv run --no-sync pytest -n 2
+      - name: Compare Python and native observations across all read sizes
+        run: uv run --no-sync pytest -m slow tests/test_implementation_contract.py
       - name: Rebuild and install both wheels from the source distribution
         run: uv run --no-sync pytest -m slow tests/test_libvt.py
 

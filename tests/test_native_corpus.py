@@ -1,7 +1,7 @@
 """Replay reads, resizes, retained rows and checkpoints on both engines.
 
-Each step must produce the same observations in Python and in the optional
-engine selected by ``LIBVT_NATIVE_ENGINE``.
+Each step must produce the same observations in Python and in the engine
+installed with ``libvt-native`` or selected by ``LIBVT_NATIVE_ENGINE``.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import pytest
 
 import libvt as vt
 from libvt.frame import Row
+from tests.implementation_contract import NO_ENGINE
 from tests.test_native_engine import (
     LIBRARY,
     cells,
@@ -21,9 +22,7 @@ from tests.test_native_engine import (
     pair_aligned,
 )
 
-pytestmark = pytest.mark.skipif(
-    LIBRARY is None, reason="LIBVT_NATIVE_ENGINE is not set"
-)
+pytestmark = pytest.mark.skipif(LIBRARY is None, reason=NO_ENGINE)
 
 CASES: list[dict[str, Any]] = json.loads(
     (Path(__file__).parent / "data" / "native_flavor_cases.json").read_text()
@@ -31,7 +30,7 @@ CASES: list[dict[str, Any]] = json.loads(
 
 
 def label(case: dict[str, Any]) -> str:
-    """Name a case by its flavor, seed and index."""
+    """Name a case by its flavor, seed and index in the review's generator."""
     return f"{case['flavor']}-{case['seed']}-{case['idx']}"
 
 

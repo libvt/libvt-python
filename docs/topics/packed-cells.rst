@@ -142,3 +142,62 @@ RGB colour heavily.
    >>> term.feed(b" world")
    >>> term.frame.lines
    ('hello wo', 'rld')
+
+How read size changes the engine's share
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The engine applies a read up to the first sequence it does not own. Python finishes
+the read from there, and the engine takes it up again only at a point where at least
+64 bytes for each row of the terminal remain and what follows is something the engine
+owns. A read that ends before the next unowned sequence loses nothing after it, so the
+same bytes in smaller reads leave less to Python. The frame, history, cursor, replies
+and checkpoint are the same for every split; only the share, and with it the speed,
+moves.
+
+The contract suite replays 60 streams, 40,065 bytes in all, under seven splits and
+records the share of bytes the engine applied. On CPython 3.15 on aarch64:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Split of every stream
+     - Share applied by the engine
+   * - one read
+     - 56.1%
+   * - 1 byte per read
+     - 90.0%
+   * - 2 bytes per read
+     - 89.4%
+   * - 7 bytes per read
+     - 87.9%
+   * - 64 bytes per read
+     - 79.5%
+   * - 4,096 bytes per read
+     - 65.9%
+   * - seeded random sizes
+     - 62.2%
+
+One stream moves far more than the total. An 11 KB stream that scatters line edits,
+reverse index and the alternate screen through coloured text is 0.3% native as one
+read and 96% native as one-byte reads. A recorded case that opens with the alternate
+screen and a held update goes from 8% to 83%, and a stream that switches character
+sets from 28% to 71%. A stream that opens with insert mode stays in Python under
+every split.
+
+This dependence is accepted for now. The engine's table of handled sequences and its
+re-entry rule are speed work that comes after the features, so the suite does not
+fail on a low share. It fails on a different record, and on a native run that applies
+no byte of a stream that begins with ordinary text or a colour change.
+
+Print the shares on your machine with:
+
+.. code-block:: console
+
+   $ just engine-share
+
+Run the whole public suite under ``python``, ``auto`` and ``native``, and list every
+test that skipped because no engine is installed, with:
+
+.. code-block:: console
+
+   $ just test-implementations

@@ -1,6 +1,7 @@
 """The native engine applies OSC 8 hyperlinks itself, exactly as the pure path does.
 
-Set LIBVT_NATIVE_ENGINE to a built ``_vtengine`` shared object to run these checks.
+These checks run when libvt-native is installed or LIBVT_NATIVE_ENGINE names a built
+``_vtengine`` shared object.
 Every case feeds one stream to a pure terminal and an engine terminal, compares the
 published cells (hyperlinks by value and by object sharing), history, charge and
 serial, and then asserts that the engine applied the linked bytes itself: no OSC hand
@@ -11,7 +12,6 @@ from __future__ import annotations
 
 import gc
 import itertools
-import os
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -20,14 +20,16 @@ import libvt as vt
 import libvt.terminal as terminal_module
 from libvt.contrib import _native_engine
 from libvt.observation import frame_bytes
+from tests.implementation_contract import (
+    NO_ENGINE,
+    engine_library,
+)
 
 if TYPE_CHECKING:
     from libvt.contrib._native_engine import NativeBinding
 
-LIBRARY = os.environ.get("LIBVT_NATIVE_ENGINE")
-pytestmark = pytest.mark.skipif(
-    LIBRARY is None, reason="LIBVT_NATIVE_ENGINE is not set"
-)
+LIBRARY = engine_library()
+pytestmark = pytest.mark.skipif(LIBRARY is None, reason=NO_ENGINE)
 STRATEGIES = pytest.mark.parametrize("strategy", ["cow", "copy"])
 A, B = b"\x1b]8;;http://a.test/x\x07", b"\x1b]8;;http://b.test/y\x1b\\"
 OFF = b"\x1b]8;;\x07"

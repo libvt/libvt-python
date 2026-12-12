@@ -1,7 +1,9 @@
 """The optional native engine keeps every published observation exact.
 
-Set LIBVT_NATIVE_ENGINE to a built ``_vtengine`` shared object to run these checks.
-Without it the module is skipped, so the compiler-free suite is unchanged.
+These checks run when the ``libvt-native`` distribution is installed, using the engine
+automatic activation finds, or when LIBVT_NATIVE_ENGINE names a built ``_vtengine``
+shared object, which takes precedence. With neither the module is skipped, so the
+compiler-free suite is unchanged.
 """
 
 from __future__ import annotations
@@ -24,14 +26,16 @@ from libvt.errors import ObservationGap
 from libvt.frame import Position
 from libvt.observation import Observer, frame_bytes
 from libvt.style import Style
+from tests.implementation_contract import (
+    NO_ENGINE,
+    engine_library,
+)
 
 if TYPE_CHECKING:
     from libvt.contrib._native_engine import NativeBinding
 
-LIBRARY = os.environ.get("LIBVT_NATIVE_ENGINE")
-pytestmark = pytest.mark.skipif(
-    LIBRARY is None, reason="LIBVT_NATIVE_ENGINE is not set"
-)
+LIBRARY = engine_library()
+pytestmark = pytest.mark.skipif(LIBRARY is None, reason=NO_ENGINE)
 
 BEGIN, END = b"\x1b[?2026h", b"\x1b[?2026l"
 
@@ -2238,6 +2242,10 @@ def test_a_load_refused_for_the_pen_style_releases_each_row_reference_once(
         text=True,
         check=False,
         timeout=60,
-        env={**os.environ, "LIBVT_IMPLEMENTATION": "python"},
+        env={
+            **os.environ,
+            "LIBVT_IMPLEMENTATION": "python",
+            "LIBVT_NATIVE_ENGINE": str(LIBRARY),
+        },
     )
     assert done.returncode == 0, (done.returncode, done.stderr[-400:])
