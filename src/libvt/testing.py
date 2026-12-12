@@ -12,20 +12,29 @@ import types
 import unicodedata
 from collections import abc
 from dataclasses import dataclass
-from itertools import zip_longest
+from typing import Literal
 
 from . import _scripted, recorder as _recorder
 from ._presentation import ScrubberSpec, _Rule, compile_rules, prepare
-from ._visual_diff import column_lengths, format_vt_diff_lines, golden_column_lengths
+from ._visual_diff import (
+    _canonical_golden_gaps,
+    column_lengths,
+    format_vt_diff_lines,
+    golden_column_lengths,
+)
+from .config import UnicodeBehavior
 from .errors import ScreenMismatch
 from .frame import Frame, FrameSource, Region, Row, Run, _display_glyph
 from .style import AnsiColor, Color, Indexed
-from .unicode import graphemes, width
+from .unicode import graphemes, joins, width
 
 format_flight_recorder = _recorder.format_flight_recorder
 ScriptedTransport = _scripted.ScriptedTransport
 
 type Actual = Region | FrameSource
+type _EarlierGolden = Literal[
+    "before-padding", "before-underline", "before-gaps", "with-gaps"
+]
 type CursorExpectation = tuple[int, int] | types.EllipsisType | None
 
 
@@ -89,7 +98,11 @@ def _assertion_point(actual: Actual) -> tuple[Region, dict[int, int | None]]:
 
 
 def _check_cursor(
-    actual: Region, expected: CursorExpectation, ends: dict[int, int | None]
+    actual: Region,
+    expected: CursorExpectation,
+    ends: dict[int, int | None],
+    *,
+    captured: Region,
 ) -> None:
     if expected is ...:
         return
@@ -99,33 +112,70 @@ def _check_cursor(
     if current != expected:
         position = tuple(current) if current is not None else None
         msg = f"Cursor differs: expected {expected!r}, actual {position!r}"
-        raise ScreenMismatch(msg, actual=actual, _journal_ends=ends)
+        raise ScreenMismatch(msg, actual=captured, _journal_ends=ends)
+
+
+def _expected_glyph(
+    text: str, offset: int, stored: str, following: str, *, clustered: bool
+) -> str:
+    if stored and text.startswith(stored, offset):
+        end = offset + len(stored)
+        # A stored boundary can divide a cluster in the current mode.
+        if (
+            end == len(text)
+            or not joins(stored, text[end], clustered)
+            or (following and joins(stored, following, clustered))
+        ):
+            return stored
+    elif (
+        not clustered
+        and len(stored) > 1
+        and len(graphemes(stored, clustered=False)) > 1
+    ):
+        clustered = True
+
+    end = offset + 1
+    while end < len(text):
+        prefix = text[offset:end]
+        if not joins(prefix, text[end], clustered) or (
+            not clustered and not width(prefix)
+        ):
+            break
+        end += 1
+    return text[offset:end]
 
 
 def _text_mismatch(row: Row, y: int, wanted: str, clustered: bool) -> str:
-    expected = graphemes(wanted, clustered=clustered)
+    observed = row.text
     stop = row.text_used
     if stop and row[stop - 1].role == "spacer":
         stop -= 1
-    leads = (
-        (col, c.text)
-        for col, c in enumerate(row.cells[:stop])
-        if c.text and c.role != "spacer"
-    )
-    for need, found in zip_longest(expected, leads):
-        col, got = found if found is not None else (stop, None)
+    offset = 0
+    changed = stop
+    for col, cell in enumerate(row.cells[:stop]):
+        got = cell.text
+        if not got or cell.role == "spacer":
+            continue
+        end = offset + len(got)
+        need = _expected_glyph(
+            wanted, offset, got, observed[end : end + 1], clustered=clustered
+        )
         if need != got:
-            left = repr(need) if need is not None else "padding"
-            right = (
-                repr(got)
-                if got is not None
-                else ("outside the viewport" if col == len(row) else "padding")
-            )
-            return (
-                f"First difference at row {y}, column {col}: "
-                f"expected {left}, actual {right}"
-            )
-    return f"Row {y} has different writing or wrap information"
+            changed = col
+            break
+        offset = end
+    else:
+        got = ""
+        need = _expected_glyph(wanted, offset, got, "", clustered=clustered)
+    if need == got:
+        return f"Row {y} has different writing or wrap information"
+    left = repr(need) if need else "padding"
+    padding = "outside the viewport" if changed == len(row) else "padding"
+    right = repr(got) if got else padding
+    return (
+        f"First difference at row {y}, column {changed}: "
+        f"expected {left}, actual {right}"
+    )
 
 
 def assert_screen(
@@ -159,14 +209,43 @@ def assert_screen(
             detail = _text_mismatch(row, y, want, clustered)
             msg = f"Screen text differs\n\n{detail}\n{format_screen_box(f)}"
             raise ScreenMismatch(msg, actual=f, _journal_ends=ends)
-    _check_cursor(f, cursor, ends)
+    _check_cursor(f, cursor, ends, captured=f)
+
+
+def _box_width(
+    body: str,
+    cells: list[tuple[str, int]],
+    model: UnicodeBehavior,
+    *,
+    clustered: bool,
+) -> tuple[int, int | None]:
+    physical = offset = 0
+    changed = None
+    while offset < len(body):
+        stored, columns = cells[physical] if physical < len(cells) else ("", 0)
+        after = physical + columns
+        following = cells[after][0][:1] if after < len(cells) else ""
+        glyph = _expected_glyph(body, offset, stored, following, clustered=clustered)
+        offset += len(glyph)
+        if stored == glyph:
+            physical = after
+        else:
+            if changed is None:
+                changed = physical
+            physical += width(glyph, model)
+    return physical, changed
 
 
 def assert_box(
-    actual: Actual, expected: str, *, cursor: CursorExpectation = ...
+    actual: Actual,
+    expected: str,
+    *,
+    cursor: CursorExpectation = ...,
+    scrubbers: abc.Sequence[ScrubberSpec] = (),
 ) -> None:
     """Compare a boxed display-column expectation with literal interior cells."""
-    f, ends = _assertion_point(actual)
+    captured, ends = _assertion_point(actual)
+    f = _prepared(captured, None, compile_rules(scrubbers))
     diagram = textwrap.dedent(expected).removeprefix("\n").removesuffix("\n")
     lines = diagram.split("\n")
     top = re.fullmatch(r"┌(─+)┐", lines[0])
@@ -177,52 +256,51 @@ def assert_box(
     clustered = (
         2027 in f.modes if isinstance(f, Frame) else f._width_model.grapheme_clustering
     )
-    rows: list[tuple[str, bool]] = []
+    rows: list[tuple[str, str, bool, int | None]] = []
     for i, line in enumerate(lines[1:-1]):
         match = re.fullmatch(r"│(.*)│([W↪↩])?", line)
         if not match:
             msg = f"box row {i} requires left and right borders"
             raise ValueError(msg)
         body = match[1]
-        # Equal cell content can have stored widths from an earlier Unicode mode.
-        if i >= f.rows or cols != f.cols or body != f[i].display_text:
-            physical = 0
-            for glyph in graphemes(body, clustered=clustered):
-                cell = f[i, physical] if i < f.rows and physical < f.cols else None
-                physical += (
-                    cell.width
-                    if cell and cell.text == glyph
-                    else width(glyph, f._width_model)
-                )
+        row = f[i] if i < f.rows else None
+        observed = row.display_text if row is not None else ""
+        changed = None
+        if row is None or cols != f.cols or body != observed:
+            cells = (
+                [
+                    (" " if cell.role == "spacer" else cell.text, cell.width or 1)
+                    for cell in row
+                ]
+                if row is not None
+                else []
+            )
+            physical, changed = _box_width(
+                body, cells, f._width_model, clustered=clustered
+            )
             if physical != cols:
                 msg = f"box row {i} occupies {physical} columns, border spans {cols}"
                 raise ValueError(msg)
-        rows.append((body, bool(match[2])))
+        rows.append((body, observed, bool(match[2]), changed))
     if len(rows) != f.rows or cols != f.cols:
         msg = (
             f"expected {len(rows)} rows by {cols} columns, "
             f"observed {f.rows} by {f.cols}"
         )
-        raise ScreenMismatch(msg, actual=f, _journal_ends=ends)
-    for i, (body, wrapped) in enumerate(rows):
+        raise ScreenMismatch(msg, actual=captured, _journal_ends=ends)
+    for i, (body, observed, wrapped, changed) in enumerate(rows):
         row = f[i]
-        if row.display_text != body:
-            col = 0
-            for a, b in zip(graphemes(body), graphemes(row.display_text), strict=False):
-                if a != b:
-                    break
-                col += (
-                    row.cells[col].width if col < f.cols else width(a, f._width_model)
-                )
+        if observed != body:
+            col = changed if changed is not None else cols
             msg = (
                 f"cell ({i}, {col}) expected {body!r}, "
-                f"observed {row.display_text!r}\n{golden(f).serialize()}"
+                f"observed {observed!r}\n{golden(f).serialize()}"
             )
-            raise ScreenMismatch(msg, actual=f, _journal_ends=ends)
+            raise ScreenMismatch(msg, actual=captured, _journal_ends=ends)
         if row.wrapped != wrapped:
             msg = f"row {i} wrap expected {wrapped}, observed {row.wrapped}"
-            raise ScreenMismatch(msg, actual=f, _journal_ends=ends)
-    _check_cursor(f, cursor, ends)
+            raise ScreenMismatch(msg, actual=captured, _journal_ends=ends)
+    _check_cursor(f, cursor, ends, captured=captured)
 
 
 def _color(c: Color) -> str:
@@ -241,6 +319,12 @@ class Golden:
 
     presentation: str
 
+    def __post_init__(self) -> None:
+        """Normalize older snapshots that explicitly record written intervals."""
+        object.__setattr__(
+            self, "presentation", _canonical_golden_gaps(self.presentation)
+        )
+
     def serialize(self) -> str:
         """Return the canonical text used by snapshot comparisons."""
         return self.presentation
@@ -250,27 +334,34 @@ def golden(
     actual: Actual,
     *,
     mask: abc.Iterable[re.Pattern[str]] = (),
+    scrubbers: abc.Sequence[ScrubberSpec] = (),
     include_cursor: bool = True,
     colors: str = "tokens",
 ) -> Golden:
     """Capture styled cells with optional display masks and cursor metadata."""
-    return _golden(_one(actual), tuple(mask), include_cursor, colors)
+    return _golden(
+        _prepared(actual, None, compile_rules(scrubbers)),
+        tuple(mask),
+        include_cursor,
+        colors,
+    )
 
 
 def _golden(
     f: Region,
-    masks: tuple[re.Pattern[str], ...],
-    include_cursor: bool,
-    colors: str,
+    masks: tuple[re.Pattern[str], ...] = (),
+    include_cursor: bool = True,
+    colors: str = "tokens",
     *,
     fill_spacers: bool = True,
-    legacy: bool = False,
+    include_styles: bool = True,
+    include_cursor_shape: bool = True,
+    _recording_v1: _EarlierGolden | None = None,
 ) -> Golden:
     if colors not in ("tokens", "resolved"):
         msg = "unknown color representation"
         raise ValueError(msg)
-    version = 1 if legacy else 2
-    lines = [f"libvt-frame {version} {f.rows}x{f.cols}", "┌" + "─" * f.cols + "┐"]
+    lines = [f"libvt-frame 2 {f.rows}x{f.cols}", "┌" + "─" * f.cols + "┐"]
     details = []
     maps = {}
     for y, row in enumerate(f.grid):
@@ -299,8 +390,10 @@ def _golden(
             maps[y] = sizes
         if row.used or row.text_used:
             details.append(f"row {y} used={row.used} written={row.text_used}")
-            if not legacy:
+            if _recording_v1 in (None, "with-gaps"):
                 details.extend(f"unwritten {y},{a}:{b}" for a, b in gaps)
+        if not include_styles:
+            continue
         for run in row.runs:
             s = run.style
             flags = [
@@ -326,18 +419,45 @@ def _golden(
                     )
                 )
             if colors == "resolved":
-                attrs.extend(_color(c) for c in f.appearance.colors(row[run.start]))
+                fg, bg = f.appearance.colors(row[run.start])
+                attrs.extend((_color(fg), _color(bg)))
+                if (
+                    _recording_v1 in (None, "with-gaps", "before-gaps")
+                    and s.underline
+                    and s.underline_color is not None
+                ):
+                    underline = f.appearance.resolve_rgb(
+                        s.underline_color, default_rgb=fg
+                    )
+                    attrs.append(f"underline-rgb={_color(underline)}")
             if attrs:
                 details.append(f"style {y},{run.start}:{run.stop} " + " ".join(attrs))
+        if (
+            colors == "resolved"
+            and _recording_v1 != "before-padding"
+            and (used := row.used) < f.cols
+        ):
+            _, background = f.appearance.colors(row[used])
+            details.append(f"style {y},{used}:{f.cols} bg={_color(background)}")
     lines.append("└" + "─" * f.cols + "┘")
     if include_cursor:
         c = f.cursor
-        details.append(
-            "cursor absent"
-            if c is None
-            else f"cursor {c.position.row},{c.position.col} {c.shape} "
-            + ("visible" if c.visible else "hidden")
-        )
+        unknown = frozenset() if _recording_v1 else f._unknown_cursor_fields()
+        if "cursor_position" in unknown:
+            details.append("cursor unknown")
+        elif c is None:
+            details.append("cursor absent")
+        else:
+            shape = "unknown-shape" if "cursor_shape" in unknown else c.shape
+            visible = (
+                "unknown-visibility"
+                if "cursor_visible" in unknown
+                else "visible"
+                if c.visible
+                else "hidden"
+            )
+            suffix = f" {shape}" if include_cursor_shape else ""
+            details.append(f"cursor {c.row},{c.col}{suffix} {visible}")
     if maps:
         details.append("columns: " + json.dumps(maps, separators=(",", ":")))
     return Golden("\n".join(lines + details))
@@ -359,10 +479,14 @@ def diff(before: Actual | Golden, after: Actual | Golden) -> str:
 
 
 def format_screen_box(
-    actual: Actual, *, rows: int | None = None, cols: int | None = None
+    actual: Actual,
+    *,
+    rows: int | None = None,
+    cols: int | None = None,
+    scrubbers: abc.Sequence[ScrubberSpec] = (),
 ) -> str:
     """Render published cells in a fixed-width box with physical wrap markers."""
-    view = _one(actual)
+    view = _prepared(actual, None, compile_rules(scrubbers))
     height = view.rows if rows is None else min(view.rows, max(0, rows))
     width_ = view.cols if cols is None else min(view.cols, max(0, cols))
     border = "─" * width_

@@ -454,6 +454,12 @@ class Region:
     _source_at: Position = field(
         default=Position(0, 0), repr=False, compare=False, kw_only=True
     )
+    _cursor_missing: frozenset[str] = field(
+        default=frozenset(), repr=False, kw_only=True
+    )
+
+    def _unknown_cursor_fields(self) -> frozenset[str]:
+        return self._cursor_missing
 
     @property
     def rows(self) -> int:
@@ -595,6 +601,7 @@ class Region:
             _source_revision=self._source_revision,
             _history_start=self._history_start,
             _source_at=Position(self._source_at.row + top, self._source_at.col + left),
+            _cursor_missing=self._unknown_cursor_fields(),
         )
 
     def find_cells(self, text: str, /) -> tuple[CellSpan, ...]:
@@ -746,6 +753,13 @@ class Frame(Region):
     window_name: str | None = field(default=None, kw_only=True)
     _byte_charge: int = field(default=-1, init=False, compare=False, repr=False)
 
+    def _unknown_cursor_fields(self) -> frozenset[str]:
+        return self.fidelity.unavailable & {
+            "cursor_position",
+            "cursor_shape",
+            "cursor_visible",
+        }
+
     @property
     def frame(self) -> Frame:
         """Return this publication to callers accepting a frame source."""
@@ -833,6 +847,7 @@ class Frame(Region):
             _source_revision=self._source_revision,
             _history_start=start if archived else self._history_start,
             _source_at=origin,
+            _cursor_missing=self._unknown_cursor_fields(),
         )
 
     def viewport(self, offset: int = 0) -> Region:

@@ -614,6 +614,15 @@ def test_complete(vt_factory):
     assert (
         first.text == "OK!" and first.cursor is not None and first.cursor.pending_wrap
     )
+    reported = subprocess.run(
+        [sys.executable, "-I", "-m", "libvt", "replay", str(complete)],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert reported.returncode == 0 and reported.stdout == b"OK!\n"
+    assert b"expected 'b', actual 'O'" in reported.stderr
+
     for before, after in ((b"\x1b[31m", b"\x1b[32m"), (b"\x1b[0m", b"\x1b[3G")):
         old = b'"' + base64.b64encode(before) + b'"'
         new = b'"' + base64.b64encode(after) + b'"'
@@ -974,3 +983,28 @@ def test_a_recording_preserves_the_absence_of_a_clipboard_handler(
             replay.checkpoint().restore().frame.lines
             == term.checkpoint().restore().frame.lines
         )
+
+
+@pytest.mark.parametrize("note", [None, "Screen text differs"])
+def test_earlier_sparse_assertion_presentation_can_be_replayed(
+    note: str | None,
+) -> None:
+    """Keep the recorded assertion from the earlier version-one writer usable."""
+    from libvt._failure_replay import AssertionView
+
+    digest = bytes.fromhex(
+        "df0b096985a132500445ef5a6b08ee70ad070732f59eceb510e25f9dc43b1517"
+    )
+    raw = ("published", False, 0, 0, 1, 6, digest)
+    saved = AssertionView.read(raw if note is None else (*raw, note))
+    term = vt.Terminal(rows=1, cols=6)
+    term.feed(b"A\x1b[31m\x1b[4GB\x1b[0m")
+    assert saved.output(term) == ("A  B", 0)
+
+    term = vt.Terminal(rows=1, cols=6)
+    term.feed(b"A  \x1b[31mB\x1b[0m")
+    assert saved.output(term)[1] == 1
+
+    term = vt.Terminal(rows=1, cols=6)
+    term.feed(b"A\x1b[32m\x1b[4GB\x1b[0m")
+    assert saved.output(term)[1] == 1

@@ -14,8 +14,9 @@ Save and reopen the mismatch
    $ python -m libvt replay PATH
 
 Pytest exits with status 1 and prints the path to a ``.vtr`` recording.
-Use that path for ``PATH``. Replay prints the recorded row and exits with
-status 0. The space after ``X`` is the extra cell that failed the assertion.
+Use that path for ``PATH``. Replay writes the recorded row to stdout and
+the original mismatch to stderr. It exits with status 0 when it reproduces
+the captured display. The space after ``X`` is the cell that failed the assertion.
 
 Interpret the evidence
 ----------------------

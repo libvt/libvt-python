@@ -61,6 +61,7 @@ _DERIVED_FIELDS = frozenset(
         "_history_start",
         "_source_revision",
         "_source_at",
+        "_cursor_missing",
         "_byte_charge",
         "_crop_origin",
         "_scope",
@@ -1106,7 +1107,7 @@ class Recording:
             actions,
             marks,
             self._initial is not None,
-            AssertionView.capture(target),
+            AssertionView.capture(target, str(error)),
         )
 
     @classmethod
@@ -1177,17 +1178,20 @@ class Recording:
         r._budget = limits.max_checkpoint_bytes
         return r
 
-    def _replay_output(self, to: str | None, chunk_size: int | None) -> tuple[str, int]:
+    def _replay_output(
+        self, to: str | None, chunk_size: int | None
+    ) -> tuple[str, int, str | None]:
         from ._failure_replay import AssertionView, UnavailableView
 
         if to is None and not self.complete:
             if isinstance(self._assertion, UnavailableView):
-                return self._assertion.output(), 1
-            return "Replay unavailable: requested interval was lost", 1
+                return self._assertion.output(), 1, None
+            return "Replay unavailable: requested interval was lost", 1, None
         terminal = self.replay(to=to, chunk_size=chunk_size)
         if to is None and isinstance(self._assertion, AssertionView):
-            return self._assertion.output(terminal)
-        return terminal.frame.text, 0
+            output, status = self._assertion.output(terminal)
+            return output, status, self._assertion.diagnostic if status == 0 else None
+        return terminal.frame.text, 0, None
 
     def replay(
         self, *, to: str | None = None, chunk_size: int | None = None

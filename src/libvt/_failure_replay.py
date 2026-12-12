@@ -10,11 +10,12 @@ from .config import Config
 from .errors import CheckpointError
 from .frame import Frame, Position, Region, Size
 from .terminal import Terminal
-from .testing import _golden, _printable, serialize_vt_snapshot
+from .testing import _EarlierGolden, _golden, _printable, serialize_vt_snapshot
 
 _MAX_CELLS = 100_000
 _MAX_INPUT = 1_048_576
 _MAX_EVENTS = 10_000
+_MAX_DIAGNOSTIC = 2048
 _INVALID_VIEW = "Invalid rows, cursor, viewport or event count in replay artifact"
 type _Action = bytes | tuple[Size, bool]
 
@@ -168,6 +169,10 @@ def replay_failure(raw: bytes, chunk_size: int | None) -> tuple[str, int]:
     return "\n".join(output), result
 
 
+def _excerpt(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 class UnavailableView(t.NamedTuple):
     """A bounded observed viewport from a failed pytest capture."""
 
@@ -182,16 +187,13 @@ class UnavailableView(t.NamedTuple):
     def capture(
         cls, view: Region, *, initial: bool, difference: str | None
     ) -> UnavailableView:
-        def excerpt(text: str, limit: int) -> str:
-            return text if len(text) <= limit else text[: limit - 1] + "…"
-
         return cls(
             "unavailable",
             "position" if initial else "initial",
             view.rows,
             view.cols,
-            tuple(excerpt(row.text, 256) for row in view.grid[:32]),
-            None if difference is None else excerpt(difference, 2048),
+            tuple(_excerpt(row.text, 256) for row in view.grid[:32]),
+            None if difference is None else _excerpt(difference, _MAX_DIAGNOSTIC),
         )
 
     @classmethod
@@ -212,7 +214,10 @@ class UnavailableView(t.NamedTuple):
                 and all(isinstance(s, str) and len(s) <= 256 for s in lines)
                 and (
                     difference is None
-                    or (isinstance(difference, str) and len(difference) <= 2048)
+                    or (
+                        isinstance(difference, str)
+                        and len(difference) <= _MAX_DIAGNOSTIC
+                    )
                 )
             ):
                 return cls(
@@ -257,10 +262,20 @@ class AssertionView(t.NamedTuple):
     rows: int
     cols: int
     digest: bytes
+    difference: str | None = None
+
+    @property
+    def diagnostic(self) -> str | None:
+        if not self.difference:
+            return None
+        return "\n".join(_printable(line) for line in self.difference.splitlines())
 
     @staticmethod
     def _digest(
-        view: Region, *, legacy: bool = False, fill_spacers: bool = True
+        view: Region,
+        *,
+        earlier: _EarlierGolden | None = None,
+        fill_spacers: bool = True,
     ) -> bytes:
         cursor = view.cursor
         extra = (
@@ -269,14 +284,17 @@ class AssertionView(t.NamedTuple):
             tuple(sorted(view.modes)) if isinstance(view, Frame) else None,
         )
         picture = _golden(
-            view, (), True, "resolved", fill_spacers=fill_spacers, legacy=legacy
+            view, colors="resolved", fill_spacers=fill_spacers, _recording_v1=earlier
         )
-        h = hashlib.sha256(picture.serialize().encode())
+        text = picture.serialize()
+        if earlier is not None:
+            text = text.replace("libvt-frame 2 ", "libvt-frame 1 ", 1)
+        h = hashlib.sha256(text.encode())
         h.update(repr(extra).encode())
         return h.digest()
 
     @classmethod
-    def capture(cls, view: Region) -> AssertionView:
+    def capture(cls, view: Region, difference: str) -> AssertionView:
         if isinstance(view, Frame) and view._source_revision is not None:
             view = view.viewport()
         buffer: t.Literal["published", "primary", "alternate"] = (
@@ -294,10 +312,13 @@ class AssertionView(t.NamedTuple):
             view.rows,
             view.cols,
             cls._digest(view),
+            _excerpt(difference, _MAX_DIAGNOSTIC),
         )
 
     @classmethod
     def read(cls, data: object) -> AssertionView:
+        if isinstance(data, tuple) and len(data) == 7:
+            data = (*data, None)
         match data:
             case (
                 ("published" | "primary" | "alternate") as buffer,
@@ -307,9 +328,17 @@ class AssertionView(t.NamedTuple):
                 int(rows),
                 int(cols),
                 bytes(digest),
+                difference,
             ) if (
                 all(type(n) is int and n >= 0 for n in (y, x, rows, cols))
                 and len(digest) == 32
+                and (
+                    difference is None
+                    or (
+                        isinstance(difference, str)
+                        and len(difference) <= _MAX_DIAGNOSTIC
+                    )
+                )
             ):
                 label: t.Literal["published", "primary", "alternate"]
                 if buffer == "published":
@@ -318,7 +347,7 @@ class AssertionView(t.NamedTuple):
                     label = "primary"
                 else:
                     label = "alternate"
-                return cls(label, cropped, y, x, rows, cols, digest)
+                return cls(label, cropped, y, x, rows, cols, digest, difference)
             case _:
                 msg = "invalid asserted observation in recording"
                 raise CheckpointError(msg)
@@ -343,11 +372,23 @@ class AssertionView(t.NamedTuple):
             regions = (full[y, x], retained)
         else:
             regions = (full,)
+        versions: tuple[_EarlierGolden, ...] = ("with-gaps",)
+        if self.difference is None:
+            # The first writers recorded extents alone, without the diagnostic.
+            versions += ("before-gaps", "before-underline", "before-padding")
         for region in regions:
             if self._digest(region) == self.digest:
                 return region.text, 0
-            # Version one omitted gaps. Early writers also omitted wrap padding.
-            for fill in (True, False):
-                if self._digest(region, legacy=True, fill_spacers=fill) == self.digest:
+            for version in versions:
+                # Version one initially omitted padding before a wrapped glyph.
+                if (
+                    self._digest(region, earlier=version, fill_spacers=False)
+                    == self.digest
+                ):
                     return region.text, 0
+            if (
+                self.difference is None
+                and self._digest(region, earlier="before-padding") == self.digest
+            ):
+                return region.text, 0
         return "Replayed frame differs from the artifact\n" + regions[0].text, 1

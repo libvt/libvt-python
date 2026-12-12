@@ -25,3 +25,17 @@ Read the first difference
 * An invalid expected box raises ``ValueError`` for its border or width.
 * :func:`~libvt.testing.format_screen_box` renders a retained frame, including its wrap markers.
 * :func:`~libvt.testing.golden` also captures styles and hyperlinks. Its mask preserves the display width of each matched glyph.
+
+An existing glyph keeps its stored columns when later input changes
+grapheme mode. A mismatch after that glyph still points to the changed cell.
+
+>>> from libvt import Terminal
+>>> from libvt.errors import ScreenMismatch
+>>> from libvt.testing import assert_screen
+>>> term = Terminal(rows=1, cols=8)
+>>> term.feed_text("\x1b[?2027h👩‍🔧X\x1b[?2027l")
+>>> try:
+...     assert_screen(term.frame, ["👩‍🔧Y"])
+... except ScreenMismatch as error:
+...     print(str(error).splitlines()[2])
+First difference at row 0, column 2: expected 'Y', actual 'X'
