@@ -6,6 +6,31 @@ immutable {py:class}`~libvt.frame.Frame`. A process exposes its terminal’s lat
 publication. Select any object in the diagrams to open its
 Python signature or working companion.
 
+## Five names from a session to a cell
+
+A {py:class}`~libvt.session.Session` owns a terminal. A
+{py:class}`~libvt.session.Process` is a session with a child program.
+{py:class}`~libvt.aio.AsyncProcess` wraps that process for asyncio.
+Both expose the latest frame through `child.frame`. Use the handle's
+input methods to send keys and its waits to read the result.
+
+| Object | What you get | How to read it |
+| --- | --- | --- |
+| {py:class}`~libvt.session.Session` | Input and output in order | {py:func}`~libvt.session.spawn` or the `vt_spawn` fixture |
+| {py:class}`~libvt.terminal.Terminal` | A standalone emulator for bytes you provide | `Terminal(rows=2, cols=8)` or `vt_terminal` |
+| {py:class}`~libvt.frame.Frame` | An immutable publication | `term.frame` or `child.frame` |
+| {py:class}`~libvt.frame.Row` | One physical row | `frame[0]` |
+| {py:class}`~libvt.frame.Cell` | A column with text, width, style and a link | `frame[0, 3]` or `row[3]` |
+
+`frame.rows` is a count. `frame.lines` holds the text of the rows.
+Slicing a rectangle returns a {py:class}`~libvt.frame.Region`. A region
+uses its own coordinates and omits the frame's scrollback.
+
+The *screen* in {py:func}`~libvt.testing.assert_screen` means the
+visible rows you want to check. A *snapshot* is the reference saved by
+Syrupy. See {doc}`visual-snapshots` to compare a styled frame or a
+change between frames.
+
 ## From bytes to a cell
 
 {py:meth}`~libvt.terminal.Terminal.feed` updates the emulator.
@@ -29,6 +54,12 @@ column to read a cell and its {py:class}`~libvt.style.Style`.
 >>> row = term.frame[0]
 >>> row[1].text
 'K'
+>>> term.frame
+Frame(rows=1, cols=5, cursor=(0, 2), lines={0: 'OK'})
+>>> row
+Row(cols=5, text='OK')
+>>> row[1]
+Cell(text='K', written=True)
 ```
 
 ## Keep a row across a repaint
