@@ -28,6 +28,13 @@ during a render hold.
 | A durable visual assertion | Use {py:func}`~libvt.testing.golden` with Syrupy or {py:func}`~libvt.testing.assert_box` for a literal physical layout. |
 | Exact continuation or failure replay | Restore a {py:class}`~libvt.recording.Checkpoint` or replay a {py:class}`~libvt.recording.Recording`. See {doc}`the checkpoint guide </topics/checkpoints>`. |
 
+## Compare earlier visual goldens
+
+Syrupy accepts earlier version-one spellings of the same written intervals.
+A capture with an unreported cursor field now preserves that uncertainty,
+including in a crop. Review cursor changes before updating older snapshots.
+See {doc}`Store a styled snapshot </topics/visual-snapshots>`.
+
 ## Import optional integrations
 
 Import fixture factories from {py:mod}`libvt.contrib.pytest` and the native
