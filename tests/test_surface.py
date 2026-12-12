@@ -96,3 +96,442 @@ def test_shorter_line_erases_the_preceding_unwritten_gap() -> None:
     recipient.feed(diff_vt(before, term.frame))
     assert recipient.frame.grid == term.frame.grid
     assert not recipient.frame[0, 4].written
+
+
+def test_patch_retains_wide_glyph_wrapped_from_rebuilt_row() -> None:
+    """A wrapped wide glyph survives an edit elsewhere in its source row."""
+    source = Terminal(rows=2, cols=6)
+    source.feed_text("\x1b[1;6H\x1b[30;2m界\x1b[m\x1b[1;2H\x1b[35;1m界\x1b[m")
+    surface = Surface(2, 6)
+    surface.blit(source.frame)
+    before = surface.to_frame()
+    replica = Terminal(rows=2, cols=6)
+    replica.feed(diff_vt(None, before))
+    assert replica.frame.grid == before.grid
+
+    source.feed_text("\x1b[1;2H\x1b[36;2me\u0301\x1b[m")
+    surface.blit(source.frame)
+    after = surface.to_frame()
+    assert after[0, 5].role == "spacer" and after[1, 0].text == "界"
+    replica.feed(diff_vt(before, after))
+    assert replica.frame.grid == after.grid
+    assert replica.frame.cursor == after.cursor
+
+
+@pytest.mark.parametrize("cols", [3, 7])
+@pytest.mark.parametrize("scratch_row", [0, 1, 3])
+def test_vt_replays_rows_of_decorated_blanks_using_a_neighbor(
+    cols: int, scratch_row: int
+) -> None:
+    """Borrow an unpainted row while preserving every cell in the final frame."""
+    source = Terminal(rows=1, cols=2)
+    canvas = Surface(4, cols)
+    before = canvas.to_frame()
+    for y in range(4):
+        if y == scratch_row:
+            text = Terminal(rows=1, cols=cols)
+            text.feed_text("\x1b[34m界X\x1b[H\x1b[4 q")
+            canvas.blit(text.frame, at=Position(y, 0))
+            continue
+        for x in range(cols):
+            link = f"{y}-{x}"
+            source.feed_text(
+                f'\x1b[H\x1b[1;{31 + x % 6};{41 + y}m\x1b[1"q'
+                f"\x1b]8;id={link};https://example.org/{link}\x1b\\界"
+                '\x1b[H\x1b[m\x1b[0"q\x1b]8;;\x1b\\.'
+            )
+            canvas.blit(source.frame, at=Position(y, x), src_rect=Rect(0, 1, 1, 1))
+    target = canvas.to_frame()
+    rich_row = 3 if scratch_row == 0 else 0
+    for col, cell in enumerate(target[rich_row]):
+        assert not cell.written and cell.protected and cell.style.bold
+        assert cell.hyperlink and cell.hyperlink.id == f"{rich_row}-{col}"
+
+    for old in (None, before):
+        replica = Terminal(rows=4, cols=cols)
+        if old is not None:
+            replica.feed(diff_vt(None, old))
+        prior = replica.frame
+        wire = diff_vt(old, target)
+        for byte in wire:
+            replica.feed(bytes((byte,)))
+            if replica.sync_hold is not None:
+                assert replica.frame is prior
+        assert replica.frame.grid == target.grid
+        assert replica.frame.cursor == target.cursor
+
+    export = Terminal(rows=4, cols=cols)
+    export.feed(target.to_vt())
+    assert export.frame.grid == target.grid
+    assert export.frame.cursor == target.cursor
+
+
+@pytest.mark.parametrize("incoming", [False, True])
+def test_vt_preserves_a_soft_wrap_at_decorated_blanks(incoming: bool) -> None:
+    """A protected blank can sit on either side of a soft wrap."""
+    rich = 2 if incoming else 1
+    text = Terminal(rows=rich + 1, cols=3)
+    text.feed(b"ABCQ" if incoming else b"\x1b[1;3HX\x1b7\x1b[2J")
+    for row, col, edit in ((rich, 1, "P"), (rich + 1, 2, "X"), (rich + 1, 1, "X")):
+        at = f"\x1b[{row};{col}H"
+        text.feed_text(f'{at}\x1b[1"q界{at}\x1b[0"q {at}\x1b[{edit}')
+    text.feed_text(f"\x1b[{rich};{rich + 1}r\x1b[?69h\x1b[2;3s\x1b[S\x1b[?69l\x1b[r")
+    text.feed_text(f"\x1b[{rich + 1};1H\x1b[3X")
+    if not incoming:
+        text.feed(b"\x1b8Q")
+    after = text.frame
+    assert after[0].wrapped and after.lines == (
+        ("ABC", "", "") if incoming else ("", "Q")
+    )
+    assert all(cell.protected and not cell.written for cell in after[rich - 1])
+    for wire in (after.to_vt(), diff_vt(None, after)):
+        replica = Terminal(rows=rich + 1, cols=3)
+        replica.feed(wire)
+        assert replica.frame.grid == after.grid
+        assert replica.frame.cursor == after.cursor
+
+
+@pytest.mark.parametrize(
+    ("wire", "row", "col", "protected"),
+    [
+        ('XX\x1b7\r\x1b[1"q界\rX\x1b8Q', 0, 1, True),
+        ('XX\x1b7\r\x1b[1"q界\rX\x1b8QR', 0, 1, True),
+        ('ABQ\r\x1b[1"q界\rX\r\x1b[P', 1, 0, True),
+        ("AB\x1b7\x1b[X\x1b8Q", 0, 1, False),
+        ("AB\x1b7\x1b[44m\x1b[X\x1b8Q", 0, 1, False),
+    ],
+)
+def test_vt_keeps_a_decorated_blank_at_a_wrap_boundary(
+    wire: str, row: int, col: int, protected: bool
+) -> None:
+    """A wrap boundary may have a retained half even on a partly written row."""
+    source = Terminal(rows=2, cols=2)
+    source.feed_text(wire)
+    frame = source.frame
+    assert frame[0].wrapped
+    cell = frame[row, col]
+    assert cell.protected is protected and not cell.written
+    for encoded in (frame.to_vt(), diff_vt(None, frame)):
+        receiver = Terminal(rows=2, cols=2)
+        for byte in encoded:
+            receiver.feed(bytes((byte,)))
+        assert receiver.frame.grid == frame.grid
+        assert receiver.frame.cursor == frame.cursor
+
+
+@pytest.mark.parametrize(
+    ("spare", "cols", "rich_rows", "wrap_into_spare", "wrap_from_spare"),
+    [
+        (0, 3, 1, False, False),
+        (1, 5, 2, False, False),
+        (0, 3, 2, False, True),
+        (1, 3, 1, True, False),
+        (1, 3, 1, True, True),
+    ],
+)
+def test_vt_replays_a_wrapped_chain_on_the_last_row(
+    spare: int, cols: int, rich_rows: int, wrap_into_spare: bool, wrap_from_spare: bool
+) -> None:
+    """Keep the incoming wraps when the final decorated row moves into place."""
+    rows = spare + rich_rows + 2
+    source = Terminal(rows=rows, cols=cols)
+    normal = '\x1b[m\x1b[0"q\x1b]8;;\x1b\\'
+
+    def at(y: int, x: int) -> str:
+        return f"\x1b[{y + 1};{x + 1}H"
+
+    if spare:
+        source.feed_text("up")
+    source.feed_text(at(spare, 0) + "A" * (cols - 1) + "BQ")
+    for y in range(spare + 1, rows - 1):
+        wrap = y < rows - 2
+        if wrap:
+            source.feed_text(at(y, cols - 1) + " \x1b7")
+        source.feed_text(f"{at(y, 0)}\x1b[{cols}X")
+        for x in (0, *range(cols - 1, 0, -1)):
+            pos = at(y, 0) if x == 0 else at(y + 1, x - 1)
+            link = f"{y}-{x}"
+            erase = "P" if x == 0 else "X"
+            source.feed_text(
+                f'{pos}\x1b[1;{31 + x % 7};{41 + y % 7}m\x1b[1"q'
+                f"\x1b]8;id={link};https://example.org/{link}\x1b\\界"
+                f"{pos}{normal} {pos}\x1b[{erase}"
+            )
+        source.feed_text(
+            f"\x1b[{y + 1};{y + 2}r\x1b[?69h\x1b[2;{cols}s"
+            f"\x1b[S\x1b[?69l\x1b[r{at(y + 1, 0)}\x1b[{cols}X"
+        )
+        if wrap:
+            source.feed_text("\x1b8Q")
+    source.feed_text(f"\x1b[{spare + 1};{rows}r\x1b[T\x1b[r")
+    prefix = ("up",) * spare
+    spare_text = "界"
+    if wrap_into_spare:
+        prefix = ("R" * cols,)
+        source.feed_text(at(spare - 1, 0) + prefix[0] + "Q")
+        start = at(spare, 0)
+        source.feed_text(
+            f'{start}\x1b[35m\x1b[1"q\x1b]8;id=s;https://example.org/s\x1b\\界'
+            f"{start}{normal} {start}\x1b[P{at(spare, 1)}Z"
+        )
+        spare_text = " Z"
+    else:
+        source.feed_text(at(spare, 0) + "\x1b[32m界")
+    if wrap_from_spare:
+        tail = "X" * (cols - 2)
+        source.feed_text(tail + "\x1b[mA")
+        source.feed_text(at(spare + 1, cols - 1) + "B")
+        spare_text += tail
+    else:
+        source.feed_text(at(rows - 1, 1))
+    source.feed_text("\x1b[4 q")
+    target = source.frame
+    assert target.lines[: spare + 2] == (*prefix, spare_text, "A" * (cols - 1) + "B")
+    assert [row.wrapped for row in target] == (
+        [wrap_into_spare] * spare + [wrap_from_spare] + [True] * rich_rows + [False]
+    )
+    assert target.cursor and target.cursor.pending_wrap is wrap_from_spare
+    if wrap_into_spare:
+        first = target[spare, 0]
+        assert first.hyperlink and first.protected and not first.written
+    for y in range(spare + 2, rows):
+        for x, cell in enumerate(target[y]):
+            assert not cell.written and cell.protected and cell.style.bold
+            assert cell.hyperlink and cell.hyperlink.id == f"{y - 1}-{x}"
+
+    for seed in ("", "\x1b[34mold"):
+        replica = Terminal(rows=rows, cols=cols)
+        replica.feed_text(seed)
+        before = replica.frame
+        patch = diff_vt(before if seed else None, target)
+        for value in patch:
+            replica.feed(bytes((value,)))
+            if replica.sync_hold is not None:
+                assert replica.frame is before
+        assert replica.frame.grid == target.grid
+        assert replica.frame.cursor == target.cursor
+
+    replica = Terminal(rows=rows, cols=cols)
+    replica.feed(target.to_vt())
+    assert replica.frame.grid == target.grid
+    assert replica.frame.cursor == target.cursor
+
+
+@pytest.mark.parametrize(
+    ("cols", "row", "col", "wire", "decorated"),
+    [
+        (2, 1, 1, "AB\x1b7\x1b[X\x1b8QR\x1b7\x1b[X\x1b8", False),
+        (2, 1, 1, "AB\x1b7\x1b[X\x1b8QR\x1b7\x1b[44m\x1b[X\x1b8", False),
+        (2, 0, 1, "AB\x1b7\x1b[X\x1b8Q\x1b8", False),
+        (2, 0, 1, "AB\x1b7\x1b[X\x1b8Q\r界S\x1b[2;1HQ\x1b8", False),
+        (
+            3,
+            1,
+            2,
+            "AA\x1b[44m界\x1b[m\x1b[2;3HX\x1b7\x1b[X\x1b8Q\x1b8",
+            False,
+        ),
+        (
+            3,
+            1,
+            2,
+            ("\x1b[2;3HX\x1b7\x1b[HAA\x1b[41m界\x1b[2H\x1b[@\x1b[44m界\x1b8Q\x1b8"),
+            False,
+        ),
+        (
+            4,
+            1,
+            2,
+            "ABCD\x1b7\x1b[X\x1b8Q\x1b[?69h\x1b[1;3s\x1b[2;3HR\x1b7\x1b[44m\x1b[X\x1b8",
+            False,
+        ),
+        (
+            2,
+            1,
+            1,
+            (
+                'AB\x1b7\x1b[X\x1b8Q\r\x1b[1;35;46m\x1b[1"q\x1b]8;id=p;https://example.org/p\x1b\\'
+                '界\x1b7\r\x1b[m\x1b[0"q\x1b]8;;\x1b\\Q\x1b8'
+            ),
+            True,
+        ),
+        (
+            4,
+            1,
+            2,
+            (
+                "ABCD\x1b7\x1b[X\x1b8Q\x1b[?69h\x1b[1;3s\x1b[2;2H"
+                '\x1b[1;35;46m\x1b[1"q\x1b]8;id=p;https://example.org/p\x1b\\界\x1b7'
+                '\x1b[2;2H\x1b[m\x1b[0"q\x1b]8;;\x1b\\Q\x1b8'
+            ),
+            True,
+        ),
+        (4, 0, 0, "ABCD\x1b7Q\x1b8\x1b[Z", False),
+        (4, 0, 0, "ABCD\x1b7\x1b[X\x1b8Q\x1b8\x1b[Z", False),
+    ],
+    ids=[
+        "next-row",
+        "background",
+        "wrapped-row",
+        "earlier-wrap",
+        "after-wide-wrap-spacer",
+        "after-independently-colored-spacer",
+        "interior-margin",
+        "linked-blank",
+        "linked-interior-margin",
+        "tabbed-left-from-written",
+        "tabbed-left-from-erased",
+    ],
+)
+def test_repaint_restores_pending_cursor_after_reusing_the_save_slot(
+    cols: int, row: int, col: int, wire: str, decorated: bool
+) -> None:
+    """Paint the exact cells and physical wraps before restoring the pending cursor."""
+    rows = 3
+    source = Terminal(rows=rows, cols=cols)
+    source.feed_text(wire)
+    target = source.frame
+    assert target.cursor and target.cursor.pending_wrap
+    assert target.cursor.position == Position(row, col)
+    assert target[0].wrapped
+    if col:
+        assert not target[row, col].written
+    assert target[row, col].protected is decorated
+    assert (target[row, col].hyperlink is not None) is decorated
+
+    replica = Terminal(rows=rows, cols=cols)
+    replica.feed(target.to_vt())
+    assert replica.frame.grid == target.grid
+    assert replica.frame.cursor == target.cursor
+    for seed in (b"", b"\x1b[1;2HXY"):
+        replica = Terminal(rows=rows, cols=cols)
+        replica.feed(seed)
+        before = replica.frame
+        update = diff_vt(before if seed else None, target)
+        for byte in update:
+            replica.feed(bytes((byte,)))
+            if replica.sync_hold is not None:
+                assert replica.frame is before
+        assert replica.frame.grid == target.grid
+        assert replica.frame.cursor == target.cursor
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize(
+    "presentation", [b"\x1b[?25l", b"\x1b[4 q", b"\x1b[4 q\x1b[?25l"]
+)
+def test_cursor_presentation_preserves_a_decorated_cell_in_one_column(
+    sync: bool, presentation: bytes
+) -> None:
+    """Change presentation without moving a cursor that is already pending."""
+    seed = (
+        '\x1b[35;46m\x1b[1"q\x1b]8;id=p;https://example.org/p\x1b\\界'
+        '\x1b[2Z\x1b7\r\x1b[0"q\x1b[0m\x1b]8;;\x1b\\X\r\x1b[P\x1b8'
+    ).encode()
+    source = Terminal(rows=1, cols=2)
+    receiver = Terminal(rows=1, cols=2)
+    for term in (source, receiver):
+        term.feed(seed)
+        term.resize(rows=1, cols=1, reflow=False)
+    previous = source.frame
+    assert previous.cursor and previous.cursor.pending_wrap
+    cell = previous[0, 0]
+    assert not cell.written and cell.protected and cell.hyperlink
+
+    source.feed(presentation)
+    following = source.frame
+    assert following.grid == previous.grid and following.cursor != previous.cursor
+    wire = diff_vt(previous, following, sync=sync)
+    if sync:
+        assert wire == b"\x1b[?2026h" + presentation + b"\x1b[?2026l"
+    else:
+        assert wire == presentation
+    for byte in wire:
+        receiver.feed(bytes((byte,)))
+    assert receiver.frame[0, 0] == cell
+    assert receiver.frame.appearance == following.appearance
+    assert receiver.frame.cursor == following.cursor
+
+
+@pytest.mark.parametrize(
+    ("cols", "line", "next_row"),
+    [
+        (1, "A", "B"),
+        (2, "界", "界"),
+        (3, "A\x1b[35;46m\x1b]8;id=wrap;https://example.org/wrap\x1b\\界", "B"),
+    ],
+)
+@pytest.mark.parametrize("bytewise", [False, True])
+def test_repaint_preserves_wrap_into_an_erased_row(
+    cols: int, line: str, next_row: str, bytewise: bool
+) -> None:
+    """Repaint the wrap boundary even when its destination has no cells to paint."""
+    source = Terminal(rows=3, cols=cols)
+    initial = (line + next_row).encode()
+    source.feed(initial)
+    before = source.frame
+    source.feed_text(f"\x1b[0m\r\x1b[{cols}X")
+    target = source.frame
+    assert [row.wrapped for row in target.grid] == [True, False, False]
+    assert target[1].used == 0
+
+    for baseline, wire in (
+        (b"", target.to_vt()),
+        (b"", diff_vt(None, target)),
+        (initial, diff_vt(before, target)),
+    ):
+        replica = Terminal(rows=3, cols=cols)
+        replica.feed(baseline)
+        if bytewise:
+            for byte in wire:
+                replica.feed(bytes((byte,)))
+        else:
+            replica.feed(wire)
+        assert replica.frame.grid == target.grid
+        assert replica.frame.cursor == target.cursor
+        assert replica.frame.appearance == target.appearance
+
+
+def test_two_backgrounds_on_a_wide_wrap_keep_their_original_cells() -> None:
+    """An insertion can retain the spacer's background while replacing its glyph."""
+    source = Terminal(rows=3, cols=3)
+    source.feed_text("AA\x1b[41m界\x1b[2H\x1b[@\x1b[44m界\x1b[3H")
+    target = source.frame
+    assert target[0, 2].role == "spacer"
+    assert target[1, 0].width == 2
+    assert target[0, 2].style.bg != target[1, 0].style.bg
+    replica = Terminal(rows=3, cols=3)
+    replica.feed(diff_vt(None, target))
+    assert replica.frame.grid == target.grid
+    assert replica.frame.cursor == target.cursor
+
+
+@pytest.mark.parametrize("cols", [2, 3, 5])
+@pytest.mark.parametrize("inserted", ["", "L"])
+def test_inserting_at_the_next_row_keeps_the_previous_wide_spacer(
+    cols: int, inserted: str
+) -> None:
+    """Insertion can shift the wide glyph away without erasing its old spacer."""
+    source = Terminal(rows=2, cols=cols)
+    source.feed_text("A" * (cols - 1) + "\x1b[41m界\r\x1b[@" + inserted)
+    target = source.frame
+    assert target[0].wrapped and target[0][-1].role == "spacer"
+    assert target[1, 0].width == 1
+    assert target[1, 0].written is bool(inserted)
+    if cols > 2:
+        assert target[1, 1].width == 2
+
+    replica = Terminal(rows=2, cols=cols)
+    replica.feed(target.to_vt())
+    assert replica.frame.grid == target.grid
+    assert replica.frame.cursor == target.cursor
+
+    replica = Terminal(rows=2, cols=cols)
+    replica.feed(b"old")
+    before = replica.frame
+    for byte in diff_vt(before, target):
+        replica.feed(bytes((byte,)))
+        if replica.sync_hold is not None:
+            assert replica.frame is before
+    assert replica.frame.grid == target.grid
+    assert replica.frame.cursor == target.cursor

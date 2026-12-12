@@ -202,6 +202,23 @@ def _cursor_controls(cursor: Cursor, previous: Cursor | None = None) -> str:
     return controls
 
 
+def pending_cursor_delta(previous: Frame, following: Frame) -> bytes | None:
+    """Keep the receiver's existing wrap state when only presentation changes."""
+    old, new = previous.cursor, following.cursor
+    if (
+        old is not None
+        and new is not None
+        and old.pending_wrap
+        and new.pending_wrap
+        and old.position == new.position
+        and previous.input_state == following.input_state
+        and previous.buffer_kind == following.buffer_kind
+        and previous.modes ^ following.modes <= {12, 25}
+    ):
+        return _cursor_controls(new, old).encode("ascii")
+    return None
+
+
 class _VtPainter:
     def __init__(self, frame: Frame, *, incremental: bool = False) -> None:
         self.pen = Style()
