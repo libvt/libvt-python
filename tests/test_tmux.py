@@ -6,11 +6,35 @@ import asyncio
 import pathlib
 import shutil
 import subprocess
+import sys
 
 import pytest
 
 from libvt import Frame
 from libvt.contrib import tmux
+
+
+def test_pane_mode_reports_accept_subsequent_live_evidence() -> None:
+    """A pane restores false mode flags and learns an omitted mode from live output."""
+    from libvt import Config
+    from libvt.contrib._tmux_client import _PaneTerminal
+
+    for metadata, expected in (({}, "unknown"), ({"private_modes": ()}, "off")):
+        captured = tmux.decode_capture("A", rows=1, cols=4, metadata=metadata)
+        terminal = _PaneTerminal(rows=1, cols=4, config=Config(profile=tmux.PROFILE))
+        terminal._restore_pane(captured)
+        baseline = terminal.frame
+        assert 7 not in baseline.modes
+        assert ("wrap_flag" in baseline.fidelity.unavailable) == (expected == "unknown")
+        terminal.feed(b"\x1b[?7l")
+        assert 7 not in terminal.frame.modes
+        assert "wrap_flag" not in terminal.frame.fidelity.unavailable
+        terminal.feed(b"\x1b[?7h")
+        assert 7 in terminal.frame.modes
+        terminal.feed(b"\x1b[?1049h")
+        alternate = terminal.frame
+        assert alternate.buffer_kind == "alternate" and 7 in alternate.modes
+        assert "wrap_flag" not in alternate.fidelity.unavailable
 
 
 def test_decode_a_control_payload_without_its_record() -> None:
@@ -41,6 +65,51 @@ def test_guarded_control_payload_preserves_a_split_string_terminator() -> None:
         (reply,) = parser.feed(wire[:split]) + parser.feed(wire[split:])
         assert reply.data == b"\x1b\\text\n"
         assert parser.at_line_boundary
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        r"""
+from libvt.contrib.tmux import ControlParser, unescape_tmux_control_output
+assert unescape_tmux_control_output(rb"ok\015\012") == b"ok\r\n"
+(record,) = ControlParser().feed(rb"%output %2 ok\015\012" + b"\n")
+assert (record.pane_id, record.data) == ("%2", b"ok\r\n")
+""",
+        """
+from libvt.contrib.tmux import parse_version, profile
+assert parse_version("tmux 3.9a") == (3, 9)
+assert profile("3.8a").identity.term == "tmux-256color"
+""",
+    ],
+    ids=("control", "profile"),
+)
+def test_offline_tmux_operations_keep_the_emulator_and_live_client_cold(
+    operation: str,
+) -> None:
+    """Pure control decoding and profile lookup leave capture and transport unloaded."""
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            operation
+            + """
+import sys
+heavy = {
+    "asyncio", "pty", "termios", "libvt.aio", "libvt.terminal", "libvt.parser",
+    "libvt.grid", "libvt.contrib.tmux_capture", "libvt.contrib.tmux_commands",
+    "libvt.contrib.tmux_window",
+}
+loaded = heavy.intersection(sys.modules)
+assert not loaded, sorted(loaded)
+""",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_truncated_control_record_discards_an_incomplete_escape() -> None:

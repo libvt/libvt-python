@@ -44,6 +44,7 @@ Read the available evidence
    * - Matching generation before and after capture
      - The samples describe a single generation.
 
+>>> from libvt.contrib import tmux
 >>> auto = tmux.decode_capture("A", rows=1, cols=3)
 >>> off = tmux.decode_capture("A", rows=1, cols=3, metadata={"wrap_flag": False})
 >>> 7 in auto.frame.modes, "wrap_flag" in auto.fidelity.unavailable

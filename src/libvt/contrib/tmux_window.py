@@ -24,7 +24,7 @@ from ..frame import (
 )
 from ..style import AnsiColor, Color, Indexed, Style
 from ..unicode import graphemes, width
-from .tmux_capture import parse_version
+from ._tmux_profile import parse_version
 
 type BorderLines = t.Literal[
     "single", "double", "heavy", "simple", "spaces", "none", "number"

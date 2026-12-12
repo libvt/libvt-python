@@ -165,7 +165,22 @@ can also be collected directly with pytest.
 
 .. example-for:: syrupy/vt-snapshot
 
-Install ``libvt[syrupy]`` and run the test with ``pytest --snapshot-update`` to create the Amber file. Run it again without the flag to verify the stored wide cell and style.
+.. _save-a-snapshot-with-pytest:
+
+Save and compare a snapshot
+---------------------------
+
+Install ``libvt[syrupy]`` and download
+:download:`fixture_usage.py </_ext/reference_examples/fixture_usage.py>`.
+Run these commands from the download directory.
+
+.. code-block:: console
+
+   $ python -m pytest fixture_usage.py::test_saved_snapshot --snapshot-update
+   $ python -m pytest fixture_usage.py::test_saved_snapshot
+
+The first command writes ``__snapshots__/fixture_usage.ambr``.
+The second compares the styled wide cell with the stored frame.
 
 .. container:: libvt-pytest-example
 
@@ -178,9 +193,6 @@ Install ``libvt[syrupy]`` and run the test with ``pytest --snapshot-update`` to 
    .. literalinclude:: /_ext/reference_examples/fixture_usage.py
       :language: python
       :pyobject: test_saved_snapshot
-
-The :download:`fixture example file </_ext/reference_examples/fixture_usage.py>`
-can also be collected directly with pytest.
 
 .. example-for:: tmux/connect
 
