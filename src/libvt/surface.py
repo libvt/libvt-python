@@ -7,7 +7,12 @@ import itertools
 from collections import abc
 
 from ._packed import as_packed
-from ._paint import _VtPainter, retained_half
+from ._paint import (
+    _all_retained_halves,
+    _VtPainter,
+    pending_cursor_delta,
+    retained_half,
+)
 from .config import _DEFAULT_CONFIG
 from .frame import (
     BLANK,
@@ -169,18 +174,29 @@ def _paint_interval(
                 col += len(blanks)
 
 
+def _needs_row_rebuild(before: Row, after: Row) -> bool:
+    return after.text_used < before.text_used or any(retained_half(c) for c in after)
+
+
 def diff_vt(previous: Frame | None, following: Frame, sync: bool = True) -> bytes:
     """Paint the changed display cells and cursor at the receiver's confirmed size."""
     if previous is not None and previous.size != following.size:
         msg = "resize the receiver, then pass previous=None to paint the new surface"
         raise ValueError(msg)
+    wire = _vt_delta(previous, following)
+    return b"\x1b[?2026h" + wire + b"\x1b[?2026l" if sync and wire else wire
+
+
+def _vt_delta(previous: Frame | None, following: Frame) -> bytes:
     if (
         previous is not None
         and previous.grid == following.grid
-        and previous.cursor == following.cursor
         and previous.appearance == following.appearance
     ):
-        return b""
+        if previous.cursor == following.cursor:
+            return b""
+        if (controls := pending_cursor_delta(previous, following)) is not None:
+            return controls
     full = (
         previous is None
         or previous.appearance != following.appearance
@@ -188,7 +204,13 @@ def diff_vt(previous: Frame | None, following: Frame, sync: bool = True) -> byte
         or any(
             before != after
             and (
-                before.wrapped != after.wrapped
+                _all_retained_halves(after)
+                or before.wrapped != after.wrapped
+                # Erasing the last column can remove the wrapped glyph on the next row.
+                or (
+                    after.wrapped
+                    and (before[-1] != after[-1] or _needs_row_rebuild(before, after))
+                )
                 or (y > 0 and following.grid[y - 1].wrapped)
             )
             for y, (before, after) in enumerate(
@@ -197,25 +219,21 @@ def diff_vt(previous: Frame | None, following: Frame, sync: bool = True) -> byte
         )
     )
     if previous is None or full:
-        wire = following.to_vt()
-    else:
-        painter = _VtPainter(following, incremental=True)
-        for y, (before, after) in enumerate(
-            zip(previous.grid, following.grid, strict=True)
-        ):
-            if before == after:
-                continue
-            if after.text_used < before.text_used or any(
-                retained_half(c) for c in after
-            ):
-                # Rebuild the row, including the original pen on retained wide halves.
-                painter.move(y, 0)
-                painter.select(BLANK)
-                painter.out.append("\x1b[2K")
-                painter.prepare_halves(after, y)
-                painter.row(after, y, False)
-            else:
-                for start, stop in _intervals(before, after):
-                    _paint_interval(painter, after, y, start, stop)
-        wire = painter.finish(following)
-    return b"\x1b[?2026h" + wire + b"\x1b[?2026l" if sync else wire
+        return following.to_vt()
+    painter = _VtPainter(following, incremental=True)
+    for y, (before, after) in enumerate(
+        zip(previous.grid, following.grid, strict=True)
+    ):
+        if before == after:
+            continue
+        if _needs_row_rebuild(before, after):
+            # Rebuild the row, including the original pen on retained wide halves.
+            painter.move(y, 0)
+            painter.select(BLANK)
+            painter.out.append("\x1b[2K")
+            painter.prepare_halves(after, y)
+            painter.row(after, y, False)
+        else:
+            for start, stop in _intervals(before, after):
+                _paint_interval(painter, after, y, start, stop)
+    return painter.finish(following)

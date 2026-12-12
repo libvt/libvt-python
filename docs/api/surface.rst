@@ -74,8 +74,60 @@ baseline after the receiver accepts the patch.
 By default the wire encloses a draw in a synchronized update. With
 ``sync=False`` the receiver may publish intermediate paint. After an external
 resize, pass ``None`` for the previous frame. Replaying an unwritten half
-that retains its former glyph's foreground or link uses a neighboring
-column to reproduce that original operation.
+retains its former glyph's foreground, hyperlink and protection. A display
+at least three columns wide can use a neighboring row to paint an entire
+row of these blanks when another row contains a written or plain erased
+cell. With space above a wrapped sequence, the encoder can also preserve
+its wraps down to the last row. :func:`diff_vt` raises :exc:`ValueError`
+when the screen has no room for the move or the encoder cannot preserve
+a soft wrap.
+
+>>> from libvt import Terminal
+>>> from libvt.frame import Position, Rect
+>>> from libvt.surface import Surface, diff_vt
+>>> pane = Terminal(rows=1, cols=2)
+>>> pane.feed_text("\x1b[31m界\x1b[H.")
+>>> narrow = Surface(2, 3)
+>>> for column in range(3):
+...     narrow.blit(pane.frame, at=Position(0, column), src_rect=Rect(0, 1, 1, 1))
+>>> replica = Terminal(rows=2, cols=3)
+>>> replica.feed(diff_vt(None, narrow.to_frame()))
+>>> replica.frame.grid == narrow.to_frame().grid
+True
+
+The repaint preserves a soft wrap into a row that was later erased.
+
+>>> from libvt import Terminal
+>>> from libvt.surface import diff_vt
+>>> pane = Terminal(rows=2, cols=2)
+>>> pane.feed(b"ABC\r\x1b[2X")
+>>> display = Terminal(rows=2, cols=2)
+>>> display.feed(diff_vt(None, pane.frame))
+>>> display.frame[0].wrapped, display.frame[1].used
+(True, 0)
+
+A cursor can stay in pending wrap after the cell beneath it is erased.
+The repaint recreates that cursor without filling the erased cell.
+
+>>> from libvt import Terminal
+>>> app = Terminal(rows=2, cols=2)
+>>> app.feed(b"AB\x1b7\x1b[X\x1b8QR\x1b7\x1b[X\x1b8")
+>>> display = Terminal(rows=2, cols=2)
+>>> display.feed(app.frame.to_vt())
+>>> display.frame.cursor == app.frame.cursor and not display.frame[1, 1].written
+True
+
+Once the receiver has that picture, changing the cursor's visibility takes
+one control sequence.
+
+>>> from libvt import Terminal
+>>> from libvt.surface import diff_vt
+>>> app = Terminal(rows=2, cols=2)
+>>> app.feed(b"AB\x1b7\x1b[X\x1b8QR\x1b7\x1b[X\x1b8")
+>>> before = app.frame
+>>> app.feed(b"\x1b[?25l")
+>>> diff_vt(before, app.frame, sync=False) == b"\x1b[?25l"
+True
 
 The :doc:`two-PTY mux </topics/companion-mux>` draws independent panes and
 moves the displayed cursor to the focused child. See :doc:`Frame ownership
