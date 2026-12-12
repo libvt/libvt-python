@@ -38,6 +38,17 @@ foreground, background, protection and OSC 8 hyperlink. The first pane sets
 the surface palette. A subsequent blit covering the complete surface replaces
 it. Other panes' indexed colors use that shared palette.
 
+A pane row ends in a spacer when a wide glyph wrapped to the next row. The
+copy turns that spacer into an unwritten blank, so for pane frames that a
+terminal can show the composed cells equal the cells a receiver shows and the
+next pane does not move. A blit that covers the full surface width keeps the
+spacer while a row below can continue the wrap. The surface's bottom row has
+none, so that row loses both the wrap and the spacer.
+
+A spacer that directly follows a wide glyph is the glyph's second half. A copy
+keeps the pair together, and a copy that cuts it erases the glyph, so no
+column holds half a glyph.
+
 Update the display
 ------------------
 
@@ -74,7 +85,10 @@ baseline after the receiver accepts the patch.
 By default the wire encloses a draw in a synchronized update. With
 ``sync=False`` the receiver may publish intermediate paint. After an external
 resize, pass ``None`` for the previous frame. Replaying an unwritten half
-retains its former glyph's foreground, hyperlink and protection. A display
+retains its former glyph's foreground, hyperlink and protection. A spacer
+anywhere but the last column of a wrapped row paints as a blank in its own
+column, so no later cell moves, unless it directly follows a wide glyph, whose
+second half it is. A display
 at least three columns wide can use a neighboring row to paint an entire
 row of these blanks when another row contains a written or plain erased
 cell. With space above a wrapped sequence, the encoder can also preserve

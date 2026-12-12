@@ -10,13 +10,14 @@ from ._packed import as_packed
 from ._paint import (
     _all_retained_halves,
     _VtPainter,
+    displayable,
+    erased,
     pending_cursor_delta,
     retained_half,
 )
 from .config import _DEFAULT_CONFIG
 from .frame import (
     BLANK,
-    Cell,
     Cursor,
     Frame,
     Position,
@@ -24,15 +25,23 @@ from .frame import (
     Revision,
     Row,
     _SourceScope,
+    _spacer_pair,
 )
 from .grid import geometry
-from .style import Appearance, Style
+from .style import Appearance
 
 _ORIGIN = Position(0, 0)
 
 
-def _erased(cell: Cell) -> Cell:
-    return Cell(style=Style(bg=cell.style.bg))
+def _unwrapped(row: Row) -> Row:
+    """Return the row without its wrap, with a spacer at its end turned into a blank.
+
+    A spacer that completes a wide glyph stays, so the glyph keeps both halves.
+    """
+    cells = row.cells
+    if cells[-1].role == "spacer" and not _spacer_pair(cells, len(cells) - 1):
+        cells = (*cells[:-1], erased(cells[-1]))
+    return as_packed(Row(cells))
 
 
 class Surface:
@@ -55,7 +64,12 @@ class Surface:
         at: Position = _ORIGIN,
         src_rect: Rect | None = None,
     ) -> None:
-        """Copy intersecting source cells and translate the cursor into the surface."""
+        """Copy intersecting source cells and translate the cursor into the surface.
+
+        A wrap spacer copied without the row it ends becomes a blank. A spacer that
+        completes a wide glyph stays when the copy holds both, and a copy that cuts
+        the pair erases the glyph's other half.
+        """
         source = src_rect if src_rect is not None else Rect(0, 0, *frame.size)
         if source.rows < 0 or source.cols < 0:
             msg = "source rectangle extents must be nonnegative"
@@ -81,17 +95,29 @@ class Surface:
             incoming = frame.grid[y]
             if whole:
                 row = incoming
+                if incoming.wrapped and target_y == self._size.rows - 1:
+                    # The bottom row has no row below to wrap into.
+                    row = _unwrapped(incoming)
             else:
                 cells = list(prior)
+                # A copied row keeps no wrap, so its spacer has no glyph to precede,
+                # unless the wide glyph it completes is in the copy.
                 fragment = list(incoming.cells[left:right])
+                for i, c in enumerate(fragment):
+                    if c.role == "spacer" and not _spacer_pair(fragment, i):
+                        fragment[i] = erased(c)
                 if fragment[0].role == "continuation":
-                    fragment[0] = _erased(fragment[0])
+                    fragment[0] = erased(fragment[0])
                 if fragment[-1].width == 2:
-                    fragment[-1] = _erased(fragment[-1])
-                if start and cells[start].role == "continuation":
-                    cells[start - 1] = _erased(cells[start - 1])
-                if stop < len(cells) and cells[stop].role == "continuation":
-                    cells[stop] = _erased(cells[stop])
+                    fragment[-1] = erased(fragment[-1])
+                if start and (
+                    cells[start].role == "continuation" or _spacer_pair(cells, start)
+                ):
+                    cells[start - 1] = erased(cells[start - 1])
+                if stop < len(cells) and (
+                    cells[stop].role == "continuation" or _spacer_pair(cells, stop)
+                ):
+                    cells[stop] = erased(cells[stop])
                 cells[start:stop] = fragment
                 row = as_packed(Row(tuple(cells), prior.wrapped and stop < len(cells)))
             if row != prior:
@@ -156,7 +182,7 @@ def _paint_interval(
 ) -> None:
     col = start
     for written, group in itertools.groupby(
-        row.cells[start:stop], key=lambda c: c.written
+        displayable(row, start, stop), key=lambda c: c.written
     ):
         cells = tuple(group)
         if written:
@@ -179,7 +205,11 @@ def _needs_row_rebuild(before: Row, after: Row) -> bool:
 
 
 def diff_vt(previous: Frame | None, following: Frame, sync: bool = True) -> bytes:
-    """Paint the changed display cells and cursor at the receiver's confirmed size."""
+    """Paint the changed display cells and cursor at the receiver's confirmed size.
+
+    A spacer outside the last column of a wrapped row paints as a blank, unless it
+    directly follows a wide glyph, whose second half it is.
+    """
     if previous is not None and previous.size != following.size:
         msg = "resize the receiver, then pass previous=None to paint the new surface"
         raise ValueError(msg)

@@ -74,6 +74,75 @@ def test_live_wait_and_subscribed_wait_have_different_starting_frames() -> None:
     asyncio.run(check())
 
 
+def test_failed_async_wait_gives_back_only_its_newest_publication() -> None:
+    """A timeout, a cancellation or the end of the stream keeps the frame shown."""
+
+    async def check() -> None:
+        reader = asyncio.StreamReader()
+        async with (
+            aio.attach(reader, rows=1, cols=8) as stream,
+            stream.observe() as seen,
+        ):
+            reader.feed_data(b"AAA")
+            await stream.wait_for("AAA", timeout=2)
+            reader.feed_data(b"\r\x1b[KBBB")
+            await stream.wait_for("BBB", timeout=2)
+            with pytest.raises(WaitTimeout):
+                await seen.wait_for("never", timeout=0)
+            waiting = asyncio.create_task(seen.wait_for("never", timeout=None))
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            with pytest.raises(WaitTimeout):
+                await seen.wait_for("AAA", timeout=0)
+            assert (await seen.wait_for("BBB", timeout=0)).lines == ("BBB",)
+            reader.feed_data(b"\r\x1b[KCCC")
+            await stream.wait_for("CCC", timeout=2)
+            reader.feed_eof()
+            await stream.wait_eof(timeout=2)
+            with pytest.raises(EndOfStream):
+                await seen.wait_for("never", timeout=0)
+            with pytest.raises(EndOfStream):
+                await seen.wait_for("BBB", timeout=0)
+            assert (await seen.wait_for("CCC", timeout=0)).lines == ("CCC",)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("failing_first", [True, False])
+def test_failed_async_wait_wakes_another_task_waiting_on_the_observer(
+    failing_first: bool,
+) -> None:
+    """Whichever task asked first, the one still waiting gets the frame given back."""
+
+    async def settle() -> None:
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    async def check() -> None:
+        term = vt.Terminal(rows=1, cols=8)
+        async with aio.AsyncObserver(term.observe()) as seen:
+            second = None
+            if not failing_first:
+                second = asyncio.create_task(seen.wait_for("A", timeout=2))
+                await settle()
+            term.feed(b"A")
+            arrived = term.frame
+            failing = asyncio.create_task(seen.wait_for("never", timeout=None))
+            await settle()
+            if second is None:
+                second = asyncio.create_task(seen.wait_for("A", timeout=2))
+                await settle()
+            failing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await failing
+            assert await second is arrived
+
+    asyncio.run(check())
+
+
 def test_blocked_writer_and_borrowed_attached_stream() -> None:
     """Output and replies continue while an attached writer is blocked."""
 

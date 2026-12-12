@@ -999,7 +999,16 @@ class Terminal:
             return self._frame, self._inactive_rows
 
     def observe(self, *, capacity: int = 64, max_bytes: int = 8_388_608) -> Observer:
-        """Subscribe to future publications with count and byte budgets."""
+        """Subscribe to future publications with count and byte budgets.
+
+        An observer holds at most ``capacity`` unread publications and
+        ``max_bytes`` of them. When more arrive, its next read raises
+        :exc:`~libvt.errors.ObservationGap`. A publication is charged for what it
+        adds to the preceding frame, including its viewport, metadata and new
+        scrollback rows. Shared scrollback counts once, so a full scrollback
+        does not use up the budget. A publication that a failed wait gave
+        back counts against neither limit.
+        """
         hub: Publications = self.__dict__["_pubs"]
         with hub.condition:
             if self._eng is None:

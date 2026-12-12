@@ -376,7 +376,11 @@ class Session:
             )
 
     def observe(self, *, capacity: int = 64, max_bytes: int = 8_388_608) -> Observer:
-        """Register a reader for subsequent publications and its initial frame."""
+        """Register a reader for subsequent publications and its initial frame.
+
+        ``capacity`` and ``max_bytes`` bound unread publications as
+        :meth:`~libvt.terminal.Terminal.observe` describes.
+        """
         with self._cv:
             return self._term.observe(capacity=capacity, max_bytes=max_bytes)
 

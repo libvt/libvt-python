@@ -201,7 +201,11 @@ class PaneObserver:
     def observe(
         self, *, capacity: int = 64, max_bytes: int = 8_388_608
     ) -> AsyncObserver:
-        """Subscribe to future pane publications with explicit budgets."""
+        """Subscribe to future pane publications with explicit budgets.
+
+        ``capacity`` and ``max_bytes`` bound unread publications as
+        :meth:`~libvt.terminal.Terminal.observe` describes.
+        """
         return AsyncObserver(
             self._live().observe(capacity=capacity, max_bytes=max_bytes)
         )

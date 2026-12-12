@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import itertools
 import math
@@ -42,7 +43,6 @@ _VIEW_IDS = itertools.count(1)
 
 type Condition = str | abc.Callable[[Frame], bool]
 type _WaitStart = t.Literal["current", "next", "appearance"]
-
 
 _ROW_POINTER = 8
 
@@ -279,6 +279,16 @@ class Publications:
             return watcher
 
 
+class _Scan:
+    """The two newest publications one wait has read."""
+
+    __slots__ = ("before", "newest")
+
+    def __init__(self, before: Frame) -> None:
+        self.before = before
+        self.newest: Frame | None = None
+
+
 class Observer:
     """An ordered cursor over one continuous publication interval."""
 
@@ -292,15 +302,16 @@ class Observer:
         self._budget = budget
         self._bytes = 0
         self._queue: collections.deque[tuple[Frame, int]] = collections.deque()
+        self._held: Frame | None = None
         self._lost: ObservationGap | None = None
         self._closed = False
-        self._wake: abc.Callable[[], None] | None = None
+        self._wakes: list[abc.Callable[[], None]] = []
         self._acknowledge: abc.Callable[[], None] | None = None
         self._evaluating = False
 
     def _notify(self) -> None:
-        if self._wake is not None:
-            wake, self._wake = self._wake, None
+        wakes, self._wakes = self._wakes, []
+        for wake in wakes:
             wake()
 
     def _gap(self, reason: str, baseline: Frame | None) -> None:
@@ -308,6 +319,7 @@ class Observer:
             self._hub.remember(baseline)
         self._lost = ObservationGap(reason, self.last.revision, baseline)
         self._queue.clear()
+        self._held = None
         self._bytes = 0
         self._hub.listeners.discard(self)
         self._notify()
@@ -324,6 +336,7 @@ class Observer:
         """Release queued frames and wake a blocked reader."""
         with self._hub.condition:
             self._queue.clear()
+            self._held = None
             self._finish()
 
     def _finish(self) -> None:
@@ -353,33 +366,47 @@ class Observer:
         except EndOfStream:
             raise StopIteration from None
 
-    def _next(self, timeout: float | None) -> Frame:
+    def _next(self, timeout: float | None, scan: _Scan | None = None) -> Frame:
         self._hub.guard()
         with self._hub.condition:
             if not _wait_condition(
                 self._hub.condition,
-                lambda: self._lost or self._closed or self._queue or self._hub.ended,
+                lambda: (
+                    self._lost
+                    or self._closed
+                    or self._held is not None
+                    or self._queue
+                    or self._hub.ended
+                ),
                 timeout,
             ):
                 raise self._wait_error(WaitTimeout)
-            ready = self._poll()
+            ready = self._poll(scan=scan)
             assert ready is not None
             return ready
 
-    def _poll(self, wake: abc.Callable[[], None] | None = None) -> Frame | None:
+    def _poll(
+        self, wake: abc.Callable[[], None] | None = None, scan: _Scan | None = None
+    ) -> Frame | None:
         with self._hub.condition:
             if self._lost:
                 raise self._lost
-            if self._queue:
-                self.last, size = self._queue.popleft()
+            frame, self._held = self._held, None
+            if frame is None and self._queue:
+                frame, size = self._queue.popleft()
                 self._bytes -= size
+            if frame is not None:
+                if scan is not None:
+                    scan.before, scan.newest = self.last, frame
+                self.last = frame
                 self._evaluating = self._acknowledge is not None
-                return self._hub.remember(self.last)
+                return self._hub.remember(frame)
             if self._hub.failure:
                 raise self._hub.failure
             if self._closed or self._hub.ended:
                 raise self._wait_error(EndOfStream)
-            self._wake = wake
+            if wake is not None and wake not in self._wakes:
+                self._wakes.append(wake)
             return None
 
     def _wait_error[E: WaitTimeout | EndOfStream](self, kind: type[E]) -> E:
@@ -391,8 +418,8 @@ class Observer:
 
     def _unlisten(self, wake: abc.Callable[[], None]) -> None:
         with self._hub.condition:
-            if self._wake is wake:
-                self._wake = None
+            if wake in self._wakes:
+                self._wakes.remove(wake)
 
     def _matches(self, frame: Frame, condition: Condition) -> bool:
         try:
@@ -401,7 +428,7 @@ class Observer:
             if self._acknowledge is not None:
                 with self._hub.condition:
                     self._evaluating = False
-                    caught_up = not self._queue
+                    caught_up = not self._queue and self._held is None
                 if caught_up:
                     self._acknowledge()
 
@@ -413,6 +440,43 @@ class Observer:
             raise ValueError(msg)
         return start != "next" and matches(self.last, condition)
 
+    @contextlib.contextmanager
+    def _scanning(self, start: _WaitStart) -> abc.Generator[_Scan | None, None, None]:
+        """Track what a wait reads, and give back the newest publication if it raises.
+
+        A current-state wait keeps nothing: its observer is private and closes after.
+        """
+        scan = None if start == "current" else _Scan(self.last)
+        try:
+            yield scan
+        except BaseException:
+            if scan is not None:
+                self._give_back(scan)
+            raise
+
+    def _give_back(self, scan: _Scan) -> None:
+        """Offer the newest publication a failed wait read to the next read first.
+
+        It counts against neither ``capacity`` nor ``max_bytes``, so a retry loop
+        cannot end its own observer. The older publications the wait read stay
+        consumed. Nothing is given back after another reader took a later one.
+        """
+        newest = scan.newest
+        if newest is None:
+            return
+        with self._hub.condition:
+            if (
+                self._lost
+                or self._closed
+                or self._held is not None
+                or self.last is not newest
+            ):
+                return
+            self._held = newest
+            self.last = scan.before
+            self._notify()
+            self._hub.condition.notify_all()
+
     def _wait(
         self, condition: Condition, timeout: float | None, start: _WaitStart
     ) -> Frame:
@@ -420,27 +484,43 @@ class Observer:
         previous = self._initial_match(condition, start)
         if previous and start == "current":
             return self.last
-        while True:
-            try:
-                frame = self._next(
-                    None if deadline is None else max(0.0, deadline - time.monotonic())
-                )
-            except (WaitTimeout, EndOfStream) as error:
-                error.condition = condition
-                raise
-            hit = self._matches(frame, condition)
-            if hit and (start != "appearance" or not previous):
-                return frame
-            previous = hit
+        with self._scanning(start) as scan:
+            while True:
+                try:
+                    frame = self._next(
+                        None
+                        if deadline is None
+                        else max(0.0, deadline - time.monotonic()),
+                        scan,
+                    )
+                except (WaitTimeout, EndOfStream) as error:
+                    error.condition = condition
+                    raise
+                hit = self._matches(frame, condition)
+                if hit and (start != "appearance" or not previous):
+                    return frame
+                previous = hit
 
     def wait_for(self, condition: Condition, *, timeout: float | None = 2) -> Frame:
-        """Consume subsequent publications through the first matching frame."""
+        """Consume subsequent publications through the first matching frame.
+
+        A wait that raises, whether by timeout, end of stream, an error in the
+        predicate or cancellation, gives back the newest publication it read. The
+        next read starts from that frame, the one on screen now, and the older
+        publications the wait read stay consumed. A closed or gapped observer
+        gives nothing back.
+        """
         return self._wait(condition, timeout, "next")
 
     def wait_for_appearance(
         self, condition: Condition, *, timeout: float | None = 2
     ) -> Frame:
-        """Consume through a false-to-true transition for the predicate."""
+        """Consume through a false-to-true transition for the predicate.
+
+        A wait that raises gives back its newest publication as :meth:`wait_for`
+        does. The next wait compares that frame with the one before it, so a change
+        at that frame still counts as an appearance.
+        """
         return self._wait(condition, timeout, "appearance")
 
 
