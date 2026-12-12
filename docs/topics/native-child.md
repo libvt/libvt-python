@@ -27,15 +27,19 @@ ConPTY up to 32,767. The configured grid cell limit also applies.
 ```
 
 {py:meth}`~libvt.session.Process.drain` confirms native acceptance of queued
-input. The child's ACK establishes which text reached the application.
-{py:meth}`~libvt.session.Process.send_line` accepts one logical line. An
-embedded CR or LF raises {py:exc}`~libvt.errors.UnsafePasteError`, including
-with `sanitize=True`. For multiline text use
-{py:meth}`~libvt.session.Process.paste` when the peer has enabled bracketed
-paste. Without brackets, the default is to reject line breaks. Pass
-`allow_unbracketed_newlines=True` only when the application should receive each
-line as input. {py:meth}`~libvt.session.Process.wait_exit` observes the direct
-child.
+input. If output ends during a write,
+{py:meth}`Process.drain() <libvt.session.Process.drain>` or
+{py:meth}`AsyncProcess.drain() <libvt.aio.AsyncProcess.drain>` can still confirm
+that write's accepted bytes. A drain with unsent bytes raises
+{py:exc}`~libvt.errors.ClosedSession`. The child's ACK establishes which text
+reached the application. {py:meth}`~libvt.session.Process.send_line` accepts one
+logical line. An embedded CR or LF raises
+{py:exc}`~libvt.errors.UnsafePasteError`, including with `sanitize=True`. For
+multiline text use {py:meth}`~libvt.session.Process.paste` when the peer has
+enabled bracketed paste. Without brackets, the default is to reject line breaks.
+Pass `allow_unbracketed_newlines=True` only when the application should receive
+each line as input. {py:meth}`~libvt.session.Process.wait_exit` observes the
+direct child.
 
 For a POSIX child using canonical mode, the session accounts for input
 already queued on the current line, including encoded paste markers.
