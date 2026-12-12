@@ -530,7 +530,7 @@ class Parser:
 
     def _tokens(
         self, data: abc.Buffer, *, wire_sink: WireActionSink | None = None
-    ) -> abc.Iterator[_Token]:
+    ) -> abc.Generator[_Token, None, None]:
         if self.ended:
             msg = "parser has finished"
             raise ValueError(msg)

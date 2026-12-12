@@ -239,7 +239,13 @@ MODULES = {
             ),
         },
     ),
-    "contrib.accelerator": Module("Native Scanner", {"Select a scanner": "select"}),
+    "contrib.accelerator": Module(
+        "Native Engine",
+        {
+            "Select an engine or scanner": "select",
+            "Read the implementation": "status counters ImplementationStatus",
+        },
+    ),
 }
 
 # The unit of navigation is the caller's operation. Long classes have separate
@@ -904,6 +910,8 @@ MODULE_GUIDE = {
     "contrib.accelerator": (
         "The {doc}`native scanner companion </topics/companion-scanner>` "
         "compiles its C scanner, calls {py:func}`select` and verifies the "
-        "resulting frames."
+        "resulting frames. {doc}`The native engine </topics/packed-cells>` "
+        "loads at the first terminal when `libvt-native` is installed; "
+        "{py:func}`status` says whether it did."
     ),
 }

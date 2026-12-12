@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 from libvt import Config, Terminal
-from libvt._packed import PackedRow
+from libvt._packed import PackedRow, _RowHandle
 from libvt.config import Limits
-from libvt.frame import Row
+from libvt.frame import Row, Run
 from libvt.recording import Checkpoint
 
 
@@ -113,6 +113,56 @@ def test_fork_keeps_one_charge_for_an_open_link(*, saved: bool) -> None:
         source.feed(b"B\x1b]8;;\x07\r\nC")
         assert tuple(row.text for row in source.frame.history) == ("AB",)
         assert source.frame.lines == ("C",)
+
+
+def test_a_reader_inside_materialize_survives_the_hand_back_archive() -> None:
+    """Archiving can release a native row while another reader unpacks it.
+
+    ``archived()`` publishes the row's columns, then lets go of the engine row. A
+    reader that read ``_packed`` before the writer got there holds the engine row
+    in a local variable until it finishes.
+    """
+    from libvt.style import Style
+
+    term = Terminal(rows=2, cols=1)
+    term._native = None
+    term.feed(b"x")
+    made = term.frame.grid[0]
+    assert isinstance(made, PackedRow) and made._columns.archive() is made._columns
+    data, styles = made._columns.data, made._columns.styles  # one column zlib keeps
+
+    class Engine:
+        cols = 1
+        archived = False
+
+        def __init__(self) -> None:
+            self.row: PackedRow | None = None
+            self.calls = 0
+
+        def materialize(self) -> tuple[bytes, tuple[Style, ...], None, bool]:
+            self.calls += 1
+            if self.calls == 1 and self.row is not None:
+                self.row.archived()  # the writer hands the row back mid-build
+            return data, styles, None, False
+
+        def metrics(self) -> tuple[int, int, int]:
+            return 1, 1, 33
+
+        def text(self, stop: int, display: bool) -> str:
+            return made._columns.text(stop, display=display)
+
+        def runs(self) -> tuple[Run, ...]:
+            return made.runs
+
+        def same(self, other: _RowHandle) -> bool:
+            return self is other
+
+    engine = Engine()
+    row = PackedRow._from_native(engine, False, 1)
+    engine.row = row
+    assert row.text == "x" and row.runs == made.runs
+    assert [cell.text for cell in row.cells] == ["x"]
+    assert row._native is None and row._packed is not None
 
 
 def test_linked_wide_frame_outlives_repaint_archival_and_eviction() -> None:

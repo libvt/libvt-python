@@ -33,6 +33,9 @@ dependencies = []
 
 [project.optional-dependencies]
 accelerator = []
+native = [
+  "libvt-native>=0.0.1a8",
+]
 tmux = []
 pytest = [
   "pytest>=8.0",
@@ -126,6 +129,10 @@ include = [
   "CONSTITUTION.md", "docs/project/*.md", "docs/redirects.txt", "tests/fixtures/pty_process_group.py",
   "docs/quickstart.md", "docs/player.md", "docs/migration.md", "docs/manifest.json", "docs/_ext",
   "docs/_intersphinx", "scripts/*.py",
+  "native/engine/vtengine.h", "native/engine/vtengine.c", "native/engine/_vtengine.c",
+  "native/engine/build.sh",
+  "native/libvt-native/pyproject.toml", "native/libvt-native/libvt_native_build.py",
+  "native/libvt-native/README.md", "native/libvt-native/src",
   "docs/examples/**/*.py", "docs/examples/**/*.json", "docs/topics/*.md",
   "docs/api/*.md", "docs/history.md",
   "docs/project/adr/*.md", "docs/_templates", "docs/_static/brand",
@@ -136,6 +143,9 @@ include = [
 
 [tool.uv]
 python-preference = "system"
+
+[tool.uv.sources]
+libvt-native = { path = "native/libvt-native" }
 
 [tool.uv.exclude-newer-package]
 ty = false
