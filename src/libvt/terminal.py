@@ -66,7 +66,7 @@ from .graphics import (
 from .grid import Grid, geometry
 from .host import ReportedDirectory, _shell_bytes, reported
 from .input import InputEvent, InputState, encode
-from .modes import AnsiMode, DecMode
+from .modes import _WIRE_MODES, DecMode
 from .observation import Observer, Publications, View
 from .status import ProgramStatus, StatusState, _report
 from .style import Hyperlink, Style, sgr, wire
@@ -90,7 +90,7 @@ _TERMCAPS = {
 _MOUSE_TRACKING = frozenset((9, 1000, 1002, 1003))
 _MOUSE_ENCODING = frozenset((1005, 1006, 1015, 1016))
 _ALTERNATE_MODES = frozenset((47, 1047, 1049))
-_SUPPORTED_MODES = frozenset(DecMode) | {10000 + mode for mode in AnsiMode}
+_SUPPORTED_MODES = frozenset(DecMode) | set(_WIRE_MODES[""].values())
 _DEC = dict(
     zip(
         map(chr, range(0x5F, 0x7F)),
@@ -761,7 +761,16 @@ class Terminal:
             self._reply_listener()
 
     def take_replies(self) -> bytes:
-        """Return all queued device replies in wire order and clear the queue."""
+        r"""Return all queued device replies in wire order and clear the queue.
+
+        Omitted and explicit zero mode selectors both query unrecognized mode zero.
+
+        >>> from libvt import Terminal
+        >>> term = Terminal(rows=1, cols=4)
+        >>> term.feed(b"\x1b[$p\x1b[?0$p\x1b[4$p")
+        >>> term.take_replies()
+        b'\x1b[0;0$y\x1b[?0;0$y\x1b[4;2$y'
+        """
         self._journal("take_replies")
         raw = bytes(self._replies)
         self._replies.clear()
@@ -1126,7 +1135,7 @@ class Terminal:
         bulk = params.groups == ((None,),)
         saved = self._saved_modes
         if bulk and restore:
-            codes = [n for n in saved if n != 2026]
+            codes = [n for n in saved if n in DecMode and n != 2026]
         elif bulk:
             entry = next(iter(self._modes & _ALTERNATE_MODES), 1049)
             codes = [
@@ -1393,15 +1402,17 @@ class Terminal:
             and len(p.groups) == 1
             and self._config.profile.queries.mode_queries
         ):
-            mode = n if pre == "?" else 10000 + n
-            status = self._fixed_mode_status(mode)
+            mode = _WIRE_MODES[pre].get(zero)
+            status = 0 if mode is None else self._fixed_mode_status(mode)
             if status is None:
                 status = 1 if mode in self._modes else 2
-            self._reply(f"\x1b[{pre}{n};{status}$y".encode())
+            self._reply(f"\x1b[{pre}{zero};{status}$y".encode())
             return
-        if f in "hl" and not mid:
+        if f in "hl" and not mid and pre in _WIRE_MODES:
             for group in p.groups:
-                self._mode((group[0] or 0) + (0 if pre == "?" else 10000), f == "h")
+                mode = _WIRE_MODES[pre].get(group[0] or 0)
+                if mode is not None:
+                    self._mode(mode, f == "h")
             return
         if pre in ("?", ">") and f in ("m", "n"):
             if self._config.profile.input.modify_other_keys:

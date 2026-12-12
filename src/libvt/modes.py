@@ -48,3 +48,10 @@ class AnsiMode(enum.IntEnum):
 
     INSERT = 4
     NEWLINE = 20
+
+
+# Frame.modes and checkpoints use 10000 + the standard mode number.
+_WIRE_MODES = {
+    "": {int(mode): 10000 + mode for mode in AnsiMode},
+    "?": {int(mode): int(mode) for mode in DecMode},
+}

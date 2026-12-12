@@ -565,7 +565,9 @@ class Grid:
         """Place a printable ASCII run, installing each ordinary row once."""
         index = 0
         while index < len(text):
-            if not index or self.pending:
+            if self.pending or (
+                not index and (self.leading or self.anchor is not None)
+            ):
                 # The first glyph can join a prior cluster or wrap at the margin.
                 self.put(
                     text[index], style, link, protected, modes, on_scroll=on_scroll

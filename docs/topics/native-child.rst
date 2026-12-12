@@ -22,6 +22,11 @@ Send a line and read its acknowledgement
 (0, True, True)
 
 :meth:`~libvt.session.Process.drain` confirms native acceptance of queued input.
+If output ends during a write,
+:meth:`Process.drain() <libvt.session.Process.drain>` or
+:meth:`AsyncProcess.drain() <libvt.aio.AsyncProcess.drain>` can still confirm
+that write's accepted bytes. A drain with unsent bytes raises
+:exc:`~libvt.errors.ClosedSession`.
 The child's ACK establishes which text reached the application.
 :meth:`~libvt.session.Process.send_line` accepts one logical line. An embedded
 CR or LF raises :exc:`~libvt.errors.UnsafePasteError`, including with
