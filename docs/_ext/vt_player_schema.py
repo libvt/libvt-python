@@ -215,6 +215,13 @@ class DemoStep:
     call_refs: tuple[SigRefRun, ...] = ()
     return_type_refs: tuple[SigRefRun, ...] = ()
 
+    @property
+    def sync_active(self) -> bool:
+        """Report the hold for the view displayed at this step."""
+        if self.view_dict is not None and "sync" in self.view_dict:
+            return self.view_dict["sync"] is True
+        return self.frame.sync_active
+
 
 @dataclass(frozen=True, slots=True)
 class DemoVariant:
@@ -620,6 +627,7 @@ def _check_view_dict(
                         f"{prefix}.view.graphics {num_key} must be number",
                     )
     elif kind == "diff":
+        _require(isinstance(view.get("sync", False), bool), f"{prefix} diff sync")
         _require(isinstance(view.get("beforeLabel"), str), f"{prefix} diff beforeLabel")
         _require(isinstance(view.get("afterLabel"), str), f"{prefix} diff afterLabel")
         lines = view.get("lines")
@@ -881,6 +889,7 @@ def _build_pydantic_models() -> tuple[t.Any, t.Any, t.Any] | None:
         afterLabel: str  # noqa: N815
         before: TerminalViewModel | None = None
         after: TerminalViewModel | None = None
+        sync: bool = False
         lines: list[DiffLineModel]
 
     class BytesChunkModel(pydantic.BaseModel):

@@ -861,6 +861,55 @@ def test_fixture_examples_run_from_the_displayed_imports(
     assert red.returncode == 1 and b"1 failed" in red.stdout
 
 
+def test_snapshot_guides_route_to_the_downloaded_pytest_case(
+    reference_site: Path, tmp_path: Path
+) -> None:
+    """Follow the snapshot task from either guide and run the supplied file."""
+    fixture_route = "api/syrupy/vt-snapshot"
+    fragment = "save-a-snapshot-with-pytest"
+    for route in ("quickstart", "examples/testing/syrupy-snapshots"):
+        path = reference_site / route / "index.html"
+        guide = BeautifulSoup(path.read_bytes(), "html.parser")
+        link = guide.select_one(f'article a[href$="{fixture_route}/#{fragment}"]')
+        assert link is not None, route
+
+    directory = reference_site / fixture_route
+    page = BeautifulSoup((directory / "index.html").read_bytes(), "html.parser")
+    assert page.select_one(f"article #{fragment}") is not None
+    download = page.select_one('article a.download[href$="/fixture_usage.py"]')
+    assert download is not None
+    href = download["href"]
+    assert isinstance(href, str)
+    fixture = tmp_path / "fixture_usage.py"
+    fixture.write_bytes((directory / href).read_bytes())
+    target = f"{fixture.name}::test_saved_snapshot"
+    advertised = page.select_one("article .highlight-console pre")
+    assert advertised is not None
+    assert advertised.get_text().strip().splitlines() == [
+        f"$ python -m pytest {target} --snapshot-update",
+        f"$ python -m pytest {target}",
+    ]
+
+    command = [sys.executable, "-I", "-m", "pytest", "-q", target]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"PYTEST_ADDOPTS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"}
+    }
+    for options in (["--snapshot-update"], []):
+        result = subprocess.run(
+            [*command, *options],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0 and b"1 passed" in result.stdout, result.stdout
+    assert "界OK" in (tmp_path / "__snapshots__/fixture_usage.ambr").read_text(
+        encoding="utf-8"
+    )
+
+
 def test_live_tmux_reference_uses_the_downloaded_client(
     reference_site: Path, tmp_path: Path
 ) -> None:

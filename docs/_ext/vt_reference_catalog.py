@@ -452,6 +452,60 @@ INSTANCE_FIELDS = {
 }
 
 FIELD_HELP = {
+    "BackendInfo.name": "The backend identifier, such as ``posix-pty`` or ``conpty``.",
+    "BackendInfo.available": "Whether the host can honor this backend request.",
+    "BackendInfo.reason": (
+        "The reason a request is unavailable. Available requests carry ``None``."
+    ),
+    "BackendInfo.features": "Capabilities of this request on the current host.",
+    "PosixPty.mode": (
+        "Initial line discipline. Choose ``native`` to keep the slave settings, "
+        "or select ``cooked``, ``cbreak`` or ``raw``. The child can change it later."
+    ),
+    "PosixPty.echo": (
+        "Override the slave's initial echo setting. ``None`` keeps the setting "
+        "selected by the line discipline."
+    ),
+    "PosixPty.python_executable": (
+        "Interpreter for the controlling-terminal launcher. ``None`` uses the "
+        "current Python executable. The launcher then runs the requested child."
+    ),
+    "ConPty.eof": (
+        "Use ``natural`` to wait for native stream EOF. ``close_on_exit`` closes "
+        "the pseudoconsole after the direct child exits."
+    ),
+    "Revision.source": "Identifier scoped to the publication source.",
+    "Revision.epoch": "Generation used to reject a baseline from before a reset.",
+    "Revision.serial": "Sequence number within the matching source, epoch and view.",
+    "Revision.view": "Viewport identity. Source publications use zero.",
+    "Changes.frame": "The publication to draw before saving its revision.",
+    "Changes.from_revision": (
+        "The requested baseline, or ``None`` when no baseline was supplied."
+    ),
+    "Changes.full_repaint": "Draw the complete viewport when this flag is set.",
+    "Changes.spans": (
+        "Half-open column intervals in the target viewport. They include the "
+        "previous and current visible cursor cells when the cursor changes."
+    ),
+    "Changes.scroll_rows": (
+        "Number of rows newly retained in history. Apply the spans to the "
+        "prior drawing using fixed viewport coordinates."
+    ),
+    "Changes.history_added": "Number of rows added to retained history.",
+    "Changes.history_evicted": (
+        "Number of retained baseline rows that are absent from the target."
+    ),
+    "Changes.cursor_changed": (
+        "Whether the captured cursor changed, including its pending wrap state."
+    ),
+    "Changes.appearance_changed": (
+        "Whether the theme, including its palette, or reverse-video state changed."
+    ),
+    "Changes.metadata_changed": (
+        "Whether title, shell, status or terminal mode metadata changed."
+    ),
+    "Changes.graphics_changed": "Whether the captured graphics state changed.",
+    "Changes.reason": "The explanation when a full repaint is needed.",
     "Style.underline": "SGR cells carry a named :class:`UnderlineStyle` value.",
     "Style.fg": "Named, indexed or direct :class:`RGB` foreground, or the default.",
     "RGB.r": "Red intensity from 0 to 255.",
@@ -566,8 +620,9 @@ CLASS_HELP = {
         ":attr:`Style.underline_color` stores the line's color separately."
     ),
     "frame.Frame": (
-        "Read :attr:`~libvt.terminal.Terminal.frame` or "
-        ":attr:`~libvt.session.Session.frame` to retain a publication. The "
+        "Read :attr:`Terminal.frame <libvt.terminal.Terminal.frame>` or "
+        ":attr:`Session.frame <libvt.session.Session.frame>` to retain a "
+        "publication. The "
         ":doc:`wide-cell example </api/frames>` keeps a frame across a "
         "subsequent write."
     ),
@@ -708,8 +763,11 @@ CLASS_HELP = {
         "attached session."
     ),
     "contrib.syrupy.VtSnapshotExtension": (
-        "Compare :func:`~libvt.testing.golden` or "
-        ":func:`~libvt.testing.vt_screen` using the fixture in the "
+        "Pass a :class:`~libvt.terminal.Terminal` to "
+        ":meth:`VtSnapshotExtension.serialize` for the "
+        ":func:`~libvt.testing.serialize_vt_snapshot` box of its published cells. "
+        "Pass :attr:`~libvt.terminal.Terminal.frame` to save the versioned "
+        ":func:`~libvt.testing.golden`. See the "
         ":doc:`Syrupy guide </topics/visual-snapshots>`."
     ),
 }

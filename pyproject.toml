@@ -126,6 +126,7 @@ include = [
   "CONSTITUTION.md", "docs/project/*.md", "docs/redirects.txt", "tests/fixtures/pty_process_group.py",
   "docs/quickstart.md", "docs/player.rst", "docs/migration.rst", "docs/manifest.json", "docs/_ext",
   "docs/_intersphinx", "scripts/*.py",
+  "docs/topics/retained-output.md", "docs/topics/object-graph.md",
   "docs/examples/**/*.py", "docs/examples/**/*.json", "docs/topics/index.md", "docs/topics/*.rst",
   "docs/topics/migrating-from-pyte.md", "docs/api/index.md", "docs/api/*.rst", "docs/history.md",
   "docs/project/adr/*.md", "docs/_templates", "docs/_static/brand",

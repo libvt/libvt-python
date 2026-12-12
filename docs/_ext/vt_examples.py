@@ -308,10 +308,11 @@ _RECIPE_INTRO = {
         "{py:func}`~libvt.testing.assert_box`."
     ),
     "syrupy-snapshots": (
-        "Compare a published terminal using "
-        "{py:func}`~libvt.contrib.syrupy.vt_snapshot` and inspect the "
-        "representation saved by "
-        "{py:class}`~libvt.contrib.syrupy.VtSnapshotExtension`."
+        "Preview the Amber text written by "
+        "{py:class}`~libvt.contrib.syrupy.VtSnapshotExtension` after masking "
+        "a process ID. Use the "
+        "{ref}`Syrupy fixture test <save-a-snapshot-with-pytest>` "
+        "to save and compare a snapshot with pytest."
     ),
     "aio-stream-transport": (
         "Pass a reader and writer to {py:func}`~libvt.aio.attach`, wait for a "
@@ -1072,7 +1073,7 @@ def _render_recipe_aside_html(spec: ExampleSpec, meta: RecipeMeta) -> str:
         if view_kind == "terminal"
         else ""
     )
-    sync_hidden = "" if opening_frame.sync_active else " hidden"
+    sync_hidden = "" if opening_step.sync_active else " hidden"
     tip_text = opening_step.short_tip or "Before first call"
     return (
         '<section class="vt-recipe-aside" data-vt-recipe-aside'

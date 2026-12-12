@@ -313,7 +313,7 @@ def _render_step_view_html(step: DemoStep, *, opening: int) -> str:
     view = step.view_dict or {}
     kind = str(view.get("kind", "terminal"))
     off_attr = "" if step.index == opening else " data-off"
-    sync_flag = "true" if frame.sync_active else "false"
+    sync_flag = "true" if step.sync_active else "false"
 
     if kind == "diff":
         b_label = html.escape(str(view.get("beforeLabel", "Before")))
@@ -806,7 +806,7 @@ def render_player_from_bootstrap(
     else:
         open_label = "Events view"
 
-    sync_hidden = "" if opening_frame.sync_active else " hidden"
+    sync_hidden = "" if opening_step.sync_active else " hidden"
     cursor_hidden = "" if opening_kind == "terminal" else " hidden"
     count_text = (
         f"Final \u00b7 {total} steps"

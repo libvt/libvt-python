@@ -1728,7 +1728,10 @@ def test_built_gallery_links_and_pixel_payloads(tmp_path: pathlib.Path) -> None:
 
 def test_synchronized_walkthrough_labels_both_observations() -> None:
     """The hold shows a labeled working paint beside the retained publication."""
-    steps = _compile_default("walkthrough").payload["steps"]
+    from docs._ext.vt_player import _render_step_view_html
+
+    walkthrough = _compile_default("walkthrough")
+    steps = walkthrough.payload["steps"]
     assert isinstance(steps, list), "the walkthrough payload lists its steps"
     step = steps[6]
     assert isinstance(step, dict), "step 6 is an object"
@@ -1741,6 +1744,18 @@ def test_synchronized_walkthrough_labels_both_observations() -> None:
     )
     assert step["result"]["committed_row_3"] == ""
     assert "STATUS" in step["result"]["working_row_3"]
+    assert view["before"]["sync"] is False and view["after"]["sync"] is True
+    assert view["sync"] is True
+    assert view["lines"] == [
+        {"kind": "hdr", "text": "Row 4"},
+        {"kind": "add", "text": step["result"]["working_row_3"]},
+    ]
+    assert 'data-sync="true"' in _render_step_view_html(
+        walkthrough.example.steps[6], opening=6
+    )
+    assert 'data-sync="false"' in _render_step_view_html(
+        walkthrough.example.steps[7], opening=7
+    )
 
 
 def test_recipe_captions_match_the_observed_process_and_parser() -> None:

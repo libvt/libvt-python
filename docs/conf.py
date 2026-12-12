@@ -48,7 +48,10 @@ conf = merge_sphinx_config(
         "css/published-frame.css",
         "css/example-glyphs.css",
     ],
-    html_js_files=[("js/vt-player.js", {"defer": "defer"})],
+    html_js_files=[
+        ("js/site-navigation.js", {"defer": "defer"}),
+        ("js/vt-player.js", {"defer": "defer"}),
+    ],
     html_extra_path=["manifest.json"],
     sphinx_font_preload=[
         *DEFAULT_SPHINX_FONT_PRELOAD,
@@ -66,6 +69,8 @@ conf = merge_sphinx_config(
         "topics/index.md",
         "topics/migrating-from-pyte.md",
         "topics/*.rst",
+        "topics/retained-output.md",
+        "topics/object-graph.md",
         "api/index.md",
         "api/*.rst",
         "api/**/*.rst",

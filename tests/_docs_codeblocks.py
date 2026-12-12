@@ -72,6 +72,8 @@ _LIVE_DOCS = frozenset(
         "docs/history.md",
         "docs/topics/index.md",
         "docs/topics/migrating-from-pyte.md",
+        "docs/topics/object-graph.md",
+        "docs/topics/retained-output.md",
         "docs/api/index.md",
         "docs/project/*.md",
         "docs/project/adr/00*.md",

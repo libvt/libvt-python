@@ -7,8 +7,8 @@ Use {py:class}`~libvt.terminal.Terminal` to emulate saved output. Use
 
 ## Install
 
-From the Published Frame checkout or unpacked source distribution, install
-the package in a Python 3.12 or newer environment. The optional Syrupy extra
+From this edition's checkout or unpacked source distribution, install the
+package in a Python 3.12 or newer environment. The optional Syrupy extra
 also installs the fixtures in {py:mod}`libvt.contrib.pytest`. The
 {doc}`optional integrations guide <topics/integrations>` covers native tmux,
 explicit plugin loading and the C scanner.
@@ -76,8 +76,7 @@ term.feed_text("\x1b[1;32m界!\x1b[m")
 assert_box(term, "┌────┐\n│界! │\n└────┘", cursor=(0, 3))
 ```
 
-For stored visual assertions, pass {py:func}`~libvt.testing.golden` the frame and use the {py:func}`~libvt.contrib.syrupy.vt_snapshot`
-fixture's equality comparison and run `pytest --snapshot-update` once.
-The {doc}`Syrupy recipe <examples/testing/syrupy-snapshots>` shows the saved
-representation. {doc}`Testing and persistence <topics/testing>` describes
-wide-cell differences and replaying a failed test.
+Download and run the {ref}`Syrupy fixture test <save-a-snapshot-with-pytest>`
+to save a styled wide cell and compare it on later runs.
+{doc}`Replay a failed test <topics/failure-replay>` shows how to save the
+input leading up to a mismatch.
