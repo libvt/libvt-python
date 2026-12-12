@@ -209,6 +209,8 @@ def _members(cls: type) -> dict[str, tuple[str, str]]:
         "Row": "__getitem__",
         "TerminalFactory": "__call__",
         "ProcessFactory": "__call__",
+        "AsyncProcessFactory": "__call__",
+        "PtyFactory": "__call__",
     }
     special = indexed.get(cls.__name__)
     if special:

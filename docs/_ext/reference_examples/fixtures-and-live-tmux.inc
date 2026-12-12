@@ -188,11 +188,86 @@ The second compares the styled wide cell with the stored frame.
 
       from syrupy.assertion import SnapshotAssertion
       from libvt.contrib.pytest import TerminalFactory
-      from libvt.testing import vt_screen
 
    .. literalinclude:: /_ext/reference_examples/fixture_usage.py
       :language: python
       :pyobject: test_saved_snapshot
+
+.. example-for:: pytest-plugin/asyncprocessfactory
+
+Use :class:`~libvt.contrib.pytest.AsyncProcessFactory` to type the fixture. The child starts when the test enters the context.
+
+.. container:: libvt-pytest-example
+
+   .. code-block:: python
+
+      import asyncio
+      import sys
+      from libvt.contrib.pytest import AsyncProcessFactory
+
+   .. literalinclude:: /_ext/reference_examples/fixture_usage.py
+      :language: python
+      :pyobject: test_async_geometry
+
+.. example-for:: pytest-plugin/vt-async-spawn
+
+Wait for a prompt before sending a line. The context closes the child even if the assertion fails.
+
+.. container:: libvt-pytest-example
+
+   .. code-block:: python
+
+      import asyncio
+      import sys
+      from libvt.contrib.pytest import AsyncProcessFactory
+
+   .. literalinclude:: /_ext/reference_examples/fixture_usage.py
+      :language: python
+      :pyobject: test_async_reply
+
+.. example-for:: pytest-plugin/tmuxserver
+
+Use the pane ID from :meth:`~libvt.contrib.pytest.TmuxServer.new_session` to query that pane.
+
+.. container:: libvt-pytest-example
+
+   .. code-block:: python
+
+      from libvt.contrib.pytest import TmuxServer
+
+   .. literalinclude:: /_ext/reference_examples/fixture_usage.py
+      :language: python
+      :pyobject: test_pane_size
+
+.. example-for:: pytest-plugin/vt-tmux
+
+Start a private server with the first session. Pytest stops it after the test and skips the test if tmux is missing.
+
+.. container:: libvt-pytest-example
+
+   .. code-block:: python
+
+      from libvt.contrib.pytest import TmuxServer
+
+   .. literalinclude:: /_ext/reference_examples/fixture_usage.py
+      :language: python
+      :pyobject: test_private_session
+
+.. example-for:: pytest-plugin/vt-timeout
+
+Pass the usual timeout in seconds. Set ``LIBVT_TIMEOUT_SCALE=3`` to allow fifteen seconds for this wait on a slow machine.
+
+.. container:: libvt-pytest-example
+
+   .. code-block:: python
+
+      import sys
+      from collections.abc import Callable
+      from libvt.contrib.pytest import ProcessFactory
+
+   .. literalinclude:: /_ext/reference_examples/fixture_usage.py
+      :language: python
+      :pyobject: test_scaled_wait
 
 .. example-for:: tmux/connect
 

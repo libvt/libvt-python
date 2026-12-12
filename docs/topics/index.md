@@ -51,6 +51,10 @@ and programs those adapters use.
 - {doc}`input` and {doc}`guest-profiles` show how modes affect encoded keys and query replies.
 - {doc}`flight-recorder` captures a bounded raw tail for diagnostics.
 
+## Test a program
+
+- {doc}`full-screen-programs` drives readline, curses and fzf children, a tmux server and slow-machine deadlines.
+
 ```{toctree}
 :hidden:
 

@@ -60,6 +60,12 @@ with vt.spawn([sys.executable, "-u", "-c", program], rows=5, cols=20) as child:
     assert "ACK:enip" in child.wait_eof(timeout=15).lines
 ```
 
+Each `timeout` is a failure deadline. A wait returns as soon as its text
+appears, so a passing run does not spend the 15 seconds. The README example
+uses 5 seconds for the same program, and neither value is tuned. In pytest,
+pass a deadline through the {fixture}`vt_timeout` fixture and set
+`LIBVT_TIMEOUT_SCALE=3` to give a slow CI runner three times as long.
+
 {py:meth}`~libvt.observation.Observer.wait_for_appearance` can recognize a publication even when the program
 immediately paints over it. Exit status and final output have independent
 waits. See {doc}`sessions and adapters <topics/hosting>` for input draining,

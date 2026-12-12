@@ -1,0 +1,472 @@
+"""Recipes for full-screen programs and the fixtures they use."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import typing as t
+
+import pytest
+
+from libvt.recording import Recording
+
+if t.TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from libvt.contrib.pytest import AsyncProcessFactory, TmuxServer
+
+PAGE = (
+    pathlib.Path(__file__).parents[1] / "docs" / "topics" / "full-screen-programs.rst"
+)
+POSIX = sys.platform != "win32"
+
+
+@dataclasses.dataclass(frozen=True)
+class Block:
+    """One directive on the recipe page."""
+
+    heading: str
+    directive: str
+    options: dict[str, str]
+    body: str
+    line: int
+
+
+def blocks(kind: str) -> list[Block]:
+    """Return each ``kind`` directive on the recipe page with its heading."""
+    lines = PAGE.read_text(encoding="utf-8").splitlines()
+    heading, found = "", []
+    for number, text in enumerate(lines):
+        if number + 1 < len(lines) and re.fullmatch(r"([-=])\1+", lines[number + 1]):
+            heading = text
+        if (match := re.fullmatch(rf"\.\. {kind}::\s*(.*)", text)) is None:
+            continue
+        body: list[str] = []
+        for later in lines[number + 1 :]:
+            if later.strip() and not later.startswith("   "):
+                break
+            body.append(later[3:])
+        options = {}
+        while body and (opt := re.fullmatch(r":(\w+):\s*(.*)", body[0])):
+            options[opt[1]] = opt[2]
+            body.pop(0)
+        found.append(
+            Block(
+                heading, match[1], options, "\n".join(body).strip() + "\n", number + 1
+            )
+        )
+    return found
+
+
+def test_the_page_skips_each_recipe_only_where_its_program_cannot_run() -> None:
+    """The guards name the platform and, for fzf, the program."""
+    guards = {b.heading: b.options["skipif"] for b in blocks("doctest")}
+    assert len(guards) == 3
+    for heading, guard in guards.items():
+        assert eval(guard) is (  # the page's own skip guard
+            not POSIX or ("fzf" in heading and shutil.which("fzf") is None)
+        ), heading
+
+
+def test_every_pytest_recipe_on_the_page_passes(tmp_path: pathlib.Path) -> None:
+    """Each ``def test_`` block runs under pytest with the real fixtures."""
+    snippets = [b for b in blocks("code-block") if "def test_" in b.body]
+    assert {m for b in snippets for m in re.findall(r"def (test_\w+)", b.body)} == {
+        "test_readline_prompt",
+        "test_fzf_picks_a_line",
+        "test_async_child",
+        "test_shell_in_a_private_tmux",
+    }
+    for number, block in enumerate(snippets):
+        (tmp_path / f"test_recipe_{number}.py").write_text(block.body, encoding="utf-8")
+    done = run_pytest(tmp_path, "-rs", *sorted(p.name for p in tmp_path.glob("test_*")))
+    assert done.returncode == 0, done.stdout + done.stderr
+    skipped = re.findall(r"SKIPPED .*?: (.*)", done.stdout)
+    expected = []
+    if shutil.which("fzf") is None or not POSIX:
+        expected.append("fzf is not installed")
+    if not POSIX:
+        expected.append("readline needs a POSIX terminal")
+    if shutil.which("tmux") is None:
+        expected.append("tmux is not installed")
+    assert sorted(skipped) == sorted(expected)
+
+
+def run_pytest(
+    folder: pathlib.Path, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run pytest in a fresh interpreter with this checkout's plugin loaded."""
+    environment = {
+        **os.environ,
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "LIBVT_TIMEOUT_SCALE": "",
+        **(env or {}),
+    }
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "--no-header",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "libvt.contrib.pytest",
+            "--rootdir",
+            str(folder),
+            *args,
+        ],
+        cwd=folder,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+def reap(pid: int) -> None:
+    """Stop a process a failed test may have left, ignoring one that is gone."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+
+
+def alive(pid: int) -> bool:
+    """Whether the operating system still lists a process."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def exited(pid: int) -> bool:
+    """Whether a process has exited. Only its parent can reap it, so a zombie counts."""
+    if not alive(pid):
+        return True
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+    except OSError:  # no /proc on this platform, or the parent just reaped it
+        stat = ""
+    if stat:
+        state = stat.rpartition(")")[2].split()[0]
+    else:
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    return not state or state.startswith("Z")
+
+
+class TestAsynchronousTwin:
+    """``vt_async_spawn`` is ``vt_spawn`` for a coroutine."""
+
+    @pytest.mark.skipif(not POSIX, reason="needs POSIX process signals")
+    def test_the_context_reaps_the_child_and_a_second_use_starts_a_new_one(
+        self, vt_async_spawn: AsyncProcessFactory
+    ) -> None:
+        """Each entry launches a child; leaving the context ends it."""
+
+        async def drive() -> tuple[int, int, bool]:
+            argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+            async with vt_async_spawn(argv) as first:
+                first_pid = first.pid
+            async with vt_async_spawn(argv) as second:
+                second_pid = second.pid
+            return first_pid, second_pid, alive(first_pid)
+
+        first, second, still_alive = asyncio.run(drive())
+        assert first != second
+        assert not still_alive
+        assert not alive(second)
+
+    @pytest.mark.skipif(not POSIX, reason="needs POSIX process signals")
+    def test_teardown_closes_a_child_a_test_left_open(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """A test that never leaves the context has its child ended at teardown."""
+        pids, state = tmp_path / "pid.txt", tmp_path / "state.txt"
+        (tmp_path / "conftest.py").write_text(
+            f"""
+import os
+import pathlib
+
+import pytest
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    # Look right after the fixtures finish, before interpreter exit can reap anything.
+    yield
+    try:
+        os.kill(int(pathlib.Path({str(pids)!r}).read_text()), 0)
+        found = "alive"
+    except ProcessLookupError:
+        found = "gone"
+    pathlib.Path({str(state)!r}).write_text(found)
+""",
+            encoding="utf-8",
+        )
+        (tmp_path / "test_leak.py").write_text(
+            f"""
+import asyncio
+import pathlib
+import sys
+
+KEEP = []
+CHILD = (
+    "import signal, time; "
+    "signal.signal(signal.SIGHUP, signal.SIG_IGN); time.sleep(60)"
+)
+
+
+def test_leave_the_context_open(vt_async_spawn):
+    loop = asyncio.new_event_loop()
+    context = vt_async_spawn([sys.executable, "-c", CHILD])
+    child = loop.run_until_complete(context.__aenter__())
+    KEEP.append((loop, context, child))
+    pathlib.Path({str(pids)!r}).write_text(str(child.pid))
+""",
+            encoding="utf-8",
+        )
+        done = run_pytest(tmp_path, "test_leak.py")
+        pid = int(pids.read_text())
+        try:
+            assert done.returncode == 0, done.stdout + done.stderr
+            assert state.read_text() == "gone"
+        finally:
+            reap(pid)
+
+    @pytest.mark.skipif(not POSIX, reason="the child uses a POSIX terminal")
+    def test_a_failed_test_keeps_the_screen_the_assertion_saw(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """With ``--vt-replay-dir`` the recording of an asynchronous child is kept."""
+        (tmp_path / "test_failed.py").write_text(
+            """
+import asyncio
+import sys
+
+from libvt.testing import assert_screen
+
+
+def test_child(vt_async_spawn):
+    async def drive():
+        argv = [sys.executable, "-u", "-c", "print('hello'); input()"]
+        async with vt_async_spawn(argv, rows=3, cols=12) as child:
+            await child.wait_for("hello", timeout=30)
+            assert_screen(child.frame, ["wrong"])
+
+    asyncio.run(drive())
+""",
+            encoding="utf-8",
+        )
+        folder = tmp_path / "journals"
+        done = run_pytest(tmp_path, f"--vt-replay-dir={folder}", "test_failed.py")
+        assert done.returncode == 1 and "ScreenMismatch" in done.stdout
+        (journal,) = folder.glob("*.vtr")
+        replay = Recording.load(journal).replay(chunk_size=1)
+        assert replay.frame.lines[0] == "hello"
+
+    @pytest.mark.skipif(not POSIX, reason="the child uses a POSIX terminal")
+    def test_a_program_that_cannot_start_raises_in_the_test(
+        self, vt_async_spawn: AsyncProcessFactory, tmp_path: pathlib.Path
+    ) -> None:
+        """The error reaches the test and teardown has nothing to close."""
+
+        async def drive() -> None:
+            async with vt_async_spawn([str(tmp_path / "missing-program")]):
+                pytest.fail("a missing program must not start")
+
+        with pytest.raises(OSError, match="missing-program"):
+            asyncio.run(drive())
+
+
+needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux unavailable")
+
+
+class TestPrivateTmuxServer:
+    """``vt_tmux`` owns a server nobody else can reach."""
+
+    @needs_tmux
+    def test_the_server_listens_on_its_own_socket(self, vt_tmux: TmuxServer) -> None:
+        """Ask tmux which socket it listens on and which sessions it holds."""
+        assert vt_tmux.argv[1:3] == ("-f", os.devnull)
+        pane = vt_tmux.new_session("owned", "cat", rows=6, cols=30)
+        assert pane.startswith("%")
+        assert vt_tmux.run("display-message", "-p", "#{socket_path}").strip() == str(
+            vt_tmux.socket
+        )
+        assert vt_tmux.run("list-sessions", "-F", "#{session_name}").split() == [
+            "owned"
+        ]
+        assert vt_tmux.socket.parent.name.startswith("vt-tmux-")
+        assert len(str(vt_tmux.socket)) < 100
+
+    @needs_tmux
+    def test_the_control_client_attaches_to_the_same_server(
+        self, vt_tmux: TmuxServer, vt_timeout: Callable[[float], float]
+    ) -> None:
+        """``connect`` reaches the sessions the fixture created."""
+        pane = vt_tmux.new_session("demo", "sh", rows=8, cols=40)
+
+        async def drive() -> str:
+            async with vt_tmux.connect() as client:
+                feed = await client.watch_pane(pane)
+                async with (
+                    client.control_pane(pane) as control,
+                    feed.observe() as seen,
+                ):
+                    await control.send_line("printf 'VERIFIED-%s\\n' PANE")
+                    found = await seen.wait_for_appearance(
+                        "VERIFIED-PANE", timeout=vt_timeout(5)
+                    )
+                    return found.text
+
+        assert "VERIFIED-PANE" in asyncio.run(drive())
+
+    @needs_tmux
+    @pytest.mark.parametrize("outcome", ["passes", "fails"])
+    def test_teardown_stops_the_server_and_deletes_the_socket(
+        self, tmp_path: pathlib.Path, outcome: str
+    ) -> None:
+        """The server exits and the directory goes, whether or not the test passed."""
+        report = tmp_path / "server.json"
+        (tmp_path / "test_server.py").write_text(
+            f"""
+import json
+import pathlib
+
+
+def test_start_a_server(vt_tmux):
+    vt_tmux.new_session("owned", "sleep", "60")
+    pid = int(vt_tmux.run("display-message", "-p", "#{{pid}}"))
+    pathlib.Path({str(report)!r}).write_text(
+        json.dumps({{"socket": str(vt_tmux.socket), "pid": pid}})
+    )
+    assert {outcome == "passes"}
+""",
+            encoding="utf-8",
+        )
+        done = run_pytest(tmp_path, "test_server.py")
+        info = json.loads(report.read_text())
+        folder = pathlib.Path(info["socket"]).parent
+        try:
+            assert done.returncode == (0 if outcome == "passes" else 1), done.stdout
+            assert not folder.exists()
+            assert exited(info["pid"])
+        finally:
+            reap(info["pid"])
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_the_test_skips_cleanly_when_tmux_is_not_installed(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """A machine without tmux reports a skip, not an error."""
+        empty = tmp_path / "empty-path"
+        empty.mkdir()
+        (tmp_path / "test_absent.py").write_text(
+            "def test_needs_tmux(vt_tmux):\n    raise AssertionError('ran')\n",
+            encoding="utf-8",
+        )
+        done = run_pytest(tmp_path, "-rs", "test_absent.py", env={"PATH": str(empty)})
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "1 skipped" in done.stdout and "tmux is not installed" in done.stdout
+
+    @pytest.mark.skipif(not POSIX, reason="Unix socket paths")
+    def test_a_long_temporary_directory_still_gets_a_short_socket_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A path past the socket limit would stop tmux from listening."""
+        from libvt.contrib._tmux_server import TmuxServer
+
+        monkeypatch.setattr(tempfile, "tempdir", "/tmp/" + "x" * 90)
+        server = TmuxServer("tmux")
+        try:
+            assert len(str(server.socket)) < 100
+        finally:
+            server.kill()
+
+    def test_the_server_does_not_inherit_the_callers_tmux_variables(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A test run inside tmux must not reach for the surrounding server."""
+        from libvt.contrib._tmux_server import TmuxServer
+
+        monkeypatch.setenv("TMUX", "/tmp/outer,1,0")
+        monkeypatch.setenv("TMUX_PANE", "%9")
+        server = TmuxServer("tmux")
+        try:
+            assert "TMUX" not in server.env and "TMUX_PANE" not in server.env
+            assert server.env["TERM"] == "xterm-256color"
+        finally:
+            server.kill()
+
+    def test_stopping_twice_or_a_server_that_never_started_is_not_an_error(
+        self,
+    ) -> None:
+        """``kill`` is idempotent and still deletes the directory."""
+        from libvt.contrib._tmux_server import TmuxServer
+
+        server = TmuxServer(str(pathlib.Path(os.devnull).parent / "missing-tmux"))
+        folder = server.socket.parent
+        assert folder.is_dir()
+        server.kill()
+        server.kill()
+        assert not folder.exists()
+
+
+class TestTimeoutScale:
+    """``LIBVT_TIMEOUT_SCALE`` lengthens the deadlines passed through ``vt_timeout``."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [(None, 5), ("", 5), ("1", 5), ("3", 15), ("0.5", 2.5), (" 2 ", 10)],
+    )
+    def test_the_scale_multiplies_the_seconds(
+        self,
+        vt_timeout: Callable[[float], float],
+        monkeypatch: pytest.MonkeyPatch,
+        raw: str | None,
+        expected: float,
+    ) -> None:
+        """Unset, empty and one leave a deadline as written."""
+        if raw is None:
+            monkeypatch.delenv("LIBVT_TIMEOUT_SCALE", raising=False)
+        else:
+            monkeypatch.setenv("LIBVT_TIMEOUT_SCALE", raw)
+        assert vt_timeout(5) == expected
+        assert vt_timeout(0) == 0
+
+    @pytest.mark.parametrize("raw", ["0", "-1", "abc", "inf", "nan", "1e999", "2x"])
+    def test_a_scale_that_would_disable_waits_is_an_error(
+        self,
+        vt_timeout: Callable[[float], float],
+        monkeypatch: pytest.MonkeyPatch,
+        raw: str,
+    ) -> None:
+        """Zero, negative and non-numeric values name the variable."""
+        monkeypatch.setenv("LIBVT_TIMEOUT_SCALE", raw)
+        with pytest.raises(ValueError, match="LIBVT_TIMEOUT_SCALE"):
+            vt_timeout(5)
+
+    @pytest.mark.parametrize("seconds", [-1, float("inf"), float("nan"), True])
+    def test_seconds_must_be_finite_and_not_negative(
+        self, vt_timeout: Callable[[float], float], seconds: float
+    ) -> None:
+        """The deadline you pass is checked, not only the scale."""
+        with pytest.raises(ValueError, match="seconds"):
+            vt_timeout(seconds)

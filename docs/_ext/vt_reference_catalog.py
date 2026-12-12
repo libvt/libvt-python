@@ -202,7 +202,12 @@ MODULES = {
             "Supply a terminal or parser": (
                 "vt_terminal vt_factory TerminalFactory vt_parser vt_recorder"
             ),
-            "Drive a child": "vt_spawn vt_pty ProcessFactory PtyFactory",
+            "Drive a child": (
+                "vt_spawn vt_async_spawn vt_pty ProcessFactory AsyncProcessFactory "
+                "PtyFactory"
+            ),
+            "Isolate a tmux server": "vt_tmux TmuxServer",
+            "Scale a wait deadline": "vt_timeout",
         },
     ),
     "contrib.syrupy": Module(

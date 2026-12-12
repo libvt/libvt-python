@@ -13,7 +13,7 @@ import pytest
 import libvt as vt
 from libvt import aio
 from libvt.errors import EndOfStream, UnsafePasteError, WaitTimeout
-from libvt.testing import golden, path_mask
+from libvt.testing import golden
 
 
 @pytest.mark.parametrize(
@@ -328,10 +328,7 @@ def test_posix_and_windows_visual_masks_retain_original_wire() -> None:
     wire = b"/tmp/a/x\r\nC:\\work\\a\\x"
     with t.record() as r:
         t.feed(wire)
-    masks = (
-        path_mask(pathlib.PurePosixPath("/tmp/a")),
-        path_mask(pathlib.PureWindowsPath("C:/work/a")),
-    )
+    masks = (pathlib.PurePosixPath("/tmp/a"), pathlib.PureWindowsPath("C:/work/a"))
     visual = golden(t, mask=masks).serialize()
     assert "/tmp/a" not in visual and "work" not in visual
     assert r.replay().frame.lines == ("/tmp/a/x", "C:\\work\\a\\x")

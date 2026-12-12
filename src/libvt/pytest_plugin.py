@@ -10,33 +10,43 @@ pytest_plugins = ("libvt.contrib.pytest",)
 
 if t.TYPE_CHECKING:
     from .contrib.pytest import (
+        AsyncProcessFactory,
         ProcessFactory,
         PtyFactory,
         TerminalFactory,
+        TmuxServer,
         pytest_addoption,
         pytest_configure,
         pytest_runtest_makereport,
+        vt_async_spawn,
         vt_factory,
         vt_parser,
         vt_pty,
         vt_recorder,
         vt_spawn,
         vt_terminal,
+        vt_timeout,
+        vt_tmux,
     )
 
     __all__ = [
+        "AsyncProcessFactory",
         "ProcessFactory",
         "PtyFactory",
         "TerminalFactory",
+        "TmuxServer",
         "pytest_addoption",
         "pytest_configure",
         "pytest_runtest_makereport",
+        "vt_async_spawn",
         "vt_factory",
         "vt_parser",
         "vt_pty",
         "vt_recorder",
         "vt_spawn",
         "vt_terminal",
+        "vt_timeout",
+        "vt_tmux",
     ]
 else:
     __all__ = _plugin.__all__

@@ -10,12 +10,21 @@ import re
 import textwrap
 import types
 import unicodedata
+import warnings
 from collections import abc
 from dataclasses import dataclass
 from typing import Literal
 
 from . import _scripted, recorder as _recorder
-from ._presentation import ScrubberSpec, _Rule, compile_rules, prepare
+from ._presentation import (
+    MaskSpec,
+    ScrubberSpec,
+    _Rule,
+    compile_masks,
+    compile_rules,
+    masked_cells,
+    prepare,
+)
 from ._visual_diff import (
     _canonical_golden_gaps,
     column_lengths,
@@ -55,27 +64,33 @@ def _printable(s: str) -> str:
 
 
 def _box_parts(
-    row: Row, masks: tuple[re.Pattern[str], ...] = (), *, fill_spacers: bool = True
+    row: Row, masked: abc.Container[int] = (), *, fill_spacers: bool = True
 ) -> list[str]:
     """Format each physical column, including padding before a wrapped wide glyph."""
-    ranges = [
-        (m.start(), m.end()) for rule in masks for m in rule.finditer(row.display_text)
-    ]
     parts = []
-    offset = 0
     cells = row.cells
     for col, cell in enumerate(cells):
         raw = _display_glyph(cells, col) if fill_spacers else cell.text
-        if raw and any(a < offset + len(raw) and offset < b for a, b in ranges):
+        if raw and col in masked:
             parts.append("·" * (cell.width or 1))
         else:
             parts.append(_printable(raw))
-        offset += len(raw)
     return parts
 
 
 def path_mask(value: str | pathlib.PurePath) -> re.Pattern[str]:
-    """Match a literal path in native or slash-normalized terminal output."""
+    """Match a literal path in native or slash-normalized terminal output.
+
+    Deprecated: pass the path itself to ``golden(mask=[path])`` or use
+    ``scrubbers=[(path, "<TMP>")]``. Those also match the macOS ``/private``
+    spelling of a temporary directory, which this pattern does not.
+    """
+    warnings.warn(
+        "path_mask() is deprecated; pass the path to golden(mask=[...]) or "
+        "scrubbers=[(path, placeholder)]",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     s = str(value)
     if not s:
         msg = "empty path"
@@ -333,15 +348,24 @@ class Golden:
 def golden(
     actual: Actual,
     *,
-    mask: abc.Iterable[re.Pattern[str]] = (),
+    mask: abc.Iterable[MaskSpec] = (),
     scrubbers: abc.Sequence[ScrubberSpec] = (),
     include_cursor: bool = True,
     colors: str = "tokens",
 ) -> Golden:
-    """Capture styled cells with optional display masks and cursor metadata."""
+    """Capture styled cells with optional scrubbers, masks and cursor metadata.
+
+    ``scrubbers`` replace matched text with a placeholder and move the text after
+    it. ``mask`` draws ``·`` over each matched cell instead, so every column keeps
+    its place. Both take a regular expression or a path object, and both match
+    across the rows of one soft-wrapped line.
+    """
+    prepared = _prepared(actual, None, compile_rules(scrubbers))
+    rules = compile_masks(mask)
+    visible = range(prepared._source_at.row, prepared._source_at.row + prepared.rows)
     return _golden(
-        _prepared(actual, None, compile_rules(scrubbers)),
-        tuple(mask),
+        prepared,
+        masked_cells(prepared, rules, visible) if rules else None,
         include_cursor,
         colors,
     )
@@ -349,7 +373,7 @@ def golden(
 
 def _golden(
     f: Region,
-    masks: tuple[re.Pattern[str], ...] = (),
+    masked: abc.Mapping[int, abc.Container[int]] | None = None,
     include_cursor: bool = True,
     colors: str = "tokens",
     *,
@@ -365,7 +389,7 @@ def _golden(
     details = []
     maps = {}
     for y, row in enumerate(f.grid):
-        display = _box_parts(row, masks, fill_spacers=fill_spacers)
+        display = _box_parts(row, (masked or {}).get(y, ()), fill_spacers=fill_spacers)
         empty = {}
         gaps = []
         gap = None

@@ -836,13 +836,24 @@ def test_fixture_examples_run_from_the_displayed_imports(
         example = tree.select_one("article .libvt-pytest-example")
         if example is None:
             continue
+        if source.parent.name in {"asyncprocessfactory", "ptyfactory"}:
+            assert tree.select_one('article dt[id$=".__call__"]'), source
+        if source.parent.name == "vt-tmux":
+            signature = one(tree, "article dt.sig").get_text(strip=True)
+            assert "→TmuxServer" in signature, signature
+        assert not tree.select("article dl.py.fixture div.highlight pre"), source
         code = "\n\n".join(
             pre.get_text() for pre in example.select("div.highlight pre")
         )
         dst = tmp_path / ("test_" + source.parent.name.replace("-", "_") + ".py")
         dst.write_text(code + "\n", encoding="utf-8")
         collected.append(dst)
-    assert len(collected) == 10
+    assert len(collected) == 15
+    import shutil
+
+    expected = len(collected) - (2 if os.name == "nt" else 0)
+    if not shutil.which("tmux"):
+        expected -= 2
     args = [sys.executable, "-I", "-m", "pytest", "-q", "--disable-warnings"]
     env = {
         k: v
@@ -854,7 +865,7 @@ def test_fixture_examples_run_from_the_displayed_imports(
             [*args, *flags], cwd=tmp_path, capture_output=True, env=env, check=False
         )
         assert run.returncode == 0, (run.stdout, run.stderr)
-        assert (b"8 passed" if os.name == "nt" else b"10 passed") in run.stdout
+        assert f"{expected} passed".encode() in run.stdout, run.stdout
     (snapshot,) = tmp_path.rglob("*.ambr")
     assert "界OK" in snapshot.read_text(encoding="utf-8")
     changed = tmp_path / "test_vt_snapshot.py"

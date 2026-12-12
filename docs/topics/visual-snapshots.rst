@@ -7,7 +7,8 @@ a saved terminal alongside the matching cells.
 
 Syrupy stores a bare frame in the versioned :func:`~libvt.testing.golden`
 format, including inside lists and mappings. Scrubbers replace selected
-text before formatting the row.
+text before formatting the rows, including text that a soft wrap split
+across rows.
 
 Mask a machine-specific path
 ----------------------------
@@ -53,6 +54,69 @@ or compare two frames.
 True
 >>> extension.serialize(term.frame).splitlines()[0]
 'libvt-frame 2 1x20'
+
+Scrub a path that wraps or changes spelling
+-------------------------------------------
+
+One list of ``scrubbers=`` rules serves every operating system. A rule
+written for a directory matches that directory however the program prints it:
+
+- A path that a soft wrap split over two rows matches as one line. The
+  scrubbed line keeps only the rows it needs and the rows below it move up.
+- A Windows path matches in any letter case, with ``\`` or ``/`` between
+  components, and with ``C:`` or ``c:``. Separators in the rest of that word
+  read as ``/``, so the line reads like the one a POSIX path produces.
+- A rule for a path under ``/var``, ``/tmp`` or ``/etc`` also matches the
+  ``/private`` spelling that macOS prints, and the reverse.
+
+At 20 columns the two paths below wrap at different places, yet the stored
+values are equal, including the cursor row.
+
+>>> from pathlib import PurePosixPath, PureWindowsPath
+>>> from libvt import Terminal
+>>> from libvt.testing import golden
+>>> def shown(path, separator):
+...     term = Terminal(rows=3, cols=20)
+...     term.feed_text(f"saved {path}{separator}out.txt\r\n$ ")
+...     return term
+>>> windows_dir = PureWindowsPath("C:/Users/ci/Temp/run1")
+>>> windows = shown(windows_dir, "\\")
+>>> posix = shown(PurePosixPath("/tmp/run1"), "/")
+>>> windows.frame.lines, posix.frame.lines
+(('saved C:\\Users\\ci\\Te', 'mp\\run1\\out.txt', '$ '), ('saved /tmp/run1/out.', 'txt', '$ '))
+>>> from_windows = golden(windows, scrubbers=[(windows_dir, "<TMP>")])
+>>> from_posix = golden(posix, scrubbers=[(PurePosixPath("/tmp/run1"), "<TMP>")])
+>>> from_windows == from_posix
+True
+>>> from_windows.serialize().splitlines()[2:4]
+['│saved <TMP>/out.txt │', '│$                   │']
+
+``mask=`` takes the same rules and keeps the layout. It replaces each matched
+glyph with a placeholder of the same display width, so the wrap and the
+column positions stay as the program drew them. Use ``scrubbers=`` when a
+placeholder can be shorter than the text, and ``mask=`` when the layout is
+part of what you check. A mask covers the path and leaves the file name after
+it readable.
+
+>>> from pathlib import PureWindowsPath
+>>> from libvt import Terminal
+>>> from libvt.testing import golden
+>>> windows_dir = PureWindowsPath("C:/Users/ci/Temp/run1")
+>>> windows = Terminal(rows=3, cols=20)
+>>> windows.feed_text(f"saved {windows_dir}\\out.txt\r\n$ ")
+>>> masked = golden(windows, mask=[windows_dir]).serialize().splitlines()
+>>> masked[2:4]
+['│saved ··············│↪', '│·······\\out.txt     │']
+
+Pass the path object, not ``str(path)``. A string is a regular expression
+there. :func:`~libvt.testing.path_mask` still works and warns that it is
+deprecated; ``scrubbers=[(path, ...)]`` and ``mask=[path]`` replace it.
+
+The scrub reads only the rows you give it and the wrap flag the terminal
+stored for each. It does not guess which rows belong together. When the first
+row of a wrapped line has already scrolled out of the frame, the rows that
+remain are scrubbed on their own. The macOS spelling is matched as text, so
+a Linux or Windows run applies the same rule; the tests do not run on macOS.
 
 Track written and skipped columns
 ---------------------------------
