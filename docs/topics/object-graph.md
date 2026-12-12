@@ -1,25 +1,25 @@
 # Terminal objects and their owners
 
 Start with {py:class}`~libvt.terminal.Terminal` for recorded bytes or
-{py:class}`~libvt.session.Process` for an interactive child. The terminal
-publishes an immutable {py:class}`~libvt.frame.Frame`. A process exposes its
-terminal’s latest publication. Select any object in the diagrams to open its
+{py:class}`~libvt.session.Process` for an interactive child. The terminal publishes an
+immutable {py:class}`~libvt.frame.Frame`. A process exposes its terminal’s latest
+publication. Select any object in the diagrams to open its
 Python signature or working companion.
 
 ## From bytes to a cell
 
-{py:meth}`~libvt.terminal.Terminal.feed` updates the emulator. Read
-{py:attr}`~libvt.terminal.Terminal.frame` to inspect its latest publication.
-With one integer index a frame returns a row. Index that row by display column
-to read a cell and its {py:class}`~libvt.style.Style`.
+{py:meth}`~libvt.terminal.Terminal.feed` updates the emulator.
+Read {py:attr}`~libvt.terminal.Terminal.frame` to inspect its latest publication.
+With one integer index a frame returns a row. Index that row by display
+column to read a cell and its {py:class}`~libvt.style.Style`.
 
 :::{container} vt-object-graph
 :name: read-a-frame
 
-* {py:class}`~libvt.terminal.Terminal`
-* {py:class}`~libvt.frame.Frame`
-* {py:class}`~libvt.frame.Row`
-* {py:class}`~libvt.frame.Cell`
+- {py:class}`~libvt.terminal.Terminal`
+- {py:class}`~libvt.frame.Frame`
+- {py:class}`~libvt.frame.Row`
+- {py:class}`~libvt.frame.Cell`
 :::
 
 ```{doctest}
@@ -30,6 +30,29 @@ to read a cell and its {py:class}`~libvt.style.Style`.
 >>> row[1].text
 'K'
 ```
+
+## Keep a row across a repaint
+
+The working viewport stores ordinary columns in fixed-size records. A record
+holds a character, width and written-state flags, a row-local style index and a
+glyph origin. Hyperlinks and multicodepoint graphemes use side storage.
+Publication freezes each changed row. When a row enters history, its column
+bytes are compressed if that reduces their size.
+
+```{doctest}
+>>> from libvt import Terminal
+>>> term = Terminal(rows=2, cols=8)
+>>> term.feed("A界e\u0301".encode())
+>>> before = term.frame
+>>> term.feed(b"\rZ")
+>>> before[0, 0].text, term.frame[0, 0].text
+('A', 'Z')
+>>> before[0, 1].width, before[0, 2].role, before[0, 3].text == "e\u0301"
+(2, 'continuation', True)
+```
+
+{py:attr}`~libvt.frame.Frame.history` exposes retained rows. The
+{doc}`resize example <retained-output>` reads them after reflow.
 
 ## Who owns I/O, parsing and observation?
 
@@ -62,13 +85,13 @@ not race outside the session lock.
 :::{container} vt-object-graph
 :name: runtime-owners
 
-* {py:class}`~libvt.aio.AsyncProcess`
-* {py:class}`~libvt.session.Process`
-* {py:class}`~libvt.terminal.Terminal`
-* {py:class}`~libvt.parser.Parser`
-* {py:class}`~libvt.frame.Frame`
-* {py:class}`~libvt.observation.Observer`
-* {py:class}`~libvt.observation.View`
+- {py:class}`~libvt.aio.AsyncProcess`
+- {py:class}`~libvt.session.Process`
+- {py:class}`~libvt.terminal.Terminal`
+- {py:class}`~libvt.parser.Parser`
+- {py:class}`~libvt.frame.Frame`
+- {py:class}`~libvt.observation.Observer`
+- {py:class}`~libvt.observation.View`
 :::
 
 During a synchronized repaint {py:meth}`~libvt.terminal.Terminal.working_frame`
@@ -84,12 +107,12 @@ next repaint replaces.
 :::{container} vt-object-graph
 :name: integration-layers
 
-* {doc}`Tk window <companion-gui>`
-* {py:class}`~libvt.frame.Frame`
-* {doc}`Pane host <companion-mux>`
-* {py:class}`~libvt.session.Process`
-* {doc}`C scanner <companion-scanner>`
-* {py:class}`~libvt.parser.Parser`
+- {doc}`Tk window <companion-gui>`
+- {py:class}`~libvt.frame.Frame`
+- {doc}`Pane host <companion-mux>`
+- {py:class}`~libvt.session.Process`
+- {doc}`C scanner <companion-scanner>`
+- {py:class}`~libvt.parser.Parser`
 :::
 
 * The {doc}`Tk window <companion-gui>` paints cells from a frame and sends
@@ -98,10 +121,8 @@ next repaint replaces.
   input to the selected child. {py:func}`~libvt.contrib.tmux.compose` combines
   their retained frames for display.
 * The {doc}`native speedup <companion-scanner>` uses
-  {py:func}`~libvt.contrib.accelerator.select` to replace one parser's
-  printable-run scan. Python still dispatches controls and owns mutable terminal
-  state.
+  {py:func}`~libvt.contrib.accelerator.select` to replace one parser's printable-run
+  scan. Python still dispatches controls and owns mutable terminal state.
 * {py:mod}`libvt.contrib.pytest` supplies isolated test owners.
   {py:mod}`libvt.contrib.syrupy` stores their frames in Amber. See the
-  {doc}`optional integrations guide <integrations>` for installation and plugin
-  loading.
+  {doc}`optional integrations guide <integrations>` for installation and plugin loading.

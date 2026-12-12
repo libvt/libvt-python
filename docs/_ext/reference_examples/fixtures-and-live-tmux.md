@@ -315,3 +315,17 @@ from libvt.contrib import tmux
 The
 {download}`complete runnable demonstration </_ext/reference_examples/tmux_demo.py>`
 starts a private server and checks the child's reply in the pane and window.
+
+% example-for: syrupy/vtsnapshotextension
+
+```{doctest}
+>>> from libvt import Terminal
+>>> from libvt.contrib.syrupy import VtSnapshotExtension
+>>> terminal = Terminal(rows=1, cols=6)
+>>> terminal.feed(b"ready")
+>>> amber = VtSnapshotExtension()
+>>> amber.serialize(terminal).startswith("size=6x1 ")
+True
+>>> amber.serialize(terminal.frame).splitlines()[0]
+'libvt-frame 2 1x6'
+```

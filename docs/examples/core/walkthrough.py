@@ -61,7 +61,7 @@ published = term.frame
 working = term.working_frame()
 assert published.lines[3] == "" and "STATUS" in working.lines[3]
 sync_mode = term.sync_hold is not None
-# @capture: view="diff", before=published, after=working, before_label="Published frame", after_label="Working frame", trace=sync_on, result={"sync_mode": sync_mode, "working_row_3": working.lines[3], "committed_row_3": published.lines[3]}
+# @capture: view="diff", before=published, after=working, before_label="Published frame", after_label="Working frame", diff_lines=[{"kind": "hdr", "text": "Row 4"}, {"kind": "add", "text": working.lines[3]}], trace=sync_on, result={"sync_mode": sync_mode, "working_row_3": working.lines[3], "committed_row_3": published.lines[3]}
 
 # @step: tip="Exit ?2026 and commit frame", caption="Resetting ?2026 commits the staged frame atomically.", call="term.frame.lines", returns="tuple[str, ...]"
 sync_off = b"\x1b[?2026l"
