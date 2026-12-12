@@ -514,6 +514,9 @@ version = "0.0.1a8+packed.cells.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
+native = [
+    { name = "libvt-native" },
+]
 pytest = [
     { name = "pytest" },
 ]
@@ -573,11 +576,12 @@ testing = [
 
 [package.metadata]
 requires-dist = [
+    { name = "libvt-native", marker = "extra == 'native'", directory = "native/libvt-native" },
     { name = "pytest", marker = "extra == 'pytest'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'syrupy'", specifier = ">=8.0" },
     { name = "syrupy", marker = "extra == 'syrupy'", specifier = ">=7.0.3" },
 ]
-provides-extras = ["accelerator", "tmux", "pytest", "syrupy"]
+provides-extras = ["accelerator", "native", "tmux", "pytest", "syrupy"]
 
 [package.metadata.requires-dev]
 coverage = [
@@ -627,6 +631,11 @@ testing = [
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "syrupy", specifier = ">=7.0.3" },
 ]
+
+[[package]]
+name = "libvt-native"
+version = "0.0.1a8+packed.cells.1"
+source = { directory = "native/libvt-native" }
 
 [[package]]
 name = "linkify-it-py"

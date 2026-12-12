@@ -66,6 +66,24 @@ class _Workspace:
         self.base = 0
         self.viewport = bytearray().join(row._columns.raw() for row in rows)
         self.marks = bytearray(int(row.wrapped) for row in rows)
+        self.tabs = bytearray(stride // _COLUMN.size)
+        self._known_tabs: set[int] | None = None
+        self._bound: tuple[ctypes.Array[ctypes.c_uint8], ...] | None = None
+        self.extents: ctypes.Array[_RowMetrics] | None = None
+
+    def bind(self, tabs: set[int]) -> tuple[ctypes.Array[ctypes.c_uint8], ...]:
+        if self._known_tabs != tabs:
+            self.tabs[:] = bytes(len(self.tabs))
+            for col in tabs:
+                if 0 <= col < len(self.tabs):
+                    self.tabs[col] = 1
+            self._known_tabs = tabs.copy()
+        if self._bound is None:
+            self._bound = tuple(
+                (ctypes.c_uint8 * len(buf)).from_buffer(buf)
+                for buf in (self.viewport, self.marks, self.tabs)
+            )
+        return self._bound
 
     def sync(self, rows: tuple[PackedRow, ...]) -> int:
         copied = 0
@@ -90,6 +108,7 @@ class BulkInput:
         *,
         seed_extents: bool = False,
         persistent: bool = False,
+        reuse_buffers: bool = False,
     ) -> None:
         apply = ctypes.CDLL(os.fspath(library)).libvt_apply_ascii_v3
         apply.argtypes = [
@@ -107,6 +126,7 @@ class BulkInput:
         self._apply = apply
         self._seed_extents = seed_extents
         self._persistent = persistent
+        self._reuse_buffers = reuse_buffers
         self.calls = 0
         self.applied = 0
         self.viewport_bytes_in = 0
@@ -151,6 +171,7 @@ class BulkInput:
 
         retain = bool(grid.primary and grid.config.scrollback)
         persistent = self._persistent and not retain
+        reuse = persistent and self._reuse_buffers
         workspace = term._bulk_workspace if persistent else None
         if (
             workspace is None
@@ -165,10 +186,6 @@ class BulkInput:
             self.viewport_bytes_in += workspace.sync(prior)
         viewport = workspace.viewport
         marks = workspace.marks
-        tabs = bytearray(cols)
-        for col in grid.tabs:
-            if 0 <= col < cols:
-                tabs[col] = 1
         capacity = min(len(raw), max(1, _MAX_ARCHIVE_BYTES // stride)) if retain else 0
         archived = bytearray(capacity * stride)
         archived_marks = bytearray(capacity)
@@ -195,10 +212,29 @@ class BulkInput:
             options,
             workspace.base,
         )
-        buffers = (viewport, marks, tabs, archived, archived_marks)
-        args = tuple((ctypes.c_uint8 * len(buf)).from_buffer(buf) for buf in buffers)
-        extents = (_RowMetrics * rows)() if self._seed_extents else None
-        consumed = int(self._apply(raw, len(raw), ctypes.byref(state), *args, extents))
+        if reuse:
+            args = workspace.bind(grid.tabs)
+            if self._seed_extents and workspace.extents is None:
+                workspace.extents = (_RowMetrics * rows)()
+            extents = workspace.extents
+            consumed = int(
+                self._apply(
+                    raw, len(raw), ctypes.byref(state), *args, None, None, extents
+                )
+            )
+        else:
+            tabs = bytearray(cols)
+            for col in grid.tabs:
+                if 0 <= col < cols:
+                    tabs[col] = 1
+            buffers = (viewport, marks, tabs, archived, archived_marks)
+            args = tuple(
+                (ctypes.c_uint8 * len(buf)).from_buffer(buf) for buf in buffers
+            )
+            extents = (_RowMetrics * rows)() if self._seed_extents else None
+            consumed = int(
+                self._apply(raw, len(raw), ctypes.byref(state), *args, extents)
+            )
         self.calls += 1
         self.applied += consumed
         if not consumed:
@@ -258,10 +294,13 @@ class BulkInput:
                     marks[slot],
                     extents[slot] if extents is not None else None,
                 )
-                grid.lines[row] = frozen
+                if not (reuse and state.scrolls):
+                    grid.lines[row] = frozen
             else:
                 frozen = prior[row]
             published.append(frozen)
+        if reuse and state.scrolls:
+            grid.lines[:] = published
         workspace.current = tuple(published)
         workspace.base = next_base
         grid.y, grid.x = state.row, state.col
@@ -283,9 +322,15 @@ def select(
     *,
     seed_extents: bool = False,
     persistent: bool = False,
+    reuse_buffers: bool = False,
 ) -> BulkInput:
     """Attach a caller-supplied shared object to this terminal."""
-    bulk = BulkInput(library, seed_extents=seed_extents, persistent=persistent)
+    bulk = BulkInput(
+        library,
+        seed_extents=seed_extents,
+        persistent=persistent,
+        reuse_buffers=reuse_buffers,
+    )
     term._bulk_workspace = None
     term._bulk_input = bulk
     return bulk

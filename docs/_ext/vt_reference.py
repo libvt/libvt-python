@@ -538,6 +538,14 @@ def _abbreviate_defaults(_app: Sphinx, tree: nodes.document) -> None:
                 default.children[:] = [nodes.Text(spelling)]
 
 
+def _previous_member(name: str, owner: str, previous: str) -> bool:
+    """Keep an old member link only where the shim offers the same import."""
+    if not name.startswith(owner + "."):
+        return False
+    member = name[len(owner) + 1 :].split(".", 1)[0]
+    return member in importlib.import_module(previous).__all__
+
+
 def _previous_member_anchors(_app: Sphinx, tree: nodes.document, docname: str) -> None:
     """Keep bookmarks to the same member after its module moves under contrib."""
     if not docname.startswith(("api/pytest-plugin/", "api/accelerator/")):
@@ -546,7 +554,9 @@ def _previous_member_anchors(_app: Sphinx, tree: nodes.document, docname: str) -
         anchors = element.get("ids", [])
         for anchor in tuple(anchors):
             for owner, previous in PREVIOUS_MODULES.items():
-                if anchor == "module-" + owner or anchor.startswith(owner + "."):
+                if anchor == "module-" + owner or _previous_member(
+                    anchor, owner, previous
+                ):
                     anchors.append(anchor.replace(owner, previous, 1))
 
 
@@ -563,7 +573,7 @@ def _note_public_aliases(_app: Sphinx, env: BuildEnvironment) -> None:
         if owner in modules:
             modules[previous] = modules[owner]
         for name, entry in originals:
-            if name == owner or name.startswith(owner + "."):
+            if name == owner or _previous_member(name, owner, previous):
                 objects.setdefault(
                     previous + name[len(owner) :], entry._replace(aliased=True)
                 )

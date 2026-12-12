@@ -57,6 +57,34 @@ def test_replay_verifies_version_one_assertions(
     assert saved.output(term)[1] == 1
 
 
+@pytest.mark.parametrize("reopen", [False, True], ids=["shared", "reopened"])
+@pytest.mark.parametrize("chunk", [None, 1], ids=["whole", "bytewise"])
+def test_replaying_a_link_keeps_the_scrollback_charge(
+    tmp_path: pathlib.Path, *, reopen: bool, chunk: int | None
+) -> None:
+    """Adjacent cells share a charge only while the same link stays open."""
+    start = b"\x1b]8;;https://example.test/\x07"
+    stop = b"\x1b]8;;\x07"
+    wire = start + b"A" + (stop + start if reopen else b"") + b"B" + stop
+    config = vt.Config(limits=vt.Limits(max_scrollback_bytes=75))
+    term = vt.Terminal(rows=1, cols=2, config=config)
+    for i in range(0, len(wire), chunk or len(wire)):
+        term.feed(wire[i : i + (chunk or len(wire))])
+    fork = term.fork()
+    restored = term.checkpoint().restore()
+    with term.record() as recording:
+        term.feed(b"\r\nC")
+    path = tmp_path / "links.vtr"
+    recording.save(path)
+    for copy in (fork, restored):
+        copy.feed(b"\r\nC")
+    for copy in (term, fork, restored, Recording.load(path).replay(chunk_size=chunk)):
+        assert tuple(row.text for row in copy.frame.history) == (
+            () if reopen else ("AB",)
+        )
+        assert copy.frame.lines == ("C",)
+
+
 def test_recording_captures_the_state_at_entry(tmp_path: pathlib.Path) -> None:
     """The checkpoint and first action meet at the same input boundary."""
     term = vt.Terminal(rows=1, cols=6)
@@ -966,6 +994,20 @@ def test_replay_preserves_a_producers_own_drops_and_reuses_the_drained_budget(
     journal.save(path)
     replay = Recording.load(path, limits=vt.Limits(max_reply_bytes=4)).replay()
     assert replay.take_replies() == b"ABCD"
+
+
+def test_replaying_a_held_update_publishes_the_rest_of_the_read() -> None:
+    """A journal with no host handler still owns the last publication."""
+    term = vt.Terminal(
+        rows=3, cols=8, config=vt.Config(policy=vt.Policy(clipboard_read="ask"))
+    )
+    term.feed(b"\x1b[?2026h")
+    with term.record() as journal:
+        term.feed(b"\x1b[?2026l\x1b[Hready")
+    assert term.frame.lines == ("ready", "", "")
+    for replay in (journal.replay(), journal.replay(chunk_size=1)):
+        assert replay.frame.lines == term.frame.lines
+        assert replay.checkpoint().restore().frame.lines == term.frame.lines
 
 
 def test_a_recording_preserves_the_absence_of_a_clipboard_handler(

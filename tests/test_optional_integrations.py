@@ -20,6 +20,7 @@ def test_base_import_and_packaged_optional_integrations(tmp_path: Path) -> None:
     dist = metadata.distribution("libvt")
     assert set(dist.metadata.get_all("Provides-Extra") or ()) == {
         "accelerator",
+        "native",
         "pytest",
         "syrupy",
         "tmux",
@@ -69,7 +70,7 @@ def test_scanner_selection_and_restore_are_local_to_one_terminal(
     from libvt.contrib.accelerator import select
 
     first, second = Terminal(rows=1, cols=10), Terminal(rows=1, cols=10)
-    select(first, None)
+    first.feed(b"\x1b[31m")
     library = tmp_path / "scanner"
     loader = Mock()
     scan = loader.return_value.libvt_printable_end_v1

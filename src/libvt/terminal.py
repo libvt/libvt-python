@@ -16,7 +16,7 @@ import zlib
 from collections import abc
 from dataclasses import dataclass
 
-from . import _clipboard, _notifications, events, parser
+from . import _clipboard, _implementation, _notifications, events, parser
 from ._buffers import wire_bytes
 from .config import (
     _DEFAULT_CONFIG,
@@ -73,6 +73,7 @@ from .style import Hyperlink, Style, sgr, wire
 from .unicode import width as glyph_width
 
 if t.TYPE_CHECKING:
+    from .contrib._native_engine import NativeBinding
     from .contrib._packed_input import _Workspace
     from .recorder import TerminalRecorder
     from .recording import Checkpoint, Recording
@@ -153,6 +154,13 @@ def _shell_value(raw: bytes) -> str:
     return _shell_bytes(raw).decode("utf-8", "replace")
 
 
+def _hyperlink(text: str) -> Hyperlink | None:
+    """Read an OSC 8 payload: parameters, then the URI; an empty URI ends the link."""
+    opts, _, uri = text.partition(";")
+    linkid = next((s[3:] for s in opts.split(":") if s.startswith("id=")), None)
+    return Hyperlink(uri, linkid) if uri else None
+
+
 def _palette_index(text: str) -> int | None:
     if not text.isascii() or not text.isdecimal() or len(text) > 3:
         return None
@@ -175,6 +183,29 @@ def _parse_rgb(spec: str) -> RGB | None:
     return red, green, blue
 
 
+class _Restored:
+    """Stand in for an engine binding once a restore adopted the engine mid-feed.
+
+    A feed that read the engine before the restore finds the instance binding gone;
+    this finishes its read in Python without the feed path guarding every access.
+    """
+
+    @staticmethod
+    def feed(term: Terminal, raw: bytes) -> None:
+        term.feed(raw)
+
+    @staticmethod
+    def finish_feed(term: Terminal, raw: bytes, left: int) -> None:
+        # The engine claimed by the restore applied no byte of this read.
+        with term._pubs.lock:  # the adoption may still be running
+            term._parser.offset -= len(raw)
+        term.feed(raw)
+
+    @staticmethod
+    def deliver(term: Terminal) -> None:
+        """Offer nothing: the adoption already offered every publication."""
+
+
 class Terminal:
     """A clockless emulator with independent working and published buffers."""
 
@@ -182,6 +213,13 @@ class Terminal:
     _recorded_clipboard_targets: frozenset[str] = frozenset()
     _bulk_input: abc.Callable[[Terminal, bytes], int] | None = None
     _bulk_workspace: _Workspace | None = None
+    _native: NativeBinding | None = None
+    _resolved: bool = False  # the implementation choice ran, at the first construction
+    _native_binding: NativeBinding | type[_Restored] = _Restored
+    _nparser: parser.Parser
+    _eng: t.Any = None
+    _listeners: abc.Collection[object] | bool = ()
+    _dirty: bool = False
 
     def __init__(
         self,
@@ -193,6 +231,8 @@ class Terminal:
         on_event: abc.Callable[[events.Event], None] | None = None,
         recorder: TerminalRecorder | None = None,
     ) -> None:
+        if not Terminal._resolved:
+            _implementation.resolve(Terminal)
         if not isinstance(config, Config):
             msg = "config must be a Config instance"
             raise TypeError(msg)
@@ -290,11 +330,88 @@ class Terminal:
     def _g(self) -> Grid:
         return self._alternate if self._alt else self._primary
 
+    # While an optional engine is attached, these fields are read and written
+    # through its binding, which first accounts for what the engine sealed or still
+    # holds. The values stay in the instance dictionary, so a checkpoint sees them in
+    # their usual order. A read costs one attribute test when no engine is attached.
+
+    @property
+    def _pubs(self) -> Publications:
+        if self._eng is not None:
+            self._native_catch_up()
+        try:
+            return self.__dict__["_pubs"]
+        except KeyError as error:
+            raise AttributeError(*error.args) from None
+
+    @_pubs.setter
+    def _pubs(self, value: Publications) -> None:
+        if self._eng is not None:
+            self._native_catch_up()
+        self.__dict__["_pubs"] = value
+
+    @property
+    def _frame(self) -> Frame:
+        if self._eng is not None:
+            self._native_catch_up()
+        try:
+            return self.__dict__["_frame"]
+        except KeyError as error:
+            raise AttributeError(*error.args) from None
+
+    @_frame.setter
+    def _frame(self, value: Frame) -> None:
+        if self._eng is not None:
+            self._native_catch_up()
+        self.__dict__["_frame"] = value
+
+    @property
+    def _serial(self) -> int:
+        if self._eng is not None:
+            self._native_catch_up()
+        try:
+            return self.__dict__["_serial"]
+        except KeyError as error:
+            raise AttributeError(*error.args) from None
+
+    @_serial.setter
+    def _serial(self, value: int) -> None:
+        if self._eng is not None:
+            self._native_catch_up()
+        self.__dict__["_serial"] = value
+
+    @property
+    def _parser(self) -> parser.Parser:
+        if self._eng is not None:
+            binding = self.__dict__.get("_native_binding")
+            if binding is not None:
+                return binding.parser_of(self)
+        try:
+            return self.__dict__["_parser"]
+        except KeyError as error:
+            raise AttributeError(*error.args) from None
+
+    @_parser.setter
+    def _parser(self, value: parser.Parser) -> None:
+        self.__dict__["_parser"] = value
+
+    def _native_catch_up(self) -> None:
+        """Account for publications an attached engine sealed since the hub looked."""
+        binding = self.__dict__.get("_native_binding")
+        if binding is not None:
+            binding.catch_up(self)
+
     @property
     def frame(self) -> Frame:
         """Read the most recent immutable publication."""
-        with self._pubs.condition:
-            return self._pubs.remember(self._frame)
+        state = self.__dict__
+        if state.get("_eng") is not None:
+            binding = state.get("_native_binding")
+            if binding is not None:
+                return binding.read_frame(self)
+        hub = state["_pubs"]
+        with hub.condition:
+            return hub.remember(state["_frame"])
 
     @property
     def sync_hold(self) -> HoldToken | None:
@@ -325,6 +442,8 @@ class Terminal:
         self, *, buffer: t.Literal["primary", "alternate"] | None = None
     ) -> Frame:
         """Capture current emulator state and the chosen buffer's retained rows."""
+        if self._eng is not None:
+            self._quiesce_native()
         if buffer is None:
             g = self._g
         elif buffer == "primary":
@@ -418,6 +537,7 @@ class Terminal:
     def _publish(self, force: bool = False) -> None:
         if self._hold:
             return
+        self._dirty = False
         frame = self._capture(
             self._g,
             Revision(self._source, self._epoch, self._serial + 1, _scope=self._scope),
@@ -495,12 +615,49 @@ class Terminal:
         """Read the caller-owned raw input sink, if attached."""
         return self._raw_recorder
 
+    def _quiesce_native(self) -> None:
+        """Hand the viewport back from an optional engine before host state changes."""
+        binding = self.__dict__.get("_native_binding")
+        if binding is not None:
+            binding._detach(self)
+
     def feed_text(self, text: str, /) -> None:
         """Encode text with the configured wire codec and feed the result."""
         self.feed(text.encode(self._parser.encoding))
 
     def feed(self, data: abc.Buffer, /) -> None:
         """Consume one chunk and publish its completed output."""
+        engine = self._eng
+        if engine is not None:
+            # An optional engine owns the viewport: one call applies and seals the
+            # read. The binding and the parser are read once, before anything can run:
+            # a restore on another thread may adopt the engine at any later point, and
+            # the engine then reports itself claimed instead of applying a byte.
+            state = self.__dict__
+            binding = state.get("_native_binding")
+            parser = state.get("_nparser")
+            if state["_on_event"] is not None or state["_raw_recorder"] is not None:
+                # A handler or sink set on a live terminal sees every later byte.
+                self._quiesce_native()
+            elif binding is not None and parser is not None:
+                raw = wire_bytes(data)
+                try:
+                    if self._listeners:
+                        binding.feed(self, raw)
+                        return
+                    parser.offset += len(
+                        raw
+                    )  # the whole read; undone when the engine stops short
+                    left = engine.feed(raw)
+                    if not left:
+                        if self._listeners:  # an Observer attached while the engine fed
+                            binding.deliver(self)
+                    else:
+                        binding.finish_feed(self, raw, left)
+                except BaseException:
+                    engine.leave()  # a read that raised is over: free the gate
+                    raise
+                return
         raw = wire_bytes(data)
         self._begin_feed(raw)
         self._ingest(raw)
@@ -514,6 +671,11 @@ class Terminal:
             self._raw_recorder.on_feed(memoryview(raw))
 
     def _commit_input(self) -> None:
+        if self._eng is not None:
+            binding = self.__dict__.get("_native_binding")
+            if binding is not None:
+                binding.commit(self)
+                return
         self._journal("publish")
         self._publish()
 
@@ -532,24 +694,32 @@ class Terminal:
             self._journal("bytes", raw[previous:])
 
     def _input_actions(
-        self, raw: bytes, *, journal: bool = False
+        self, raw: bytes, *, journal: bool = False, native: bool = True
     ) -> abc.Iterator[parser._Token]:
         if self._recorders:
             return self._journalled_actions(raw)
+        engine = self._native  # read once: another thread may restore Python meanwhile
         if self._bulk_input is not None:
             raw = raw[self._apply_input_prefix(raw) :]
+        elif engine is not None and native:
+            # A caller that yields between publications (journal) sees each synchronized
+            # update boundary: the engine hands mode 2026 back instead of applying the
+            # whole read before the caller can look.
+            return engine.actions(self, raw, own_sync=not journal)
         return self._journalled_actions(raw) if journal else self._parser._tokens(raw)
 
     def _apply_input_prefix(self, raw: bytes) -> int:
         apply = self._bulk_input
         if apply is None or len(raw) < 32 or self._recorders:
             return 0
+        if self._eng is not None:
+            self._quiesce_native()
         consumed = apply(self, raw)
         self._parser.offset += consumed
         return consumed
 
-    def _ingest(self, raw: bytes) -> None:
-        for action in self._input_actions(raw):
+    def _ingest(self, raw: bytes, *, native: bool = True) -> None:
+        for action in self._input_actions(raw, native=native):
             self._dispatch(action)
 
     def _feed_batches(self, raw: bytes) -> abc.Iterator[None]:
@@ -584,9 +754,17 @@ class Terminal:
         try:
             if self._bulk_input is not None and not stop & Boundary.GROUND:
                 offset += self._apply_input_prefix(raw[offset:])
+            elif self._native is not None and not stop & Boundary.GROUND:
+                offset += self._native.prefix(
+                    self,
+                    raw[offset:],
+                    not stop & (Boundary.SYNC_START | Boundary.SYNC_END),
+                )
+            if offset < len(raw) and self._eng is not None:
+                self._quiesce_native()  # Python takes the rest, a byte at a time
             while offset < len(raw):
                 offset += 1
-                self._ingest(raw[offset - 1 : offset])
+                self._ingest(raw[offset - 1 : offset], native=False)
                 if self._parser.ground:
                     self._flags |= Boundary.GROUND
                 if self._flags & stop:
@@ -600,6 +778,8 @@ class Terminal:
 
     def finish(self) -> None:
         """Finalize the decoder and publish any pending synchronized update."""
+        if self._eng is not None:
+            self._quiesce_native()
         if self._finished:
             return
         self._journal("finish")
@@ -614,6 +794,8 @@ class Terminal:
 
     def reset(self, *, soft: bool = False) -> None:
         """Reset the guest state or start a fresh stream and discard its archive."""
+        if self._eng is not None:
+            self._quiesce_native()
         self._journal("reset", soft)
         self._reset(soft)
         if not soft:
@@ -673,6 +855,8 @@ class Terminal:
         reflow: bool | None,
         cell_pixels: CellPixels | types.EllipsisType | None,
     ) -> _Resize:
+        if self._eng is not None:
+            self._quiesce_native()  # the grids are copied from Python's own state
         pixels = self._pixels if cell_pixels is ... else self._metrics(cell_pixels)
         effective = (
             self._config.profile.screen.reflow_on_resize if reflow is None else reflow
@@ -718,6 +902,8 @@ class Terminal:
 
     def set_theme(self, theme: Theme, /) -> None:
         """Publish a theme update and any negotiated color-scheme report."""
+        if self._eng is not None:
+            self._quiesce_native()
         if theme == self._host_theme:
             return
         self._journal("theme", theme)
@@ -788,6 +974,8 @@ class Terminal:
 
     def expire_sync(self, token: HoldToken) -> bool:
         """Publish the held update only if this token still identifies it."""
+        if self._eng is not None:
+            self._quiesce_native()
         if self._hold != token or token is None:
             return False
         self._journal("expire")
@@ -807,11 +995,24 @@ class Terminal:
 
     def _published_buffers(self) -> tuple[Frame, tuple[Row, ...]]:
         with self._pubs.condition:
+            # The frame read catches up with the engine, which settles the rows too.
             return self._frame, self._inactive_rows
 
     def observe(self, *, capacity: int = 64, max_bytes: int = 8_388_608) -> Observer:
         """Subscribe to future publications with count and byte budgets."""
-        observer = self._pubs.observe(capacity=capacity, max_bytes=max_bytes)
+        hub: Publications = self.__dict__["_pubs"]
+        with hub.condition:
+            if self._eng is None:
+                observer = hub.observe(capacity=capacity, max_bytes=max_bytes)
+            else:
+                # A quiet engine can seal several frames without the hub lock.
+                # Arm delivery before reading the baseline, through registration.
+                self._listeners = True
+                try:
+                    observer = hub.observe(self, capacity=capacity, max_bytes=max_bytes)
+                finally:
+                    if self._eng is not None:
+                        self._listeners = hub.listeners
         observer._source = weakref.ref(self)
         return observer
 
@@ -875,6 +1076,7 @@ class Terminal:
         g.pending = p and not self._config.profile.screen.pending_wrap_phantom_col
 
     def _dispatch(self, a: parser._Token) -> None:
+        self._dirty = True
         g = self._g
         if (
             not isinstance(a, parser.Print)
@@ -1827,9 +2029,7 @@ class Terminal:
         elif code == 7:
             self._directory(data, "OSC 7")
         elif code == 8:
-            opts, _, uri = text.partition(";")
-            linkid = next((s[3:] for s in opts.split(":") if s.startswith("id=")), None)
-            self._link = Hyperlink(uri, linkid) if uri else None
+            self._link = _hyperlink(text)
         elif code == 52:
             selection, delimiter, value = data.partition(b";")
             if not delimiter:
@@ -1941,6 +2141,8 @@ class Terminal:
         self._emit(request)
 
     def _answer(self, request: events.ClipboardRead, text: _clipboard.Decision) -> None:
+        if self._eng is not None:
+            self._quiesce_native()
         if request not in self._requests:
             msg = "clipboard decision expired"
             raise RequestExpired(msg)
@@ -2041,6 +2243,8 @@ class Terminal:
 
     def notify_process_exit(self) -> None:
         """Clear transient foreground tasks when the host reaps its direct child."""
+        if self._eng is not None:
+            self._quiesce_native()
         self._journal("process_exit")
         self._prune_statuses()
         self._publish()

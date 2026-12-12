@@ -277,6 +277,8 @@ class Row:
         out = []
         start = 0
         used = self.used
+        if not used:
+            return ()
         cells = self.cells
         while start < used:
             first = cells[start]
@@ -431,8 +433,42 @@ class StatusMap(abc.Mapping[str, ProgramStatus]):
         raise KeyError(key)
 
 
+class _Backed:
+    """Holds the engine snapshot behind a frame whose fields are filled on first use."""
+
+    __slots__ = ("_lazy",)
+    _lazy: _Sealed | None
+
+
+class _Sealed:
+    """A sealed engine snapshot and the frame that supplies the fields it lacks."""
+
+    __slots__ = ("lines", "snapshot", "template")
+
+    def __init__(self, snapshot: _Snapshot, template: Frame) -> None:
+        self.snapshot = snapshot
+        self.template = template
+        self.lines: tuple[str, ...] | None = None
+
+
+class _Snapshot(t.Protocol):
+    """What a sealed engine publication offers: counts, text and rows on demand."""
+
+    serial: int
+    charge: int
+    scrolled: int
+    nrows: int
+    cursor: tuple[int, int, bool]
+    hist_count: int
+
+    def rows(self) -> tuple[Row, ...]: ...
+    def lines(self) -> tuple[str, ...]: ...
+    def history(self) -> tuple[Row, ...]: ...
+    def shared_history_bytes(self, added: int, /) -> int: ...
+
+
 @dataclass(frozen=True, slots=True)
-class Region:
+class Region(_Backed):
     """An immutable rectangular selection in local display coordinates."""
 
     grid: tuple[Row, ...]
@@ -753,12 +789,73 @@ class Frame(Region):
     window_name: str | None = field(default=None, kw_only=True)
     _byte_charge: int = field(default=-1, init=False, compare=False, repr=False)
 
+    @classmethod
+    def _sealed(cls, snapshot: _Snapshot, template: Frame, revision: Revision) -> Frame:
+        """Wrap a sealed engine snapshot without touching a row.
+
+        Only the revision is set. The first read of any other field takes it from the
+        snapshot or the template frame, so a publication nobody reads builds no row,
+        cursor or history. The result is an ordinary Frame in every other respect.
+        """
+        frame = cls.__new__(cls)
+        object.__setattr__(frame, "_lazy", _Sealed(snapshot, template))
+        object.__setattr__(frame, "revision", revision)
+        return frame
+
+    if not t.TYPE_CHECKING:  # a typed Frame must not accept any attribute name
+
+        def __getattr__(self, name: str) -> object:
+            """Fill a slot a sealed frame left unset, from its snapshot or template."""
+            if name == "_lazy":
+                object.__setattr__(self, "_lazy", None)  # an ordinary frame
+                return None
+            lazy = self._lazy
+            if lazy is None or name.startswith("__"):
+                msg = f"{type(self).__name__!r} object has no attribute {name!r}"
+                raise AttributeError(msg)
+            snap = lazy.snapshot
+            if name == "grid":
+                value: object = snap.rows()
+            elif name == "history":
+                value = snap.history()
+            elif name == "cursor":
+                y, x, pending = snap.cursor
+                proto = lazy.template.cursor
+                assert proto is not None
+                value = Cursor(
+                    Position(y, x), proto.visible, proto.shape, proto.blinking, pending
+                )
+            elif name == "_scrolled":
+                value = snap.scrolled if lazy.template.buffer_kind == "primary" else 0
+            elif name == "_byte_charge":
+                return snap.charge  # frame_bytes stores its own sum; this one is shared
+            else:
+                value = getattr(lazy.template, name)
+            object.__setattr__(self, name, value)
+            return value
+
+    @property
+    def _template(self) -> Frame:
+        """The frame that supplies the fields a sealed frame has not read yet."""
+        lazy = self._lazy
+        return self if lazy is None else lazy.template
+
     def _unknown_cursor_fields(self) -> frozenset[str]:
         return self.fidelity.unavailable & {
             "cursor_position",
             "cursor_shape",
             "cursor_visible",
         }
+
+    @property
+    def lines(self) -> tuple[str, ...]:
+        """Written contents of each physical row, read without building a row."""
+        lazy = self._lazy
+        if lazy is None:
+            return tuple(row.text for row in self.grid)
+        if lazy.lines is None:
+            lazy.lines = lazy.snapshot.lines()
+        return lazy.lines
 
     @property
     def frame(self) -> Frame:
@@ -776,6 +873,9 @@ class Frame(Region):
 
     def _shared_history_bytes(self, added: int, total: int | None) -> int:
         """Exclude previously charged rows from a subscriber's next publication."""
+        lazy = self._lazy
+        if lazy is not None:
+            return lazy.snapshot.shared_history_bytes(added)
         if added >= len(self.history):
             return 0
         if total is None:
@@ -786,8 +886,11 @@ class Frame(Region):
 
     @property
     def _row_counts(self) -> tuple[int, int]:
-        """Count the viewport and archived rows without reading their cells."""
-        return len(self.grid), len(self.history)
+        """Count the viewport rows and the scrollback rows, building no row."""
+        lazy = self._lazy
+        if lazy is None:
+            return len(self.grid), len(self.history)
+        return lazy.snapshot.nrows, lazy.snapshot.hist_count
 
     @property
     def evicted_total(self) -> int:

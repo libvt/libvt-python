@@ -34,3 +34,111 @@ materializes the public tuple on demand.
 For a scrolled view of the current archive, use
 :meth:`~libvt.terminal.Terminal.open_view`. The :doc:`coordinate example
 <coordinates>` locates a retained row by its absolute address.
+
+Read a published value
+----------------------
+
+A default terminal and its frames have the same types with either implementation.
+A copy, a pickle round trip and ``dataclasses.replace(frame)`` preserve frame
+equality and hashing. Replacing a frame reads every field, including the rows.
+Keep the published frame itself when you only need to read it again.
+
+.. doctest::
+
+   >>> import copy, pickle
+   >>> from libvt import Terminal
+   >>> from libvt.frame import Frame, Row
+   >>> term = Terminal(rows=2, cols=8)
+   >>> term.feed(b"hello\r\nworld")
+   >>> frame = term.frame
+   >>> type(term) is Terminal and type(frame) is Frame
+   True
+   >>> isinstance(frame.grid[0], Row) and type(frame.grid) is tuple
+   True
+   >>> pickle.loads(pickle.dumps(frame)) == frame == copy.deepcopy(frame)
+   True
+
+Use ``isinstance(row, Row)`` for rows. A published row can be a packed
+subclass that builds :class:`~libvt.frame.Cell` objects as you read them.
+A row you construct with ``Row(cells)`` keeps the supplied tuple.
+
+:meth:`~libvt.frame.Region.find` and string waits search the stored text.
+They map matching graphemes to display columns without constructing a cell
+for each column. When the engine reads runs or searches a row with a
+multi-character grapheme or hyperlink, it can still build the cells that
+carry those values.
+
+Use the native engine
+---------------------
+
+An optional packed-row engine applies a whole read in one call and publishes the
+same frames. It ships as the separate ``libvt-native`` distribution, which the
+``native`` extra installs; the base wheel stays pure Python with no dependencies.
+
+.. code-block:: console
+
+   $ pip install 'libvt[native]'
+
+The first :class:`~libvt.terminal.Terminal` you construct loads the engine, and
+every terminal it can serve then uses it. Importing :mod:`libvt` loads nothing.
+The engine is used only when the package imports, its ABI matches, the CPU is
+supported and a known-answer self-test passes. Otherwise the terminal stays on
+pure Python, with no message. PyPy always stays on pure Python. A terminal with a
+recorder, an event handler, strict protocol diagnostics or limits wider than
+the engine's integers runs in Python. So do subclasses of ``Terminal``.
+
+``LIBVT_IMPLEMENTATION`` is read once, at that first construction:
+
+- ``auto`` (the default) uses the engine when it is available.
+- ``python`` never loads it.
+- ``native`` raises :exc:`RuntimeError` at the first construction when the engine
+  cannot be used, for example in a test run that must not fall back. A single
+  ineligible terminal still runs pure.
+
+Any other value raises :exc:`ValueError`.
+:func:`~libvt.contrib.accelerator.status` reports the choice and its reason,
+and :func:`~libvt.contrib.accelerator.counters` reports the engine's calls, bytes
+applied and handed back, and attaches. Neither loads the engine.
+:func:`~libvt.contrib.accelerator.select` still overrides the choice for one
+terminal, and ``select(term, None)`` keeps that terminal on pure Python.
+
+The engine hands a sequence it does not own back at its exact byte. Python parses
+that sequence, and the engine takes the read up again where Python stopped, so
+the rest of the read is still applied natively. A read that starts with such a
+sequence, such as ``ESC [ ? 1049 h``, joins the engine once Python has handled it.
+Python's changes earlier in the read stay unpublished until the read ends: the
+engine compares with the frame published before the read, so a read publishes
+exactly as the pure path does. After a hand-back the engine is re-entered only
+when at least 64 bytes for each row of the terminal remain, because an attach and
+an adoption copy every row. ``ESC 7``, ``ESC 8``, ``CSI s`` and ``CSI u`` run in
+the engine.
+
+A wide glyph in the last cell of the last row, when a scroll region leaves that row
+outside it, also goes to Python, which repairs the row. The re-entry rule is the
+same: the engine takes the rest of the read up again only when at least 64 bytes
+for each row remain after the glyph, that is 384 bytes at 6 rows, 768 at 12 and
+1,536 at 24. Fewer bytes stay in Python to the end of the read. Frames and
+checkpoints do not change, only the time: a program that draws such a glyph on a
+status line under a scroll region has Python parse up to that many bytes of each
+read that does.
+
+Native memory has two costs that a frame's byte count does not show. A frame you
+hold keeps the style table of the generation it was published in: the table starts
+small, and a stream that uses many distinct styles grows it to about 8 MB before the
+engine starts a new one, so a held frame from each generation can pin that much. An
+``Observer`` budget counts rows and cells, not that table.
+Release frames you no longer need, or keep ``Limits`` small when a stream uses
+RGB colour heavily.
+
+.. doctest::
+
+   >>> from libvt import Terminal
+   >>> from libvt.contrib import accelerator
+   >>> term = Terminal(rows=2, cols=8)
+   >>> term.feed(b"hello")
+   >>> accelerator.status().requested in ("auto", "python", "native")
+   True
+   >>> accelerator.select(term, None)
+   >>> term.feed(b" world")
+   >>> term.frame.lines
+   ('hello wo', 'rld')

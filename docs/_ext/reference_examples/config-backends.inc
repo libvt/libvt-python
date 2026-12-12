@@ -297,6 +297,45 @@ Select the built-in scanner for one terminal. The :doc:`native scanner guide </t
    >>> term.frame.text, term.frame[0, 1].style.bold
    ('AB', True)
 
+.. example-for:: accelerator/status
+
+Ask which implementation new terminals use and why. The :doc:`packed-cells guide </topics/packed-cells>` covers ``LIBVT_IMPLEMENTATION`` and the ``native`` extra.
+
+.. doctest::
+
+   >>> from libvt import Terminal
+   >>> from libvt.contrib.accelerator import status
+   >>> term = Terminal(rows=1, cols=8)
+   >>> report = status()
+   >>> report.requested in ("auto", "python", "native"), isinstance(report.reason, str)
+   (True, True)
+
+.. example-for:: accelerator/counters
+
+Read the default engine's work counters; the result is empty while the engine is not in use.
+
+.. doctest::
+
+   >>> from libvt import Terminal
+   >>> from libvt.contrib.accelerator import counters
+   >>> term = Terminal(rows=1, cols=8)
+   >>> term.feed(b"hello")
+   >>> report = counters()
+   >>> report == {} or report["native_calls"] > 0
+   True
+
+.. example-for:: accelerator/implementationstatus
+
+Read the request, the outcome and the reason from one immutable value.
+
+.. doctest::
+
+   >>> from libvt import Terminal
+   >>> from libvt.contrib.accelerator import ImplementationStatus, status
+   >>> term = Terminal(rows=1, cols=8)
+   >>> isinstance(status(), ImplementationStatus)
+   True
+
 .. example-for:: backends/backend
 
 Choose an explicit request for the current host and inspect its name with :func:`probe`.

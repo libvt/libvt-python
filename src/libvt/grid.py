@@ -7,7 +7,7 @@ import dataclasses
 import typing as t
 from collections import abc
 
-from ._packed import PackedRow, Viewport, as_packed, blank_columns
+from ._packed import PackedRow, Viewport, as_packed, blank_columns, blank_metrics
 from .config import Config, _count
 from .frame import BLANK, Cell, Position, PromptZone, Rect, Row, Size
 from .graphics import Placement, _anchored, _crop, _erase_sixel, _scroll_placement
@@ -75,8 +75,9 @@ class Grid:
         """Allocate a blank row with this buffer's next row identity."""
         self.sequence += 1
         if style.bg is None:
+            cols = self.size.cols
             return PackedRow.from_columns(
-                blank_columns(self.size.cols), False, self.sequence
+                blank_columns(cols), False, self.sequence, metrics=blank_metrics(cols)
             )
         return PackedRow(
             (dataclasses.replace(BLANK, style=Style(bg=style.bg)),) * self.size.cols,
@@ -111,7 +112,8 @@ class Grid:
     def history_snapshot(self) -> tuple[Row, ...]:
         """Share the immutable archive until an operation changes a retained row."""
         if self._history_snapshot is None:
-            self._history_snapshot = tuple(self.history)
+            frozen = getattr(self.history, "_frozen", None)
+            self._history_snapshot = tuple(self.history) if frozen is None else frozen()
         return self._history_snapshot
 
     def restore_history(self, rows: tuple[Row, ...]) -> None:

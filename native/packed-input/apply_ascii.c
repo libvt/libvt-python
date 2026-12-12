@@ -171,7 +171,8 @@ size_t libvt_apply_ascii_v3(const uint8_t *input, size_t length, struct cursor *
             if (state->pending) {
                 if (!can_advance_line(state))
                     break;
-                marks[slot(state, state->row)] |= wrapped | modified;
+                marks[slot(state, state->row)] = modified |
+                    (state->col + 1 == state->cols ? wrapped : 0);
                 advance_line(state, viewport, marks, archive, archive_marks, stride);
                 state->col = 0;
             }

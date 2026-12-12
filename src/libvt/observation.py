@@ -137,7 +137,8 @@ class Publications:
     """Publish immutable frames to independent, bounded subscribers."""
 
     def __init__(self) -> None:
-        self.condition = threading.Condition(threading.RLock())
+        self.lock = threading.RLock()
+        self.condition = threading.Condition(self.lock)
         self.listeners: set[Observer] = set()
         self.callback_thread: int | None = None
         self._latest: Frame | None = None
@@ -195,24 +196,52 @@ class Publications:
         shared = frame._shared_history_bytes(new, history_bytes)
         return size - shared + (_ROW_POINTER * archived if new else 0)
 
+    def _trim(self) -> None:
+        while len(self._charges) > 64 or (
+            len(self._charges) > 1 and self._recent_bytes > 16 * 1024 * 1024
+        ):
+            revision, charge = self._charges.popitem(last=False)
+            self._recent_bytes -= charge
+            self.baselines.pop(revision, None)
+
+    def catch_up(
+        self, entries: abc.Iterable[tuple[Revision, int]], latest: Frame
+    ) -> None:
+        """Account for publications an optional engine sealed with nobody listening."""
+        with self.condition:
+            for revision, size in entries:
+                self._charges[revision] = size
+                self._recent_bytes += size
+                self._trim()
+            self._scrolled_in(latest)
+            self._latest = latest
+            self.condition.notify_all()
+
     def publish(self, frame: Frame, *, history_bytes: int | None = None) -> None:
         """Account for the new revision and deliver it to continuous subscribers."""
         with self.condition:
             size = frame_bytes(frame, history_bytes)
             self._charges[frame.revision] = size
             self._recent_bytes += size
-            while len(self._charges) > 64 or (
-                len(self._charges) > 1 and self._recent_bytes > 16 * 1024 * 1024
-            ):
-                revision, charge = self._charges.popitem(last=False)
-                self._recent_bytes -= charge
-                self.baselines.pop(revision, None)
+            self._trim()
             self._latest = frame
             added = self._offered(frame, size, history_bytes)
             if not self.ended:
                 for watcher in tuple(self.listeners):
                     watcher._offer(frame, added)
             self.condition.notify_all()
+
+    def publish_sealed(self, frame: Frame, size: int) -> None:
+        """Publish a frame whose charge is known; the caller holds ``lock``."""
+        self._charges[frame.revision] = size
+        self._recent_bytes += size
+        self._trim()
+        self._latest = frame
+        added = self._offered(frame, size)
+        if not self.ended:
+            for watcher in tuple(self.listeners):
+                watcher._offer(frame, added)
+        self.condition.notify_all()
 
     def finish(self, error: BaseException | None = None) -> None:
         """Wake readers at the end of the stream or after a source failure."""

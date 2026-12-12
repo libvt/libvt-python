@@ -17,6 +17,7 @@ from collections import abc
 from dataclasses import dataclass
 
 from . import (
+    _implementation,
     _notifications,
     config,
     events,
@@ -28,7 +29,7 @@ from . import (
     status,
     style,
 )
-from ._packed import Viewport
+from ._packed import Viewport, as_packed
 from .config import _DEFAULT_CONFIG, Limits, _count
 from .errors import CheckpointError, IncompleteRecording, ScreenMismatch
 from .grid import Grid
@@ -72,6 +73,14 @@ _VERSION = "published-frame/1"
 _OMIT = {
     "_bulk_input",
     "_bulk_workspace",
+    "_native",
+    "_native_binding",
+    "_native_engines",
+    "_native_grid",
+    "_native_hist",
+    "_native_template",
+    "_eng",
+    "_listeners",
     "_pubs",
     "_scope",
     "_working_cache",
@@ -279,13 +288,20 @@ def _restore_origins(grid: Grid, term: Terminal) -> None:
 
 def clone(term: Terminal) -> Terminal:
     """Copy emulator values into an independent source with fresh observers."""
+    term._quiesce_native()  # an optional engine hands the viewport back first
     return _install(copy.deepcopy(_state(term)))
+
+
+_BY_VALUE = (style.Style, style.Indexed, style.RGB)
 
 
 def _encode(value: object) -> bytes:
     table = []
     ids = {}
     held = []
+    # Equal renditions share one record. Each link opening has its own
+    # scrollback charge, even when its URI and ID match another opening.
+    interned: dict[tuple[type, object], object] = {}
 
     def pack(o: object) -> _Json:
         # Store rendition values in the original checkpoint format.
@@ -297,6 +313,8 @@ def _encode(value: object) -> bytes:
             return o
         if isinstance(o, (bytes, bytearray)):
             return ["b" if type(o) is bytes else "a", base64.b64encode(o).decode()]
+        if isinstance(o, _BY_VALUE):
+            o = interned.setdefault((type(o), o), o)
         ident = id(o)
         if ident in ids:
             return ["r", ids[ident]]
@@ -318,7 +336,11 @@ def _encode(value: object) -> bytes:
             if isinstance(o, config.Policy):
                 # Version one reserved the fifth field for checksum reports.
                 values.insert(4, False)
-            record = ["v", type(o).__name__, values]
+            record = [
+                "v",
+                "Frame" if isinstance(o, frame.Frame) else type(o).__name__,
+                values,
+            ]
         elif isinstance(o, style.RGB):
             record = ["t", list(o)]
         elif isinstance(o, tuple) and hasattr(o, "_fields"):
@@ -327,7 +349,7 @@ def _encode(value: object) -> bytes:
             record = ["d", [[pack(k), pack(v)] for k, v in o.items()]]
         elif isinstance(o, (list, tuple, set, frozenset)):
             record = [
-                _COLLECTION_TAGS[type(o)],
+                _COLLECTION_TAGS[list if isinstance(o, list) else type(o)],
                 list(map(pack, o)),
             ]
         elif isinstance(o, (Grid, parser.Parser)):
@@ -484,6 +506,10 @@ def _decode_table(raw: bytes, limits: Limits) -> object:
                 ):
                     msg = "invalid saved one-column glyph"
                     raise CheckpointError(msg)
+                if isinstance(v, frame.Row):
+                    # The first native read needs the published rows as well as
+                    # the working rows in the same layout as a fresh terminal.
+                    v = as_packed(v)
                 if (
                     isinstance(v, frame.Shell)
                     and len(v.commands) > limits.max_shell_marks
@@ -899,6 +925,9 @@ def _restore_checkpoint(
     *,
     replay: bool = False,
 ) -> Terminal:
+    # Restoring can construct the first terminal without calling its initializer.
+    if not Terminal._resolved:
+        _implementation.resolve(Terminal)
     term = _install(_read_state(raw, limits), on_event)
     _install_limits(term, term._config.limits._intersection(limits, replay=replay))
     return term
@@ -921,6 +950,7 @@ class Checkpoint:
     @classmethod
     def from_terminal(cls, term: Terminal) -> Checkpoint:
         """Capture current decoder, both buffers, modes and queued replies."""
+        term._quiesce_native()  # an optional engine hands the viewport back first
         lim = term._config.limits
         if term._parser.continuation_bytes > lim.max_continuation_bytes:
             msg = "continuation exceeds configured budget"
@@ -1229,7 +1259,9 @@ class Recording:
                         data = data[:cut]
                     size = chunk_size or max(1, len(data))
                     for j in range(0, len(data), size):
-                        t._ingest(data[j : j + size])
+                        # The journal owns publication boundaries, even without a
+                        # clipboard handler. Keep its reads on the recording path.
+                        t._ingest(data[j : j + size], native=False)
                     if op == "feed":
                         t._publish()
                 case "implicit_osc", None if (

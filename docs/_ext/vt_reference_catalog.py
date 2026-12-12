@@ -244,7 +244,11 @@ MODULES = {
         },
     ),
     "contrib.accelerator": Module(
-        "Optional native scanner", {"Select a scanner": "select"}
+        "Optional native engine and scanner",
+        {
+            "Select an engine or scanner": "select",
+            "Read the implementation": "status counters ImplementationStatus",
+        },
     ),
 }
 
@@ -905,6 +909,8 @@ MODULE_GUIDE = {
     "contrib.accelerator": (
         "The :doc:`native scanner companion </topics/companion-scanner>` "
         "compiles its C scanner, calls :func:`select` and verifies the "
-        "resulting frames."
+        "resulting frames. :doc:`The native engine </topics/packed-cells>` "
+        "loads at the first terminal when ``libvt-native`` is installed; "
+        ":func:`status` says whether it did."
     ),
 }

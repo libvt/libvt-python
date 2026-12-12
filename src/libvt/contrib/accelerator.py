@@ -1,20 +1,92 @@
-"""Explicit selection of an optional native printable-run scanner."""
+"""Optional native scanner or packed-row engine: automatic use, status and selection.
+
+When the ``libvt-native`` distribution is installed (``pip install libvt[native]``),
+the first :class:`~libvt.terminal.Terminal` construction loads its engine and every
+eligible terminal uses it. ``LIBVT_IMPLEMENTATION`` overrides the choice:
+``auto`` (the default) falls back to pure Python without a message when the
+engine is missing or fails its self-test; ``python`` never loads it; ``native``
+raises :exc:`RuntimeError` at the first construction when it cannot be used.
+:func:`status` reports what happened, :func:`counters` reports the engine's
+work, and :func:`select` overrides the choice for one terminal.
+"""
 
 from __future__ import annotations
 
-import ctypes
 import os
 import typing as t
+
+from .. import _implementation
+from .._implementation import ImplementationStatus
 
 if t.TYPE_CHECKING:
     from ..terminal import Terminal
 
+__all__ = ["ImplementationStatus", "counters", "select", "status"]
 
-def select(term: Terminal, library: str | os.PathLike[str] | None) -> None:
-    """Select the supplied shared library for this terminal or restore Python."""
+
+def status() -> ImplementationStatus:
+    """Report which implementation new terminals use, and why.
+
+    Before the first :class:`~libvt.terminal.Terminal` is constructed nothing has
+    been chosen and the reason says so. The call never loads the engine.
+    """
+    return _implementation.status()
+
+
+def counters(reset: bool = False) -> dict[str, t.Any]:
+    """Report the default engine's process-wide work since start or the last reset.
+
+    The result holds native calls, bytes applied natively and handed back to
+    Python by reason, attaches, detaches, publications and per-terminal
+    refusals. It is empty while no default engine is active. Pass ``reset=True``
+    to start counting again. Live bytes, peak live bytes and live links
+    retain their process-wide values.
+    """
+    return _implementation.counters(reset)
+
+
+def select(
+    term: Terminal,
+    library: str | os.PathLike[str] | None,
+    *,
+    mode: t.Literal["scanner", "engine"] = "scanner",
+    strategy: t.Literal["cow", "copy"] = "cow",
+) -> None:
+    """Select the supplied shared library for this terminal or restore Python.
+
+    ``mode="scanner"`` loads a printable-run scanner. ``mode="engine"`` loads a
+    packed-row engine and raises :exc:`RuntimeError` when the library fails its
+    version or known-answer checks. The engine serves one terminal; other
+    terminals keep their own choice. ``strategy`` picks how an engine shares rows
+    with publications: ``"cow"`` (the default) shares row blocks and copies one on
+    its first write, ``"copy"`` freezes the rows a read wrote. Both publish the
+    same frames. A new selection takes over from the previous scanner or
+    engine on the next read. Pass ``None`` to adopt any engine state and restore
+    Python in either mode.
+
+    A terminal restored with ``None`` stays on Python even when automatic
+    activation chose the engine for new terminals.
+
+    Thread contract: writes to a terminal belong to the thread that feeds it.
+    ``select(term, None)`` from another thread during ``feed`` waits for the read
+    in flight, adopts the engine and leaves Python in charge; no byte is lost and
+    no engine stays attached. Reading frames and observing are safe from any
+    thread, including during attach and detach.
+    """
+    if mode not in ("engine", "scanner"):
+        msg = f"mode must be 'scanner' or 'engine', not {mode!r}"
+        raise ValueError(msg)
     if library is None:
+        _restore_engine(term)
         term._parser.__dict__.pop("_native_scan", None)
         return
+    if mode == "engine":
+        from . import _native_engine
+
+        _native_engine.select(term, library, strategy=strategy, mode="strict")
+        return
+    import ctypes  # the scanner is the only user; importing libvt must not load it
+
     lib = ctypes.CDLL(os.fspath(library))
     scan = lib.libvt_printable_end_v1
     scan.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int]
@@ -23,4 +95,12 @@ def select(term: Terminal, library: str | os.PathLike[str] | None) -> None:
     def scan_end(data: bytes, start: int, latin: bool) -> int:
         return scan(data, len(data), start, latin)
 
+    _restore_engine(term)
     term._parser._native_scan = scan_end
+
+
+def _restore_engine(term: Terminal) -> None:
+    if term._native is not None or term._eng is not None:
+        from . import _native_engine
+
+        _native_engine.restore(term)

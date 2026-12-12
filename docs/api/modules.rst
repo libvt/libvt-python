@@ -189,7 +189,7 @@ Test, record and configure
       :link: accelerator/index
       :link-type: doc
 
-      Select a native printable-run accelerator.
+      Use the native engine or select a printable-run accelerator.
 
 .. toctree::
    :hidden:

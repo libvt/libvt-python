@@ -109,4 +109,5 @@ executable on the caller's PATH and an existing server socket.
 :func:`~libvt.contrib.accelerator.select` loads a shared library supplied by
 the caller. Install the ``tmux`` executable or compile the scanner
 separately. The ``tmux`` and ``accelerator`` package extras add no Python
-dependencies.
+dependencies. The ``native`` extra installs the ``libvt-native`` engine, which
+:doc:`the first terminal loads automatically <packed-cells>`.

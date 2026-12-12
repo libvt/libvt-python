@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import struct
 import typing as t
 import zlib
@@ -322,10 +323,47 @@ class ColumnWriter:
         )
 
 
+class _FrozenExtras(dict[int, Cell]):
+    """The side cells of a shared row: empty, and refusing every write."""
+
+    __slots__ = ()
+
+    def _refuse(self, *_args: object, **_kwargs: object) -> t.NoReturn:
+        msg = "the extras of a shared blank row are read-only"
+        raise TypeError(msg)
+
+    __setitem__ = __delitem__ = setdefault = pop = popitem = update = clear = _refuse
+
+    def __reduce__(self) -> tuple[type[dict[int, Cell]], tuple[()]]:
+        return dict, ()
+
+
+@functools.lru_cache(maxsize=64)
 def blank_columns(count: int) -> PackedCells:
+    """Return the columns of an untouched blank row, one immutable set per width.
+
+    Every blank row of a width shares these bytes, palette and (empty) extras, so a
+    terminal allocates no column data for rows nothing has written, and the native
+    attach recognizes them by identity instead of reading them.
+    """
     return PackedCells(
-        bytes(count * _COLUMN.size), count, (BLANK.style,), {}, needs_width_check=False
+        bytes(count * _COLUMN.size),
+        count,
+        (BLANK.style,),
+        _FrozenExtras(),
+        needs_width_check=False,
     )
+
+
+@functools.lru_cache(maxsize=64)
+def blank_metrics(count: int) -> tuple[int, int, int]:
+    """Return (used, written, charge) for a blank row, without scanning one.
+
+    A blank row has no text, 16 bytes of header and 17 bytes a column.
+    PackedCells.metrics returns the same triple (the tests compare them), but a scan
+    per width would put a scan on the path of every new terminal.
+    """
+    return 0, 0, 16 + (_COLUMN.size + 1) * count
 
 
 def pack(cells: tuple[Cell, ...]) -> PackedCells:
@@ -337,10 +375,15 @@ def pack(cells: tuple[Cell, ...]) -> PackedCells:
 
 
 class PackedRow(Row):
-    """A published Row whose tuple of public cells is materialized on request."""
+    """A published row that builds public cells on demand.
 
-    __slots__ = ("_columns", "_metrics")
-    _columns: PackedCells
+    A native handle can answer text, run and size queries directly. Other
+    reads unpack the native row into bytes and a style palette once.
+    """
+
+    __slots__ = ("__weakref__", "_metrics", "_native", "_packed")
+    _packed: PackedCells | None
+    _native: t.Any
     _metrics: tuple[int, int, int] | None
 
     def __init__(
@@ -356,19 +399,28 @@ class PackedRow(Row):
 
     def _initialize(
         self,
-        columns: PackedCells,
+        columns: PackedCells | None,
         wrapped: bool,
         identity: int,
         crop_origin: tuple[Row, int] | None,
         reflow_glyph: str,
+        native: t.Any = None,
     ) -> None:
-        object.__setattr__(self, "_columns", columns)
+        object.__setattr__(self, "_packed", columns)
+        object.__setattr__(self, "_native", native)
         object.__setattr__(self, "_metrics", None)
         object.__setattr__(self, "wrapped", wrapped)
         object.__setattr__(self, "identity", identity)
         object.__setattr__(self, "_byte_charge", -1)
         object.__setattr__(self, "_crop_origin", crop_origin)
         object.__setattr__(self, "_reflow_glyph", reflow_glyph)
+
+    @classmethod
+    def _from_native(cls, native: t.Any, wrapped: bool, identity: int) -> PackedRow:
+        """Wrap an engine row handle (the engine writes these slots directly)."""
+        row = cls.__new__(cls)
+        row._initialize(None, wrapped, identity, None, "", native)
+        return row
 
     @classmethod
     def from_columns(
@@ -387,6 +439,28 @@ class PackedRow(Row):
         return row
 
     @property
+    def _columns(self) -> PackedCells:
+        columns = self._packed
+        if columns is None:
+            # Read the engine row once: archived() releases it after it fills the slot.
+            native = self._native
+            if native is None:
+                return t.cast("PackedCells", self._packed)
+            # Racing readers build equal columns; one wins the slot.
+            data, styles, extras, check = native.materialize()
+            columns = PackedCells(
+                data,
+                native.cols,
+                styles,
+                {} if extras is None else extras,
+                needs_width_check=check,
+            )
+            if native.archived:
+                columns = columns.archive()
+            object.__setattr__(self, "_packed", columns)
+        return columns
+
+    @property
     def cells(self) -> tuple[Cell, ...]:
         return tuple(self._columns.cells())
 
@@ -394,12 +468,18 @@ class PackedRow(Row):
         return self._columns.cells()
 
     def __len__(self) -> int:
+        native = self._native
+        if native is not None:
+            return int(native.cols)
         return self._columns.length
 
     def _measure(self) -> tuple[int, int, int]:
         metrics = self._metrics
         if metrics is None:
-            metrics = self._columns.metrics()
+            native = self._native
+            metrics = (
+                native.metrics() if native is not None else self._columns.metrics()
+            )
             if self._reflow_glyph:
                 used, written, charge = metrics
                 metrics = used, written, charge + 16 + len(self._reflow_glyph.encode())
@@ -420,6 +500,8 @@ class PackedRow(Row):
             return self._metrics[2]
         if self._byte_charge >= 0:
             return self._byte_charge
+        if self._native is not None:
+            return self._measure()[2]
         columns = self._columns
         if not (columns.compressed or columns.extras or self._reflow_glyph):
             data, stride = columns.data, _COLUMN.size
@@ -436,18 +518,31 @@ class PackedRow(Row):
 
     @property
     def runs(self) -> tuple[Run, ...]:
-        return self._columns.runs(self.used)
+        native = self._native
+        if native is None:
+            return self._columns.runs(self.used)
+        # Cached on the native row, outside the byte charge as in pure Python.
+        return t.cast("tuple[Run, ...]", native.runs())
 
     @property
     def text(self) -> str:
+        native = self._native
+        if native is not None and self._packed is None:
+            return t.cast("str", native.text(self.text_used, False))
         return self._columns.text(self.text_used, display=False)
 
     @property
     def display_text(self) -> str:
+        native = self._native
+        if native is not None and self._packed is None:
+            return t.cast("str", native.text(len(self), True))
         return self._columns.text(len(self), display=True)
 
     def _head_text(self, columns: int) -> str:
         columns = min(columns, len(self))
+        native = self._native
+        if native is not None and self._packed is None:
+            return t.cast("str", native.text(columns, False))
         if self._columns.needs_width_check:
             return super()._head_text(columns)
         return self._columns.text(columns, display=False)
@@ -507,12 +602,20 @@ class PackedRow(Row):
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Row):
             return NotImplemented
-        if self is other or (
-            isinstance(other, PackedRow)
-            and self._columns is other._columns
-            and self.wrapped == other.wrapped
-        ):
+        if self is other:
             return True
+        if isinstance(other, PackedRow):
+            mine, theirs = self._native, other._native
+            if mine is not None and theirs is not None:
+                if mine.same(theirs):
+                    return self.wrapped == other.wrapped
+            elif (
+                mine is None
+                and theirs is None
+                and self._columns is other._columns
+                and self.wrapped == other.wrapped
+            ):
+                return True
         return (
             self.wrapped == other.wrapped
             and len(self) == len(other)
@@ -528,6 +631,11 @@ class PackedRow(Row):
     def archived(self) -> PackedRow:
         columns = self._columns.archive()
         if columns is self._columns:
+            if self._native is not None:
+                # Python keeps an incompressible row as itself, so a frame and history
+                # share it. Let go of the engine row: history must not pin its memory.
+                self._measure()
+                object.__setattr__(self, "_native", None)
             return self
         charge = self._retained_bytes
         result = self.from_columns(
@@ -576,13 +684,7 @@ class _WorkingRow:
 
 
 class Viewport(abc.MutableSequence[Row]):
-    """A working buffer whose changed rows freeze independently for publication.
-
-    This is the terminal's private ``Grid.lines``, not a published type: a frame
-    holds a tuple of frozen rows, never this buffer. It implements the sequence
-    protocol because ``Grid`` indexes, slices and assigns rows in place, and each
-    assignment must freeze or replace only that row.
-    """
+    """Freeze the working rows independently as the grid changes."""
 
     def __init__(self, rows: abc.Iterable[Row]) -> None:
         self._rows: list[PackedRow | _WorkingRow] = [as_packed(r) for r in rows]

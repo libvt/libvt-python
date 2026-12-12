@@ -648,6 +648,12 @@ def test_optional_modules_keep_canonical_and_earlier_targets(
 
     owners = inventory.data["py:module"]
     assert _public_modules() <= owners.keys()
+    from libvt import accelerator
+
+    for entries in inventory.data.values():
+        for name in entries:
+            if name.startswith("libvt.accelerator."):
+                assert name.split(".")[2] in accelerator.__all__, name
     for canonical, previous, symbol, role in (
         ("libvt.contrib.pytest", "libvt.pytest_plugin", "vt_factory", "py:fixture"),
         ("libvt.contrib.accelerator", "libvt.accelerator", "select", "py:function"),
