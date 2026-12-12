@@ -10,13 +10,20 @@ import typing as t
 import pytest
 
 from libvt.events import Bell
-from libvt.testing import vt_screen
 
 if t.TYPE_CHECKING:
+    from collections.abc import Callable
+
     from syrupy.assertion import SnapshotAssertion
 
     from libvt import Terminal
-    from libvt.contrib.pytest import ProcessFactory, PtyFactory, TerminalFactory
+    from libvt.contrib.pytest import (
+        AsyncProcessFactory,
+        ProcessFactory,
+        PtyFactory,
+        TerminalFactory,
+        TmuxServer,
+    )
     from libvt.parser import Parser
     from libvt.recorder import FlightRecorder
 
@@ -119,4 +126,51 @@ def test_saved_snapshot(
     """Store an actual wide, bold cell and its physical row in the Amber file."""
     term = vt_factory(rows=1, cols=5)
     term.feed_text("\x1b[1m界OK\x1b[0m")
-    assert vt_screen(term.frame) == vt_snapshot
+    assert term.frame == vt_snapshot
+
+
+def test_async_geometry(vt_async_spawn: AsyncProcessFactory) -> None:
+    """Check the geometry of a child owned by an async context."""
+
+    async def run() -> None:
+        argv = [sys.executable, "-c", "print('ready')"]
+        async with vt_async_spawn(argv, rows=3, cols=12) as child:
+            ready = await child.wait_for("ready")
+            assert ready.size == (3, 12)
+
+    asyncio.run(run())
+
+
+def test_async_reply(vt_async_spawn: AsyncProcessFactory) -> None:
+    """Read the reply before leaving the child's context."""
+
+    async def run() -> None:
+        code = "print('name?', flush=True); print('hello ' + input())"
+        async with vt_async_spawn([sys.executable, "-c", code]) as child:
+            await child.wait_for("name?")
+            await child.send_line("Ada")
+            assert "hello Ada" in (await child.wait_eof()).lines
+
+    asyncio.run(run())
+
+
+def test_pane_size(vt_tmux: TmuxServer) -> None:
+    """Ask the server for the size of the pane it just created."""
+    pane = vt_tmux.new_session("demo", "sh", rows=8, cols=40)
+    size = vt_tmux.run("display-message", "-pt", pane, "#{pane_width}x#{pane_height}")
+    assert size.strip() == "40x8"
+
+
+def test_private_session(vt_tmux: TmuxServer) -> None:
+    """Start a session and find it on this test's private socket."""
+    vt_tmux.new_session("demo", "sh")
+    names = vt_tmux.run("list-sessions", "-F", "#{session_name}")
+    assert names.splitlines() == ["demo"]
+
+
+def test_scaled_wait(
+    vt_timeout: Callable[[float], float], vt_spawn: ProcessFactory
+) -> None:
+    """Pass a deadline in seconds to a wait for output."""
+    child = vt_spawn([sys.executable, "-c", "print('ready')"])
+    assert "ready" in child.wait_for("ready", timeout=vt_timeout(5)).lines
