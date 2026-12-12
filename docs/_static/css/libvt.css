@@ -1,3 +1,64 @@
+:root,
+.sidebar-scroll,
+.toc-scroll {
+  scroll-behavior: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root,
+  .sidebar-scroll,
+  .toc-scroll {
+    scroll-behavior: smooth;
+  }
+}
+
+/* gp-sphinx scrolls SPA fragments without setting :target. */
+article {
+  --anchor-margin: 2.5rem;
+}
+
+article [id] {
+  scroll-margin-top: var(--anchor-margin);
+}
+
+article section > span[id] {
+  scroll-margin-top: calc(var(--anchor-margin) + 0.3rem);
+}
+
+@media (width <= 67em) {
+  article {
+    --anchor-margin: calc(var(--header-height) + 2.5rem);
+  }
+}
+
+@media (width <= 63em) {
+  #__navigation:not(:checked) ~ .page .sidebar-drawer {
+    visibility: hidden;
+  }
+
+  button.nav-overlay-icon {
+    border: 0;
+    background: none;
+    padding: 0;
+  }
+
+  button.nav-overlay-icon:focus-visible {
+    outline: 2px solid var(--color-foreground-primary);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    view-transition-name: none;
+  }
+
+  .sidebar-drawer,
+  .sidebar-overlay {
+    transition: none;
+  }
+}
+
 /* Keep triple-quoted string literals (.sd) upright for box-drawing alignment. */
 .highlight .sd {
   font-style: normal;
