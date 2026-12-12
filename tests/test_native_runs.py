@@ -8,7 +8,6 @@ Checks skip when no engine is meant to serve the run (no ``libvt-native``, or
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import random
 import signal
@@ -48,11 +47,15 @@ def native_terminal(
     rows: int = 24, cols: int = 80, config: vt.Config | None = None
 ) -> vt.Terminal:
     """Build a plain Terminal; skip only when no engine is meant to serve it."""
-    if os.environ.get("LIBVT_IMPLEMENTATION") == "python" or (
-        importlib.util.find_spec("libvt_native") is None
-        and not os.environ.get("LIBVT_NATIVE_ENGINE")
-    ):
-        pytest.skip("no native engine is meant to serve this run")
+    from tests.implementation_contract import (
+        NO_ENGINE,
+        engine_library,
+    )
+
+    if os.environ.get("LIBVT_IMPLEMENTATION") == "python":
+        pytest.skip("LIBVT_IMPLEMENTATION=python keeps the engine off in this run")
+    if engine_library() is None:
+        pytest.skip(NO_ENGINE)
     term = vt.Terminal(rows=rows, cols=cols, config=config or vt.Config())
     from libvt.contrib import _native_engine
 

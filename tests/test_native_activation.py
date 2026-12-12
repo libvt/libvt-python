@@ -19,10 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.implementation_contract import NO_PACKAGE
+
 HAS_ENGINE = importlib.util.find_spec("libvt_native") is not None
-needs_engine = pytest.mark.skipif(
-    not HAS_ENGINE, reason="the libvt-native distribution is not installed"
-)
+needs_engine = pytest.mark.skipif(not HAS_ENGINE, reason=NO_PACKAGE)
 CPYTHON = sys.implementation.name == "cpython"
 
 ROOT_EXPORTS = {
