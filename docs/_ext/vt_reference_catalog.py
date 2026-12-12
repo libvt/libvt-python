@@ -444,7 +444,7 @@ INSTANCE_FIELDS = {
     },
     "BackendError": {"backend": "str", "operation": "str", "capture": "Capture"},
     "ProcessFailed": {"result": "Completed"},
-    "WaitTimeout": WAIT_DIAGNOSTICS,
+    "WaitTimeout": {**WAIT_DIAGNOSTICS, "timeout": "float | None"},
     "RunTimeout": {
         **WAIT_DIAGNOSTICS,
         "capture": "Capture",
@@ -520,6 +520,7 @@ FIELD_HELP = {
     "RunTimeout.command": "Arguments passed to the native child.",
     "RunTimeout.timeout": "The one-shot deadline budget in seconds.",
     "RunTimeout.returncode": "Direct-child status after cleanup, when available.",
+    "WaitTimeout.timeout": "The timeout in seconds, or `None` if unknown.",
     "WaitTimeout.frame": "The latest published frame at the timeout.",
     "WaitTimeout.capture": "Transport evidence recorded at the timeout when available.",
     "EndOfStream.frame": "The final publication available to this waiter.",
