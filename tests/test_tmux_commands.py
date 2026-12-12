@@ -605,7 +605,7 @@ def test_pane_removed_between_native_pause_and_capture(tmp_path: pathlib.Path) -
 
 def test_pane_terminal_alternate_entry_inherits_primary_cursor_fidelity() -> None:
     """Alternate entry inherits primary cursor availability and clears wraps."""
-    from libvt.contrib.tmux import _PaneTerminal
+    from libvt.contrib._tmux_client import _PaneTerminal
 
     primary = tmux.decode_capture(
         b"shell$ ",
