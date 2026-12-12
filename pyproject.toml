@@ -53,9 +53,9 @@ libvt_syrupy = "libvt.contrib.syrupy:_pytest_plugin"
 [dependency-groups]
 dev = [
   # Docs (via gp-sphinx)
-  "gp-sphinx==0.1.0a39",
-  "sphinx-autodoc-api-style==0.1.0a39",
-  "sphinx-autodoc-pytest-fixtures==0.1.0a39",
+  "gp-sphinx==0.1.0a40",
+  "sphinx-autodoc-api-style==0.1.0a40",
+  "sphinx-autodoc-pytest-fixtures==0.1.0a40",
   "sphinx-autobuild",
   # Testing
   "gp-libs>=0.0.19",
@@ -79,10 +79,10 @@ dev = [
   "typer>=0.12",
 ]
 docs = [
-  "gp-sphinx==0.1.0a39",
+  "gp-sphinx==0.1.0a40",
   "pydantic>=2.12",
-  "sphinx-autodoc-api-style==0.1.0a39",
-  "sphinx-autodoc-pytest-fixtures==0.1.0a39",
+  "sphinx-autodoc-api-style==0.1.0a40",
+  "sphinx-autodoc-pytest-fixtures==0.1.0a40",
   "sphinx-autobuild",
 ]
 testing = [
