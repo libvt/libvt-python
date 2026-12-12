@@ -69,6 +69,8 @@ _DERIVED_FIELDS = frozenset(
 _FORMAT = 1
 _VERSION = "published-frame/1"
 _OMIT = {
+    "_bulk_input",
+    "_bulk_workspace",
     "_pubs",
     "_scope",
     "_working_cache",

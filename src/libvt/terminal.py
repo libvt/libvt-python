@@ -73,6 +73,7 @@ from .style import Hyperlink, Style, sgr, wire
 from .unicode import width as glyph_width
 
 if t.TYPE_CHECKING:
+    from .contrib._packed_input import _Workspace
     from .recorder import TerminalRecorder
     from .recording import Checkpoint, Recording
 
@@ -179,6 +180,8 @@ class Terminal:
 
     _native_status: bool = False
     _recorded_clipboard_targets: frozenset[str] = frozenset()
+    _bulk_input: abc.Callable[[Terminal, bytes], int] | None = None
+    _bulk_workspace: _Workspace | None = None
 
     def __init__(
         self,
@@ -528,20 +531,32 @@ class Terminal:
         if self._recorders and previous < len(raw):
             self._journal("bytes", raw[previous:])
 
+    def _input_actions(
+        self, raw: bytes, *, journal: bool = False
+    ) -> abc.Iterator[parser._Token]:
+        if self._recorders:
+            return self._journalled_actions(raw)
+        if self._bulk_input is not None:
+            raw = raw[self._apply_input_prefix(raw) :]
+        return self._journalled_actions(raw) if journal else self._parser._tokens(raw)
+
+    def _apply_input_prefix(self, raw: bytes) -> int:
+        apply = self._bulk_input
+        if apply is None or len(raw) < 32 or self._recorders:
+            return 0
+        consumed = apply(self, raw)
+        self._parser.offset += consumed
+        return consumed
+
     def _ingest(self, raw: bytes) -> None:
-        actions = (
-            self._journalled_actions(raw)
-            if self._recorders
-            else self._parser._tokens(raw)
-        )
-        for action in actions:
+        for action in self._input_actions(raw):
             self._dispatch(action)
 
     def _feed_batches(self, raw: bytes) -> abc.Iterator[None]:
         """Yield execution between existing publications from one input read."""
         self._begin_feed(raw)
         published = self._serial
-        for action in self._journalled_actions(raw):
+        for action in self._input_actions(raw, journal=True):
             self._dispatch(action)
             if self._serial != published:
                 yield
@@ -567,6 +582,8 @@ class Terminal:
         start = offset
         self._flags = Boundary(0)
         try:
+            if self._bulk_input is not None and not stop & Boundary.GROUND:
+                offset += self._apply_input_prefix(raw[offset:])
             while offset < len(raw):
                 offset += 1
                 self._ingest(raw[offset - 1 : offset])

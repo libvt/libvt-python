@@ -163,3 +163,19 @@ def test_copied_frame_keeps_archived_rows_and_collapsed_glyphs() -> None:
     assert restored == frame
     assert restored.history[-1]._reflow_glyph == "界"
     assert restored.history[-1]._retained_bytes == row._retained_bytes
+
+
+@pytest.mark.parametrize("link", ["", "https://example.org/"])
+def test_ascii_run_replaces_the_second_half_of_a_published_wide_cell(link: str) -> None:
+    """A frozen row still identifies a wide glyph before a narrow run writes over it."""
+    term = Terminal(rows=2, cols=80)
+    term.feed_text(f"\x1b]8;;{link}\x1b\\界\x1b]8;;\x1b\\")
+    saved = term.frame
+    text = "x" * 40
+    term.feed_text("\x1b[1;2H" + text)
+
+    assert term.frame.lines == (" " + text, "")
+    assert term.frame[0, 0].role == "normal"
+    assert term.frame[0, 1].text == "x" and term.frame[0, 1].width == 1
+    assert saved[0, 0].text == "界" and saved[0, 0].width == 2
+    assert saved[0, 1].role == "continuation"

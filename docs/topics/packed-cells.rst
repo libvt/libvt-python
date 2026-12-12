@@ -3,6 +3,9 @@ Retain a frame across eviction and resize
 
 Keep the :attr:`~libvt.terminal.Terminal.frame` you intend to assert.
 Here the first cell contains a linked, bold glyph spanning two columns.
+:meth:`~libvt.terminal.Terminal.resize` reflows the current display. The
+earlier :class:`~libvt.frame.Frame` still supplies its original cells, style
+and hyperlink.
 
 .. doctest::
 
@@ -13,13 +16,6 @@ Here the first cell contains a linked, bold glyph spanning two columns.
    >>> term.feed(b"\r\none\r\ntwo\r\nthree\r\nfour")
    >>> [row.text for row in term.frame.history], term.frame.evicted_total
    (['two'], 2)
-
-:meth:`~libvt.terminal.Terminal.resize` reflows the current display. The
-earlier :class:`~libvt.frame.Frame` still supplies its original cells, style
-and hyperlink.
-
-.. doctest::
-
    >>> term.resize(rows=2, cols=4)
    >>> term.frame.lines, tuple(term.frame.size)
    (('e', 'four'), (2, 4))
