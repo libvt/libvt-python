@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import math
+import os
 import re
 import typing as t
 from collections import abc
@@ -15,25 +17,30 @@ from ._plugin_names import PluginEntryPoint
 _entry_point = PluginEntryPoint(__name__)
 
 __all__ = [
+    "AsyncProcessFactory",
     "ProcessFactory",
     "PtyFactory",
     "TerminalFactory",
+    "TmuxServer",
     "pytest_addoption",
     "pytest_configure",
     "pytest_runtest_makereport",
+    "vt_async_spawn",
     "vt_factory",
     "vt_parser",
     "vt_pty",
     "vt_recorder",
     "vt_spawn",
     "vt_terminal",
+    "vt_timeout",
+    "vt_tmux",
 ]
 
 if t.TYPE_CHECKING:
     from pluggy import Result
     from syrupy.assertion import SnapshotAssertion
 
-    from ..aio import PtyOptions, PtySession
+    from ..aio import AsyncProcess, PtyOptions, PtySession
     from ..config import Config
     from ..events import Event
     from ..frame import CellPixels
@@ -42,6 +49,17 @@ if t.TYPE_CHECKING:
     from ..recording import Recording
     from ..session import Argv, Process, SpawnOptions
     from ..terminal import Terminal
+    from ._tmux_server import TmuxServer
+
+
+def __getattr__(name: str) -> object:
+    """Load the tmux helper class when a test annotates with it."""
+    if name == "TmuxServer":
+        from ._tmux_server import TmuxServer
+
+        globals()[name] = TmuxServer
+        return TmuxServer
+    raise AttributeError(name)
 
 
 class _TerminalOptions(t.TypedDict, total=False):
@@ -75,6 +93,16 @@ class ProcessFactory(t.Protocol):
 
     def __call__(self, argv: Argv, /, **options: t.Unpack[SpawnOptions]) -> Process:
         """Launch an owned process with the native session options."""
+        ...
+
+
+class AsyncProcessFactory(t.Protocol):
+    """Open an asynchronous native child owned by the current pytest function."""
+
+    def __call__(
+        self, argv: Argv, /, **options: t.Unpack[SpawnOptions]
+    ) -> contextlib.AbstractAsyncContextManager[AsyncProcess]:
+        """Launch on context entry and reap the child at exit."""
         ...
 
 
@@ -287,6 +315,42 @@ def vt_spawn(request: pytest.FixtureRequest) -> abc.Iterator[ProcessFactory]:
 
 
 @pytest.fixture
+def vt_async_spawn(request: pytest.FixtureRequest) -> abc.Iterator[AsyncProcessFactory]:
+    """Provide a function-scoped factory for asynchronous native child processes.
+
+    The asynchronous twin of :func:`vt_spawn`. The factory returns an asynchronous
+    context manager that yields an :class:`~libvt.aio.AsyncProcess`; the child
+    launches on entry and is reaped on exit. The fixture itself is synchronous,
+    so it needs no asynchronous pytest plugin; run the test with whichever one
+    your suite uses, or with :func:`asyncio.run`.
+
+    Teardown
+    --------
+    Close each child that is still open, for example after a failed entry or a
+    cancelled test, and finish its optional failure recording.
+    """
+    from ..aio import AsyncProcess, _entered_process
+    from ..session import _spawn
+
+    with contextlib.ExitStack() as stack:
+
+        def track(process: Process) -> None:
+            _track_process(request, stack, process)
+            stack.callback(process.close)
+
+        @contextlib.asynccontextmanager
+        async def launch(
+            argv: Argv, /, **options: t.Unpack[SpawnOptions]
+        ) -> abc.AsyncGenerator[AsyncProcess]:
+            async with _entered_process(
+                _spawn(argv, _before_start=track, **options)
+            ) as child:
+                yield AsyncProcess(child)
+
+        yield launch
+
+
+@pytest.fixture
 def vt_pty(request: pytest.FixtureRequest) -> abc.Iterator[PtyFactory]:
     """Open a POSIX async child with an optional first-byte recording.
 
@@ -312,3 +376,56 @@ def vt_pty(request: pytest.FixtureRequest) -> abc.Iterator[PtyFactory]:
             return _open_pty(argv, track, **options)
 
         yield launch
+
+
+@pytest.fixture
+def vt_tmux() -> abc.Iterator[TmuxServer]:
+    """Provide a tmux server on a private socket, stopped after the test.
+
+    The server reads no configuration and shares nothing with the tmux server
+    of the person running the tests. The test is skipped when ``tmux`` is not
+    installed.
+
+    Teardown
+    --------
+    Stop the server and delete the socket directory, even when the test failed.
+    """
+    from ._tmux_server import servers
+
+    yield from servers()
+
+
+@pytest.fixture
+def vt_timeout() -> abc.Callable[[float], float]:
+    """Provide a function that scales a wait deadline for a slow machine.
+
+    .. rubric:: Example
+
+    ``vt_timeout(5)`` returns five seconds times ``LIBVT_TIMEOUT_SCALE``, which
+    defaults to 1. Set the variable, for example to ``3`` on a busy CI runner, to
+    give every wait written as ``timeout=vt_timeout(5)`` three times as long. A
+    wait returns as soon as its condition holds, so a longer deadline costs
+    nothing when the test passes. The scale applies to the deadlines you pass
+    through this function; ``sync_timeout`` and a wait's default are unchanged.
+
+    The variable is read at each call. A value that is not a positive, finite
+    number raises :exc:`ValueError`.
+    """
+
+    def scale(seconds: float) -> float:
+        if isinstance(seconds, bool) or not 0 <= seconds < math.inf:
+            msg = "seconds must be finite and not negative"
+            raise ValueError(msg)
+        raw = os.environ.get("LIBVT_TIMEOUT_SCALE", "").strip()
+        if not raw:
+            return float(seconds)
+        try:
+            factor = float(raw)
+        except ValueError:
+            factor = math.nan
+        if not 0 < factor < math.inf:
+            msg = f"LIBVT_TIMEOUT_SCALE must be a positive, finite number, not {raw!r}"
+            raise ValueError(msg)
+        return seconds * factor
+
+    return scale

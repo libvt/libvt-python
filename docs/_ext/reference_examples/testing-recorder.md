@@ -239,8 +239,9 @@ Save a presentation before the guest repaints. Serializing the
 
 % example-for: testing/path-mask
 
-Mask only the selected filesystem spelling. Regex punctuation inside the path
-stays literal.
+Deprecated: pass the path itself to `golden(mask=[path])` or
+`scrubbers=[(path, "<TMP>")]`. The pattern below matches only the selected
+filesystem spelling, and regex punctuation inside the path stays literal.
 
 ```{doctest}
 >>> from libvt.testing import path_mask

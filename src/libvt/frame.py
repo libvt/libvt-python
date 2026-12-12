@@ -126,12 +126,17 @@ def _display_glyph(cells: tuple[Cell, ...], col: int) -> str:
     return cell.text
 
 
+def _continuation(lead: Cell) -> Cell:
+    """Return the second column of a wide glyph with its original attributes."""
+    return dataclasses.replace(lead, text="", width=0, role="continuation")
+
+
 def _unwrapped(cells: tuple[Cell, ...]) -> tuple[Cell, ...]:
     """Remove a wrap marker while keeping the full width of a retained glyph."""
     if not cells or cells[-1].role != "spacer":
         return cells
     if _spacer_pair(cells, len(cells) - 1):
-        tail = dataclasses.replace(cells[-2], text="", width=0, role="continuation")
+        tail = _continuation(cells[-2])
     else:
         tail = Cell(style=Style(bg=cells[-1].style.bg))
     return (*cells[:-1], tail)
