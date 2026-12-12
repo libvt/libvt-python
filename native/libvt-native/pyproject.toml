@@ -1,0 +1,33 @@
+[project]
+name = "libvt-native"
+version = "0.0.1a8+packed.cells.1"
+description = "Optional native packed-row engine for libvt."
+readme = "README.md"
+requires-python = ">=3.12,<4.0"
+license = "MIT"
+authors = [
+  {name = "Tony Narlock", email = "tony@git-pull.com"}
+]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: C",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Topic :: Terminals :: Terminal Emulators/X Terminals",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://libvt.git-pull.com"
+Repository = "https://github.com/libvt/libvt-python"
+
+# A zero-dependency backend: it compiles the engine with the compiler on PATH and
+# writes a platform wheel for the running interpreter. Wheels are built locally.
+[build-system]
+requires = []
+build-backend = "libvt_native_build"
+backend-path = ["."]
