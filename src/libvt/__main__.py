@@ -80,8 +80,10 @@ def main(argv: list[str] | None = None) -> int:
                 header = source.readline(256)
                 limits = _DEFAULT_CONFIG.limits
                 if header.startswith(b"libvt "):
-                    raw = _read_envelope(source, "recording", limits, header=header)
-                    recording = Recording._from_payload(raw, limits)
+                    number, raw = _read_envelope(
+                        source, "recording", limits, header=header
+                    )
+                    recording = Recording._from_payload(number, raw, limits)
                     output, status, diagnostic = recording._replay_output(
                         args.to, args.chunk_size
                     )

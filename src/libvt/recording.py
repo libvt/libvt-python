@@ -17,6 +17,7 @@ from collections import abc
 from dataclasses import dataclass
 
 from . import (
+    _checkpoint,
     _implementation,
     _notifications,
     config,
@@ -68,8 +69,10 @@ _DERIVED_FIELDS = frozenset(
         "_scope",
     )
 )
-_FORMAT = 1
-_VERSION = "published-frame/1"
+_FORMATS = {
+    "checkpoint": {1: "published-frame/1", _checkpoint.FORMAT: _checkpoint.SCHEMA},
+    "recording": {1: "published-frame/1", 2: "journal/2"},
+}
 _OMIT = {
     "_bulk_input",
     "_bulk_workspace",
@@ -760,29 +763,39 @@ def _check_saved_graphics(
 
 
 def _read_state(raw: bytes, limits: Limits) -> dict[str, object]:
-    state = _decode(raw, limits)
-    owners = {
-        "_config": config.Config,
-        "_primary": Grid,
-        "_alternate": Grid,
-        "_frame": frame.Frame,
-        "_parser": parser.Parser,
-        "_modes": set,
-        "_statuses": dict,
-        "_replies": bytearray,
-        "_alt": bool,
-        "_epoch": int,
-        "_serial": int,
-        "_finished": bool,
-        "_failed": bool,
-    }
-    if not isinstance(state, dict) or not all(
-        isinstance(state.get(key), cls) for key, cls in owners.items()
+    if _state_format(raw) == _checkpoint.FORMAT:
+        state: object = _checkpoint.read(raw, limits)
+    else:
+        state = _decode(raw, limits)
+    if not isinstance(state, dict):
+        msg = "invalid checkpoint state"
+        raise CheckpointError(msg)
+    cfg = state.get("_config")
+    primary = state.get("_primary")
+    alternate = state.get("_alternate")
+    pub = state.get("_frame")
+    statuses = state.get("_statuses")
+    replies = state.get("_replies")
+    runs = state.get("_runs", [])
+    if not (
+        isinstance(cfg, config.Config)
+        and isinstance(primary, Grid)
+        and isinstance(alternate, Grid)
+        and isinstance(pub, frame.Frame)
+        and isinstance(statuses, dict)
+        and isinstance(replies, bytearray)
+        and isinstance(runs, list)
+        and isinstance(state.get("_parser"), parser.Parser)
+        and isinstance(state.get("_modes"), set)
+        and isinstance(state.get("_alt"), bool)
+        and isinstance(state.get("_epoch"), int)
+        and isinstance(state.get("_serial"), int)
+        and isinstance(state.get("_finished"), bool)
+        and isinstance(state.get("_failed"), bool)
     ):
         msg = "invalid checkpoint state"
         raise CheckpointError(msg)
-    limits = state["_config"].limits._intersection(limits)
-    pub = state["_frame"]
+    limits = cfg.limits._intersection(limits)
     inactive = state.get("_inactive_rows", ())
     if not isinstance(inactive, tuple) or not all(
         isinstance(row, frame.Row) for row in inactive
@@ -795,18 +808,18 @@ def _read_state(raw: bytes, limits: Limits) -> dict[str, object]:
     ):
         msg = "published inactive history exceeds recipient byte ceiling"
         raise CheckpointError(msg)
-    if len(state.get("_runs", ())) > max(1, limits.max_shell_marks):
+    if len(runs) > max(1, limits.max_shell_marks):
         msg = "saved shell runs exceed recipient mark ceiling"
         raise CheckpointError(msg)
     published_statuses = pub.statuses
     if (
         not isinstance(published_statuses, frame.StatusMap)
         or len(published_statuses) > limits.max_status_records
-        or len(state["_statuses"]) > limits.max_status_records
+        or len(statuses) > limits.max_status_records
     ):
         msg = "saved status records exceed the recipient ceiling"
         raise CheckpointError(msg)
-    if len(state["_replies"]) > limits.max_reply_bytes:
+    if len(replies) > limits.max_reply_bytes:
         msg = "saved reply bytes exceed the recipient ceiling"
         raise CheckpointError(msg)
     _check_saved_graphics(
@@ -817,16 +830,16 @@ def _read_state(raw: bytes, limits: Limits) -> dict[str, object]:
         state.get("_sixel_canvas"),
         (
             state.get("_placements", ()),
-            getattr(state["_primary"], "placements", ()),
-            getattr(state["_alternate"], "placements", ()),
+            getattr(primary, "placements", ()),
+            getattr(alternate, "placements", ()),
             pub.graphics,
         ),
         limits,
     )
     for zones in (
-        state["_primary"].zones,
-        state["_alternate"].zones,
-        state["_frame"].prompt_zones,
+        primary.zones,
+        alternate.zones,
+        pub.prompt_zones,
     ):
         if (
             not isinstance(zones, tuple)
@@ -862,8 +875,14 @@ def _read_state(raw: bytes, limits: Limits) -> dict[str, object]:
     return state
 
 
-def _save(path: _Path, kind: _Kind, raw: bytes) -> None:
-    header = f"libvt {kind} {_FORMAT} {_VERSION} unicode-17.0 {len(raw)}\n".encode()
+def _state_format(raw: bytes | None) -> int:
+    """Keep the original envelope when saving a version-one state again."""
+    return _checkpoint.FORMAT if raw is not None and raw.startswith(b"{") else 1
+
+
+def _save(path: _Path, kind: _Kind, number: int, raw: bytes) -> None:
+    version = _FORMATS[kind][number]
+    header = f"libvt {kind} {number} {version} unicode-17.0 {len(raw)}\n".encode()
     target = pathlib.Path(path).absolute()
     fd, name = tempfile.mkstemp(dir=target.parent, prefix=".libvt-")
     staged = pathlib.Path(name)
@@ -877,7 +896,7 @@ def _save(path: _Path, kind: _Kind, raw: bytes) -> None:
         raise
 
 
-def _load(source: _Path | t.BinaryIO, kind: _Kind, limits: Limits) -> bytes:
+def _load(source: _Path | t.BinaryIO, kind: _Kind, limits: Limits) -> tuple[int, bytes]:
     if isinstance(source, (str, os.PathLike)):
         with pathlib.Path(source).open("rb") as handle:
             return _read_envelope(handle, kind, limits)
@@ -897,15 +916,31 @@ def _read_up_to(source: t.BinaryIO, size: int) -> bytes:
 
 def _read_envelope(
     f: t.BinaryIO, kind: _Kind, limits: Limits, *, header: bytes | None = None
-) -> bytes:
+) -> tuple[int, bytes]:
     parts = (f.readline(256) if header is None else header).split()
-    if (
-        len(parts) != 6
-        or parts[:5]
-        != [b"libvt", kind.encode(), b"1", _VERSION.encode(), b"unicode-17.0"]
-        or not parts[-1].isdigit()
-    ):
-        msg = "unsupported file version or header"
+    if len(parts) != 6 or parts[:2] != [b"libvt", kind.encode()]:
+        msg = f"unsupported file version or header: not a libvt {kind} file"
+        raise CheckpointError(msg)
+    known = _FORMATS[kind]
+    if not parts[2].isdigit() or not parts[-1].isdigit():
+        msg = "unsupported file version or header: unreadable format or length"
+        raise CheckpointError(msg)
+    number = int(parts[2])
+    if number not in known:
+        reads = ", ".join(map(str, sorted(known)))
+        why = (
+            f"was written by a newer libvt; this one reads {reads}"
+            if number > max(known)
+            else f"is not one of {reads}"
+        )
+        msg = f"unsupported file version or header: {kind} format {number} {why}"
+        raise CheckpointError(msg)
+    if parts[3] != known[number].encode() or parts[4] != b"unicode-17.0":
+        seen = " ".join(p.decode("ascii", "replace") for p in parts[3:5])
+        msg = (
+            "unsupported file version or header: "
+            f"{seen} is not {known[number]} unicode-17.0"
+        )
         raise CheckpointError(msg)
     n = int(parts[-1])
     if n > limits.max_checkpoint_bytes:
@@ -915,7 +950,10 @@ def _read_envelope(
     if len(data) != n:
         msg = "truncated or oversized payload"
         raise CheckpointError(msg)
-    return data
+    if kind == "checkpoint" and number != _state_format(data):
+        msg = f"checkpoint payload does not match its format {number} header"
+        raise CheckpointError(msg)
+    return number, data
 
 
 def _restore_checkpoint(
@@ -928,8 +966,15 @@ def _restore_checkpoint(
     # Restoring can construct the first terminal without calling its initializer.
     if not Terminal._resolved:
         _implementation.resolve(Terminal)
-    term = _install(_read_state(raw, limits), on_event)
-    _install_limits(term, term._config.limits._intersection(limits, replay=replay))
+    try:
+        term = _install(_read_state(raw, limits), on_event)
+        _install_limits(term, term._config.limits._intersection(limits, replay=replay))
+    except (CheckpointError, MemoryError):
+        raise
+    except Exception as exc:
+        # A document that parses but cannot be installed is still a bad checkpoint.
+        msg = f"malformed checkpoint ({type(exc).__name__}: {exc})"
+        raise CheckpointError(msg) from exc
     return term
 
 
@@ -955,7 +1000,10 @@ class Checkpoint:
         if term._parser.continuation_bytes > lim.max_continuation_bytes:
             msg = "continuation exceeds configured budget"
             raise CheckpointError(msg)
-        raw = _encode(_state(term))
+        if term._requests:
+            msg = "resolve pending host requests before saving"
+            raise CheckpointError(msg)
+        raw = _checkpoint.dumps(_checkpoint.capture(term))
         if len(raw) > lim.max_checkpoint_bytes:
             msg = "checkpoint exceeds byte ceiling"
             raise CheckpointError(msg)
@@ -973,14 +1021,14 @@ class Checkpoint:
 
     def save(self, path: str | os.PathLike[str]) -> None:
         """Write the versioned state with private file permissions."""
-        _save(path, "checkpoint", self._data)
+        _save(path, "checkpoint", _state_format(self._data), self._data)
 
     @classmethod
     def load(
         cls, path: _Path | t.BinaryIO, *, limits: Limits = _DEFAULT_CONFIG.limits
     ) -> Checkpoint:
         """Validate the wire format and the recipient's resource ceilings."""
-        raw = _load(path, "checkpoint", limits)
+        _, raw = _load(path, "checkpoint", limits)
         _read_state(raw, limits)
         return cls(raw, limits)
 
@@ -1087,7 +1135,7 @@ class Recording:
     ) -> None:
         state = (self.source, self._initial, actions, marks, complete)
         payload = (*state, tuple(assertion)) if assertion else state
-        _save(path, "recording", _encode(payload))
+        _save(path, "recording", _state_format(self._initial), _encode(payload))
 
     def _save_unavailable(
         self,
@@ -1145,11 +1193,11 @@ class Recording:
         cls, path: _Path | t.BinaryIO, *, limits: Limits = _DEFAULT_CONFIG.limits
     ) -> Recording:
         """Load and validate a journal from a path or borrowed binary stream."""
-        raw = _load(path, "recording", limits)
-        return cls._from_payload(raw, limits)
+        number, raw = _load(path, "recording", limits)
+        return cls._from_payload(number, raw, limits)
 
     @classmethod
-    def _from_payload(cls, raw: bytes, limits: Limits) -> Recording:
+    def _from_payload(cls, number: int, raw: bytes, limits: Limits) -> Recording:
         r = cls.__new__(cls)
         state = _decode(raw, limits)
         if not isinstance(state, tuple) or len(state) not in (5, 6):
@@ -1198,6 +1246,9 @@ class Recording:
             marks,
             complete,
         )
+        if number != _state_format(seed):
+            msg = f"recording initial state does not match its format {number} header"
+            raise CheckpointError(msg)
         if seed is not None:
             _read_state(seed, limits)
         r._limits = limits

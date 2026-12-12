@@ -61,4 +61,5 @@ fresh terminal and a recorder for each test.
    full-screen-programs
    failure-replay
    checkpoints
+   checkpoint-format
    example-programs

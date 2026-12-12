@@ -170,9 +170,12 @@ fixture's own split). It requires equal observation records and, for every
 stream that starts with text, bytes applied by the engine. It records the
 engine's share of each schedule. The default suite skips this replay. Run
 it once, without `xdist`, so that workers do not repeat the entire corpus.
+The checkpoint comparison uses the same streams. It saves at cuts inside
+controls and held redraws, then restores each writer's files under both
+implementations.
 
 ```console
-$ uv run --extra native pytest -m slow tests/test_implementation_contract.py
+$ uv run --extra native pytest -m slow tests/test_implementation_contract.py tests/test_checkpoint_format.py
 ```
 
 To exercise style table rollover and long-lived frames separately, run

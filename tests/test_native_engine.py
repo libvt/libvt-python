@@ -105,6 +105,18 @@ def pair_aligned(
     return pure, native, binding
 
 
+def checkpoint_encodings(term: vt.Terminal) -> tuple[bytes, bytes]:
+    """Compare portable values and object sharing separately.
+
+    Format two stores equal rows once. Format one distinguishes two equal rows
+    from two references to the same row.
+    """
+    from libvt import recording
+
+    saved = term.checkpoint()
+    return saved._data, recording._encode(recording._state(term))
+
+
 def drain_to_gap(observer: Observer) -> int:
     """Read until the observer reports its gap and return the last revision read."""
 
@@ -589,10 +601,10 @@ def test_rows_a_rollover_renumbered_stay_the_rows_the_frame_shows(
     """A row renumbered to take new pens is the same row to the host.
 
     Python shares an unchanged row between the published frame and the viewport, and
-    the checkpoint writes that row once. The engine renumbers a row it shares with a
+    the object graph holds that row once. The engine renumbers a row it shares with a
     snapshot when a rollover moves its pens: the "cow" strategy copies the shared
     block, and "copy" replaces the frozen row it keeps beside the working row. Either
-    copy must meet the same Python row, or the checkpoint holds two records for one
+    copy must meet the same Python row, or the graph holds two objects for one
     picture.
     """
     pure, native, binding = pair_aligned(strategy, 3, 6, 8)
@@ -604,7 +616,7 @@ def test_rows_a_rollover_renumbered_stay_the_rows_the_frame_shows(
         for term in (pure, native):
             term.feed(b"\x1b[38;2;%d;1;2m" % (10 + n))
     assert binding.counters()["styles_rolled"] >= 1
-    assert pure.checkpoint()._data == native.checkpoint()._data
+    assert checkpoint_encodings(pure) == checkpoint_encodings(native)
 
 
 @pytest.mark.parametrize(
@@ -1197,7 +1209,7 @@ def test_checkpoint_bytes_match_when_a_held_frame_and_history_share_a_row(
     """A row in a held frame and in history is one object only where Python shares it.
 
     Python archives a row into a new object when its columns compress and keeps the
-    row itself when they do not. A checkpoint writes each object once, so the bytes
+    row itself when they do not. The object graph holds each object once, so its bytes
     follow that sharing, and the engine's row objects must share the same way.
     """
     import itertools
@@ -1208,7 +1220,7 @@ def test_checkpoint_bytes_match_when_a_held_frame_and_history_share_a_row(
     assert LIBRARY is not None
     feeds = HISTORY_SHARING
 
-    def run(native: bool) -> bytes:
+    def run(native: bool) -> tuple[bytes, bytes]:
         terminal_module._IDS = itertools.count(700)
         term = vt.Terminal(rows=6, cols=6, config=vt.Config(scrollback=3))
         if native:
@@ -1228,7 +1240,7 @@ def test_checkpoint_bytes_match_when_a_held_frame_and_history_share_a_row(
             term.feed(piece)
             if n == 2:
                 hold()
-        return term.checkpoint()._data
+        return checkpoint_encodings(term)
 
     assert run(False) == run(True)
 
@@ -1351,7 +1363,7 @@ def test_frames_the_host_retains_keep_the_archive_compact_and_exact(
         assert cells(held) == cells(reference)
         assert held.lines == reference.lines
     history_same(pure, native)
-    assert native.checkpoint()._data == pure.checkpoint()._data
+    assert checkpoint_encodings(native) == checkpoint_encodings(pure)
 
 
 def unique_colours(start: int, count: int) -> bytes:
@@ -1390,7 +1402,7 @@ def test_a_full_style_table_rolls_over_without_changing_any_frame(
         assert archived(held) == archived(reference)
         assert cells(held) == cells(reference)
     history_same(pure, native)
-    assert native.checkpoint()._data == pure.checkpoint()._data
+    assert checkpoint_encodings(native) == checkpoint_encodings(pure)
     # Tables are bounded by the rows that use them, not by the styles ever seen.
     assert counters["live_bytes"] - live0 < 4_000_000
 
