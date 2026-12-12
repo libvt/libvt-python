@@ -22,6 +22,73 @@ _GOLDEN_COLORS = re.compile(r"fg=(\S+) bg=(\S+)(?: (.*))?")
 _STYLE = re.compile(r"  r[0-9]+\[[0-9]+\.\.[0-9]+\]: .+")
 
 
+_GOLDEN_SIZE = re.compile(r"libvt-frame 1 ([0-9]+)x([0-9]+)")
+_GOLDEN_ROW = re.compile(
+    r"(row ([0-9]+) used=([0-9]+) written=([0-9]+))"
+    r"(?: gaps=([0-9]+:[0-9]+(?:,[0-9]+:[0-9]+)*))?"
+)
+_OLD_WRITTEN = re.compile(r"written ([0-9]+),([0-9]+):([0-9]+)")
+
+
+def _canonical_golden_gaps(text: str) -> str:
+    """Read both early spellings of written columns in a version-one footer."""
+    if not text.startswith("libvt-frame 1 ") or (
+        " gaps=" not in text and "\nwritten " not in text and "\nunwritten " not in text
+    ):
+        return text
+    lines = text.split("\n")
+    size = _GOLDEN_SIZE.fullmatch(lines[0])
+    if size is None:
+        return text
+    try:
+        rows, cols = map(int, size.groups())
+        last = rows + 2
+        top = _BOX_TOP.fullmatch(lines[1]) if last < len(lines) else None
+        if top is None or len(top[1]) != cols or lines[last] != "└" + "─" * cols + "┘":
+            return text
+        output = lines[: last + 1]
+        i = last + 1
+        while i < len(lines):
+            line = lines[i]
+            i += 1
+            row = _GOLDEN_ROW.fullmatch(line)
+            if row is None:
+                output.append(line)
+                continue
+            number, used, end = map(int, (row[2], row[3], row[4]))
+            if number >= rows or not 0 <= end <= used <= cols:
+                return text
+            gaps: list[tuple[int, int]] = []
+            if inline := row[5]:
+                prior = -1
+                for part in inline.split(","):
+                    left, right = map(int, part.split(":"))
+                    if not prior < left < right < end:
+                        return text
+                    gaps.append((left, right))
+                    prior = right
+            elif i < len(lines) and lines[i].startswith("written "):
+                position = 0
+                while i < len(lines) and (span := _OLD_WRITTEN.fullmatch(lines[i])):
+                    y, left, right = map(int, span.groups())
+                    if y != number or not position <= left < right <= end:
+                        return text
+                    if position < left:
+                        gaps.append((position, left))
+                    position = right
+                    i += 1
+                if position != end or not gaps:
+                    return text
+            output.append(row[1])
+            output.extend(f"unwritten {number},{left}:{right}" for left, right in gaps)
+        # Extent-only rows cannot distinguish typed spaces from a cursor jump.
+        if any(_UNWRITTEN.fullmatch(line) for line in output[last + 1 :]):
+            output[0] = f"libvt-frame 2 {rows}x{cols}"
+        return "\n".join(output)
+    except ValueError:
+        return text
+
+
 def column_lengths(text: str, cols: int) -> list[int]:
     """Infer code-point lengths per physical column under each supported width."""
     if "\ufe0e" in text or "\ufe0f" in text:
@@ -316,7 +383,8 @@ def format_vt_diff_lines(
 ) -> list[str]:
     """Compare the received frame with its saved baseline in display columns."""
     old, new = [
-        s.replace("\r\n", "\n").split("\n") for s in (snapshot_data, serialized_data)
+        _canonical_golden_gaps(s.replace("\r\n", "\n")).split("\n")
+        for s in (snapshot_data, serialized_data)
     ]
     if old == new:
         return []
