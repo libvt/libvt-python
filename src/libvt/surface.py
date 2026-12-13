@@ -14,6 +14,7 @@ from ._paint import (
     erased,
     pending_cursor_delta,
     retained_half,
+    vt_frame,
 )
 from .config import _DEFAULT_CONFIG
 from .frame import (
@@ -249,7 +250,7 @@ def _vt_delta(previous: Frame | None, following: Frame) -> bytes:
         )
     )
     if previous is None or full:
-        return following.to_vt()
+        return vt_frame(following, previous=previous)
     painter = _VtPainter(following, incremental=True)
     for y, (before, after) in enumerate(
         zip(previous.grid, following.grid, strict=True)
