@@ -917,7 +917,8 @@ MODULE_GUIDE = {
         "The {doc}`native scanner companion </topics/companion-scanner>` "
         "compiles its C scanner, calls {py:func}`select` and verifies the "
         "resulting frames. {doc}`The native engine </topics/packed-cells>` "
-        "loads at the first terminal when `libvt-native` is installed; "
+        "loads at the first terminal from bundled platform wheels or an "
+        "installed `libvt-native` package; "
         "{py:func}`status` says whether it did."
     ),
 }
