@@ -1,6 +1,6 @@
 [project]
 name = "libvt"
-version = "0.0.1a9.dev2"
+version = "0.0.1a9.dev3"
 description = "Headless terminal emulator and VT parser for Python."
 requires-python = ">=3.12,<4.0"
 authors = [
@@ -280,12 +280,10 @@ convention = "numpy"
 "scripts/bench_vt.py" = ["T201"]
 
 [tool.cibuildwheel]
-build = "cp312-manylinux* cp313-manylinux* cp314-manylinux* cp314t-manylinux* cp315-manylinux*"
-skip = "*-manylinux_i686"
-test-command = '''python -c "import sys, libvt; assert 'libvt._vtengine' not in sys.modules; from libvt.contrib import accelerator; t = libvt.Terminal(rows=4, cols=20); t.feed('ok \u754c'.encode()); st = accelerator.status(); assert st.active and 'libvt._vtengine' in sys.modules and t.frame.lines[0] == 'ok \u754c', (st, t.frame.lines)"'''
-
-[tool.cibuildwheel.linux]
+build = "cp312-* cp313-* cp314-* cp314t-* cp315-* cp315t-*"
+skip = "*-manylinux_i686 *-musllinux_i686 *-win32"
 environment = { LIBVT_BUILD_NATIVE = "1" }
+test-command = '''python -c "import sys, libvt; assert 'libvt._vtengine' not in sys.modules; from libvt.contrib import accelerator; t = libvt.Terminal(rows=4, cols=20); t.feed('ok \u754c'.encode()); st = accelerator.status(); assert st.active and 'libvt._vtengine' in sys.modules and t.frame.lines[0] == 'ok \u754c', (st, t.frame.lines)"'''
 
 [tool.pytest.ini_options]
 addopts = ["--tb=short", "--strict-markers", "-p", "no:sphinx", "-m", "not slow"]
