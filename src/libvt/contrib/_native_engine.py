@@ -2037,14 +2037,16 @@ def select(
     return binding
 
 
-def admit_package(*, strict: bool) -> tuple[NativeBinding, str]:
-    """Admit the engine the ``libvt-native`` distribution ships, for every new terminal.
+def admit_package(
+    *, strict: bool, module_name: str = "libvt_native._vtengine"
+) -> tuple[NativeBinding, str]:
+    """Admit the bundled or ``libvt-native`` engine, for every new terminal.
 
     The shim is imported through the normal import system and registered under its
     path, so a later ``select`` of the same file does not initialise it twice. Raises
     on any failure: the caller keeps pure Python and records the message.
     """
-    module = importlib.import_module("libvt_native._vtengine")
+    module = importlib.import_module(module_name)
     path = Path(module.__file__ or "").resolve()
     _MODULES.setdefault(path, t.cast("_Module", module))
     verified = _verify(path, "cow")

@@ -22,6 +22,13 @@ if t.TYPE_CHECKING:
 
 ENVIRONMENT = "LIBVT_IMPLEMENTATION"
 CHOICES = ("auto", "python", "native")
+_MACHINES = frozenset({"aarch64", "arm64", "x86_64", "amd64"})
+
+
+def _cpu_supported() -> bool:
+    import platform
+
+    return sys.byteorder == "little" and platform.machine().lower() in _MACHINES
 
 
 class NativeAdmissionError(RuntimeError):
@@ -63,13 +70,31 @@ def _requested() -> str:
 
 
 def _load(strict: bool) -> tuple[NativeBinding, str]:
-    """Import, check and admit the libvt-native engine, or say why not."""
+    """Import, check and admit the bundled or libvt-native engine, or say why not."""
     import importlib
     import importlib.util
 
     if sys.implementation.name != "cpython":
         msg = f"{sys.implementation.name} has no native engine; CPython only"
         raise _UnavailableError(msg)
+    try:
+        bundled = importlib.util.find_spec("libvt._vtengine") is not None
+    except Exception as error:
+        msg = f"libvt._vtengine does not import: {error!r}"
+        raise _UnavailableError(msg) from error
+    if bundled:
+        if not _cpu_supported():
+            msg = "libvt._vtengine does not support this CPU or byte order"
+            raise _UnavailableError(msg)
+        try:
+            from .contrib import _native_engine
+
+            return _native_engine.admit_package(
+                strict=strict, module_name="libvt._vtengine"
+            )
+        except Exception as error:
+            msg = f"libvt._vtengine failed admission: {error}"
+            raise _UnavailableError(msg) from error
     try:
         installed = importlib.util.find_spec("libvt_native") is not None
         supported = (
