@@ -47,6 +47,8 @@ class VtError(Exception):
 class ProtocolError(VtError):
     """A strict protocol violation with category and wire offset."""
 
+    _replay_frame: Frame | None = None
+
     def __init__(self, family: str, detail: str, offset: int | None = None) -> None:
         self.family, self.detail, self.offset = family, detail, offset
         super().__init__(f"{family} at byte {offset}: {detail}")

@@ -249,6 +249,8 @@ def pytest_runtest_makereport(
             yield error
         elif isinstance(error, (WaitTimeout, EndOfStream)):
             yield ScreenMismatch(diagnostic(error), actual=error.frame)
+        elif isinstance(error, ProtocolError) and error._replay_frame is not None:
+            yield ScreenMismatch(diagnostic(error), actual=error._replay_frame)
         elif isinstance(error, BaseExceptionGroup):
             for inner in error.exceptions:
                 yield from assertions(inner)
@@ -282,14 +284,8 @@ def pytest_runtest_makereport(
         try:
             with getattr(owner, "_cv", contextlib.nullcontext()):
                 if failed is None and reason is not None:
-                    if call.excinfo and isinstance(call.excinfo.value, ProtocolError):
-                        # Stop at the publication before the rejected input.
-                        failed = ScreenMismatch(reason, actual=owner.frame)
-                    else:
-                        frame, ends = owner._assertion_point()
-                        failed = ScreenMismatch(
-                            reason, actual=frame, _journal_ends=ends
-                        )
+                    frame, ends = owner._assertion_point()
+                    failed = ScreenMismatch(reason, actual=frame, _journal_ends=ends)
                 if failed is not None:
                     rec._save_assertion(path, failed)
                 elif rec.complete:

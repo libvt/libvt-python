@@ -579,13 +579,19 @@ class Terminal:
 
     def _diag(self, kind: str, detail: str, offset: int | None = None) -> None:
         n = self._parser.offset if offset is None else offset
-        strict = self._config.policy.strict
-        if strict:
+        error = None
+        if self._config.policy.strict:
+            error = (LimitExceeded if kind == "limit" else ProtocolError)(
+                kind, detail, n
+            )
+            if any(rec._track_assertions for rec in self._recorders):
+                # Test cleanup can reset the terminal before pytest reports it.
+                error._replay_frame = self.frame
             # The diagnostic callback can journal actions of its own.
             self._journal("protocol_error", (kind, detail, n, self._parser.offset))
         self._emit(events.Diagnostic(kind, n, detail))
-        if strict:
-            raise (LimitExceeded if kind == "limit" else ProtocolError)(kind, detail, n)
+        if error is not None:
+            raise error
 
     def _unhandled(self, name: str) -> None:
         self._diag("unhandled", name, self._parser.start)

@@ -489,7 +489,10 @@ def test_strict(vt_factory):
     config = libvt.Config(policy=libvt.Policy(strict=True))
     term = vt_factory(rows=1, cols=8, config=config)
     term.feed(b"busy")
-    term.feed(b"\\x1b[999z")
+    try:
+        term.feed(b"\\x1b[999z")
+    finally:
+        term.reset()
 
 
 def test_plain(vt_terminal):
