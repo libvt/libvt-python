@@ -1,4 +1,4 @@
-# Compose panes and paint a patch
+# Surface & Diffs
 
 ```{py:module} libvt.surface
 ```
