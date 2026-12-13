@@ -1145,14 +1145,8 @@ class NativeBinding:
         if type(term) is not Terminal or type(g) is not Grid:
             # Bulk operations cannot call overridden methods on a subclass.
             return refuse("terminal or grid subclass")
-        if term._recorders or term._raw_recorder is not None:
-            return refuse("recorder attached")
-        if term._on_event is not None:
-            return refuse("event handler attached")
-        if cfg.policy.strict:
-            return refuse("strict protocol diagnostics")
-        if term._finished or term._failed:
-            return refuse("terminal finished")
+        if reason := term._native_blocker():
+            return refuse(reason)
         parser = term._parser
         if parser.state != "ground" or parser.string_escape:
             return refuse("parser inside a sequence")

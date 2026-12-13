@@ -1855,7 +1855,11 @@ class _Reader:
         primary = self._buffer(buffers["primary"], True, cfg)
         alternate = self._buffer(buffers["alternate"], False, cfg)
         parser_ = self._parser(top["parser"], cfg)
-        if not term["failed"] and parser_.ended != term["finished"]:
+        # Parser.finish closes the decoder before the terminal emits its EOF
+        # events. A callback can save the state before the last publication.
+        if (parser_.ended and not parser_.at_ground_state) or (
+            term["finished"] and not parser_.ended
+        ):
             _fail("inconsistent end of input")
         published_frame = self._frame(published, cfg)
         epoch = _int(term["epoch"], "epoch")

@@ -587,6 +587,51 @@ def test_the_object_graph_is_far_larger_than_the_columns() -> None:
     assert new * 4 < old, (new, old)
 
 
+@pytest.mark.parametrize("source", ["legacy", "current", "recording"])
+def test_checkpoint_in_eof_callback_resumes_before_the_final_publication(
+    tmp_path: pathlib.Path, source: str
+) -> None:
+    """An ended decoder can still owe observers the last synchronized frame."""
+    from libvt import events
+
+    path = tmp_path / "during-eof"
+
+    def save(event: events.Event) -> None:
+        if isinstance(event, events.HoldChanged) and event.reason == "eof":
+            if source == "legacy":
+                Checkpoint(legacy(term), vt.Limits()).save(path)
+            elif source == "current":
+                term.checkpoint().save(path)
+            else:
+                with term.record() as journal:
+                    pass
+                journal.save(path)
+
+    term = vt.Terminal(rows=1, cols=8, on_event=save)
+    term.feed(b"base\x1b[?2026h\rheld")
+    term.finish()
+    assert term.frame.text == "held"
+    resumed = (
+        recording.Recording.load(path).replay()
+        if source == "recording"
+        else Checkpoint.load(path).restore()
+    )
+    assert resumed.frame.text == "base"
+    assert resumed.working_frame().text == "held"
+    with pytest.raises(ValueError, match="finished"):
+        resumed.feed(b"x")
+    with pytest.raises(ValueError, match="finished"):
+        resumed.feed_until(b"y")
+    fresh = tmp_path / "saved-again.vtc"
+    resumed.checkpoint().save(fresh)
+    for restored in (resumed, Checkpoint.load(fresh).restore()):
+        restored.finish()
+        assert restored.frame.text == "held"
+        final = restored.frame
+        restored.finish()
+        assert restored.frame is final
+
+
 def test_a_stored_format_one_checkpoint_resumes_and_finishes_the_stream() -> None:
     """Resume a saved update from the earlier writer and complete its control."""
     expected = json.loads((DATA / "checkpoint-v1-held-partial.json").read_text())
@@ -793,6 +838,7 @@ def test_a_document_that_breaks_a_rule_is_refused() -> None:
         ("config.policy.emit_replies", None),
         ("config.profile.queries.terminfo_name", 42),
         ("parser.ended", True),
+        ("terminal.finished", True),
         ("config.limits.max_cells", -1),
     ]
     for path, value in cases_:

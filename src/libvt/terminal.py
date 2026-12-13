@@ -610,6 +610,21 @@ class Terminal:
         """Read the caller-owned raw input sink, if attached."""
         return self._raw_recorder
 
+    def _native_blocker(self) -> str | None:
+        """Identify terminal state that requires Python dispatch or publication."""
+        if self._recorders or self._raw_recorder is not None:
+            return "recorder attached"
+        if self._on_event is not None:
+            return "event handler attached"
+        if self._config.policy.strict:
+            return "strict protocol diagnostics"
+        if self._finished or self._failed or self._parser.ended:
+            return "terminal finished"
+        if self._runs:
+            # A command can outlive its prompt zone or run on the alternate screen.
+            return "capturing command output"
+        return None
+
     def _quiesce_native(self) -> None:
         """Hand the viewport back from an optional engine before host state changes."""
         binding = self.__dict__.get("_native_binding")

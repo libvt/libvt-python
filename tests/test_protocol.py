@@ -121,6 +121,22 @@ def test_status_changes_only_on_an_accepted_mutation() -> None:
     assert removed == ["ci", "ci/sign"]
 
 
+@pytest.mark.parametrize("alternate", [True, False])
+def test_current_output_tracks_a_command_without_prompt_zones(alternate: bool) -> None:
+    """Command capture follows each publication even when no zone is retained."""
+    limits = vt.Limits(max_shell_marks=20 if alternate else 0)
+    term = vt.Terminal(rows=2, cols=8, config=vt.Config(limits=limits))
+    term.feed((b"\x1b[?1049h" if alternate else b"") + b"\x1b]133;C\x07")
+    term.feed(b"hello")
+    first = term.frame
+    term.feed(b"!")
+    for frame, text in ((first, "hello"), (term.frame, "hello!")):
+        assert not frame.prompt_zones and frame.text == text
+        command = frame.shell.current
+        assert command is not None and command.output is not None
+        assert command.output.text == text
+
+
 def test_prompt_fallback_and_process_exit_are_separate_lifecycle_events() -> None:
     """A primary prompt and direct exit prune active tasks, preserving done tasks."""
     from libvt.terminal import Boundary

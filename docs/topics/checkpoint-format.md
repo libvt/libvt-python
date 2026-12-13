@@ -361,7 +361,9 @@ buffer keeps no history.
 * - `replies`
   - Reply bytes not yet taken, base64.
 * - `dirty`, `failed`, `finished`, `native_status`
-  - Booleans.
+  - Booleans. During an EOF callback, `parser.ended` can be true while
+    `finished` is false. The decoder has closed and rejects new input.
+    Call `finish()` after restoring to publish the final frame.
 :::
 
 (checkpoint-format-commands)=
