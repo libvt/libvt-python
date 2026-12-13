@@ -1,6 +1,6 @@
 [project]
 name = "libvt"
-version = "0.0.1a9.dev0"
+version = "0.0.1a9.dev1"
 description = "Headless terminal emulator and VT parser for Python."
 requires-python = ">=3.12,<4.0"
 authors = [
@@ -33,9 +33,7 @@ dependencies = []
 
 [project.optional-dependencies]
 accelerator = []
-native = [
-  "libvt-native>=0.0.1a8",
-]
+native = []
 tmux = []
 pytest = [
   "pytest>=8.0",
@@ -122,8 +120,12 @@ exclude = [
   "src/libvt/**/CLAUDE.md",
 ]
 
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
 [tool.hatch.build.targets.sdist]
 include = [
+  "hatch_build.py",
   "src/libvt", "tests", "companions", "/examples", "CHANGES", "MIGRATION",
   "README.md", "LICENSE", "conftest.py", "docs/__init__.py", "docs/conf.py", "docs/index.md",
   "CONSTITUTION.md", "docs/project/*.md", "docs/redirects.txt", "tests/fixtures/pty_process_group.py",
@@ -143,9 +145,6 @@ include = [
 
 [tool.uv]
 python-preference = "system"
-
-[tool.uv.sources]
-libvt-native = { path = "native/libvt-native" }
 
 [tool.uv.exclude-newer-package]
 ty = false
@@ -170,7 +169,7 @@ sphinx-ux-autodoc-layout = false
 sphinx-ux-badges = false
 
 [tool.ty.src]
-include = ["src", "tests", "companions", "examples", "docs/conf.py", "conftest.py"]
+include = ["src", "tests", "companions", "examples", "docs/conf.py", "conftest.py", "hatch_build.py"]
 
 [tool.ty.environment]
 python-version = "3.12"
@@ -279,6 +278,15 @@ convention = "numpy"
 "tests/_docs_codeblocks.py" = ["S102"]
 "scripts/benchmark.py" = ["B008"]
 "scripts/bench_vt.py" = ["T201"]
+
+[tool.cibuildwheel]
+build = "cp312-manylinux* cp313-manylinux* cp314-manylinux* cp314t-manylinux* cp315-manylinux*"
+skip = "*-manylinux_i686"
+enable = ["cpython-freethreading"]
+test-command = '''python -c "import sys, libvt; assert 'libvt._vtengine' not in sys.modules; from libvt.contrib import accelerator; t = libvt.Terminal(rows=4, cols=20); t.feed('ok \u754c'.encode()); st = accelerator.status(); assert st.active and 'libvt._vtengine' in sys.modules and t.frame.lines[0] == 'ok \u754c', (st, t.frame.lines)"'''
+
+[tool.cibuildwheel.linux]
+environment = { LIBVT_BUILD_NATIVE = "1" }
 
 [tool.pytest.ini_options]
 addopts = ["--tb=short", "--strict-markers", "-p", "no:sphinx", "-m", "not slow"]

@@ -62,8 +62,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - name: Build the optional engine from this checkout
-        run: uv sync --frozen --extra native --reinstall-package libvt-native
+      - name: Install dependencies and build the optional engine from this checkout
+        run: |
+          uv sync --frozen
+          uv pip install --no-deps --reinstall ./native/libvt-native
       - name: Locate the installed engine
         run: |
           library=$(uv run --no-sync python -c 'from libvt_native import _vtengine; print(_vtengine.__file__)')
@@ -211,9 +213,33 @@ jobs:
           echo "Resolved library: ${lib_path}"
           LIBGHOSTTY_VT_PATH="$lib_path" uv run --no-sync pytest -m ghostty -v tests/test_differential_ghostty.py
 
+  build-wheels:
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build manylinux wheels
+        uses: pypa/cibuildwheel@v4.4.0
+        env:
+          CIBW_ARCHS_LINUX: ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ./wheelhouse/*.whl
+
   release:
     runs-on: ubuntu-latest
-    needs: [test, test-native, test-macos, test-windows, test-pypy, test-ghostty]
+    needs: [test, test-native, test-macos, test-windows, test-pypy, test-ghostty, build-wheels]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
     timeout-minutes: 10
     permissions:
@@ -236,8 +262,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
         run: uv sync --all-groups
-      - name: Build package
+      - name: Build pure-Python wheel and sdist
         run: uv build
+      - name: Download platform wheels
+        uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+      - name: List release artifacts
+        run: ls -la dist
       - name: Publish package
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

@@ -510,13 +510,10 @@ wheels = [
 
 [[package]]
 name = "libvt"
-version = "0.0.1a9.dev0"
+version = "0.0.1a9.dev1"
 source = { editable = "." }
 
 [package.optional-dependencies]
-native = [
-    { name = "libvt-native" },
-]
 pytest = [
     { name = "pytest" },
 ]
@@ -576,7 +573,6 @@ testing = [
 
 [package.metadata]
 requires-dist = [
-    { name = "libvt-native", marker = "extra == 'native'", directory = "native/libvt-native" },
     { name = "pytest", marker = "extra == 'pytest'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'syrupy'", specifier = ">=8.0" },
     { name = "syrupy", marker = "extra == 'syrupy'", specifier = ">=7.0.3" },
@@ -631,11 +627,6 @@ testing = [
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "syrupy", specifier = ">=7.0.3" },
 ]
-
-[[package]]
-name = "libvt-native"
-version = "0.0.1a9.dev0"
-source = { directory = "native/libvt-native" }
 
 [[package]]
 name = "linkify-it-py"
