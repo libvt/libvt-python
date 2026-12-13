@@ -171,10 +171,10 @@ Without an engine they skip, each with the reason `no native engine installed`.
 `tests/test_implementation_contract.py` replays a stream corpus under
 `LIBVT_IMPLEMENTATION=python` and `native` in two fresh interpreters, once per
 read schedule (whole, 1, 2, 7, 64 and 4,096 bytes, seeded random sizes, and a
-fixture's own split). It requires equal observation records and, for every
-stream that starts with text, bytes applied by the engine. It records the
-engine's share of each schedule. The default suite skips this replay. Run
-it once, without `xdist`, so that workers do not repeat the entire corpus.
+fixture's own split). It compares published metadata, cells and replies
+through EOF, with and without a recording. Unrecorded streams that
+start with text must exercise the engine. The default suite skips this
+replay. Run it once without `xdist` to avoid repeating the corpus.
 The checkpoint comparison uses the same streams. It saves at cuts inside
 controls and held redraws, then restores each writer's files under both
 implementations.

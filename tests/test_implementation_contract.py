@@ -5,7 +5,7 @@ under ``LIBVT_IMPLEMENTATION=python`` and under ``native``, once per read schedu
 whole, 1, 2, 7, 64 and 4,096 bytes, a seeded random split, and a fixture's own
 split. Each run returns a public observation record (see
 ``implementation_contract``) and the engine counters it moved. The two records must
-be equal, the python run must not touch the engine, and the native run must apply
+be equal. Only unrecorded native runs use the engine. Those must apply
 bytes where the stream starts with text.
 
 How much of a stream the engine applies itself depends on the read size. These
@@ -68,12 +68,20 @@ def test_python_and_native_leave_the_same_record(
 ) -> None:
     """Rows, runs, cells, cursor, replies, checkpoint and damage agree at the end.
 
-    Each stream runs twice: once read only at the end, once read after every read.
+    Read only at the end, after each read and after each read while recording.
     """
     for reader in ic.READERS:
         key = f"{name}|{schedule}|{reader}"
         found = ic.difference(key, matrices["python"], matrices["native"])
         assert found is None, f"{key}: {found}"
+    for matrix in matrices.values():
+        live = matrix.results[f"{name}|{schedule}|each"]
+        recorded = matrix.results[f"{name}|{schedule}|recorded"]
+        if matrix.implementation == "native":
+            assert recorded["engine"]["native_calls"] == 0
+            assert recorded["engine"]["bytes_applied"] == 0
+        assert live["publications"] == recorded["publications"]
+        assert live["record"] == recorded["record"]
 
 
 @needs_engine
