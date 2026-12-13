@@ -163,8 +163,9 @@ $ uv run ptw .
 
 ### The native engine
 
-With the optional `libvt-native` distribution installed, the engine tests run
-without further setup. They find the engine the way automatic activation does;
+When bundled platform wheels are installed, or when `./native/libvt-native` is
+built into the checkout environment, the engine tests run without further
+setup. They find the engine the way automatic activation does;
 `LIBVT_NATIVE_ENGINE`, set to a built `_vtengine` shared object, overrides it.
 Without an engine they skip, each with the reason `no native engine installed`.
 
@@ -180,13 +181,21 @@ controls and held redraws, then restores each writer's files under both
 implementations.
 
 ```console
-$ uv run --extra native pytest -m slow tests/test_implementation_contract.py tests/test_checkpoint_format.py
+$ uv sync --frozen
+$ uv pip install --no-deps --reinstall ./native/libvt-native
+$ uv run --no-sync pytest -m slow tests/test_implementation_contract.py tests/test_checkpoint_format.py
 ```
 
 To exercise style table rollover and long-lived frames separately, run
 
 ```console
-$ uv run --extra native pytest -m slow tests/test_native_engine.py
+$ uv run --no-sync pytest -m slow tests/test_native_engine.py
+```
+
+To build a standalone platform wheel that bundles `libvt._vtengine` directly, run
+
+```console
+$ LIBVT_BUILD_NATIVE=1 uv build --wheel
 ```
 
 Run the default suite under `python`, `auto` and `native`, and list every
