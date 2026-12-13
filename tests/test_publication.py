@@ -689,6 +689,35 @@ def test_consumer_overscan_selection_and_paint_revisions_are_independent() -> No
         reader.select(Position(2, 0), Position(0, 0))
 
 
+def test_selection_includes_the_wide_glyph_completed_by_a_wrap_spacer() -> None:
+    """Either half of a wide glyph selects the same text in either direction."""
+    from libvt.frame import Position, Span
+
+    term = vt.Terminal(rows=2, cols=3)
+    term.feed_text("A界\x1b[3G字")
+    assert term.frame[0, 1].width == 2 and term.frame[0, 2].role == "spacer"
+    view = term.open_view()
+    for start, end in ((2, 3), (3, 2), (1, 2), (2, 1)):
+        view.select(Position(0, start), Position(0, end))
+        assert view.selection == (Span(0, 1, 3),)
+        assert view.selected_text == "界"
+
+
+def test_selection_keeps_interior_blanks_at_a_soft_wrap() -> None:
+    """An erased gap between retained glyphs remains part of the logical line."""
+    from libvt.frame import Position
+
+    term = vt.Terminal(rows=2, cols=5)
+    term.feed(b'\x1b[1"qA\x1b[0"qBCDEZ\x1b[H\x1b[?K')
+    view = term.open_view()
+    view.select(Position(0, 0), Position(1, 1))
+    assert view.selected_text == term.frame.logical_text == "A    Z"
+    term.reset()
+    term.feed(b"A \r\nZ")
+    view.select(Position(0, 0), Position(1, 1))
+    assert view.selected_text == "A \nZ"
+
+
 def test_selected_content_tracks_reflow_soft_wrap_and_expiry() -> None:
     """Selection endpoints retain grapheme identity until a replacement or eviction."""
     from libvt.frame import Position, Span
