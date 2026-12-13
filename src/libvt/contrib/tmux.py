@@ -303,6 +303,12 @@ class _PaneTerminal(Terminal):
             )
         super()._mode(n, enabled)
 
+    def _reset(self, soft: bool, *, archive: Grid | None = None) -> None:
+        if not soft:
+            self._primary_fidelity = Fidelity()
+            self._alternate_fidelity = Fidelity()
+        super()._reset(soft, archive=archive)
+
     def _capture(self, g: Grid, revision: Revision) -> Frame:
         frame = super()._capture(g, revision)
         fidelity = self._primary_fidelity if g.primary else self._alternate_fidelity

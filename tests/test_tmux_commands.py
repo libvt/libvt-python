@@ -644,6 +644,15 @@ def test_pane_terminal_alternate_entry_inherits_primary_cursor_fidelity() -> Non
     assert "cursor_position" in blind_term.frame.fidelity.unavailable
     assert blind_term.frame.cursor is None
 
+    blind_term.feed(b"\x1bc")
+    from libvt.frame import Fidelity
+
+    assert blind_term.frame.fidelity == Fidelity()
+    assert blind_term.frame.cursor is not None
+    assert blind_term.frame.cursor.position == (0, 0)
+    assert blind_term._primary_fidelity == Fidelity()
+    assert blind_term._alternate_fidelity == Fidelity()
+
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")
 def test_pane_observer_resync_keeps_source_scope_for_epoch_reason(
