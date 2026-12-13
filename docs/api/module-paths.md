@@ -1,4 +1,4 @@
-# Grid and integration modules
+# Module Paths
 
 ## Check a grid size
 

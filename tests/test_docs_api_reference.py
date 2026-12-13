@@ -393,7 +393,12 @@ def test_guide_and_module_routes_link_to_their_owners(reference_site: Path) -> N
             assert BeautifulSoup(target.read_bytes(), "html.parser").find(id=anchor)
 
     routes = {
-        "api/modules": 26,
+        "api": 26,
+        "api/core": 6,
+        "api/processes": 4,
+        "api/protocols": 7,
+        "api/testing-replay": 5,
+        "api/configuration": 5,
         "api/graphics": 3,
         "api/parser": 3,
         "api/session": 3,
@@ -912,3 +917,41 @@ def test_live_tmux_reference_uses_the_downloaded_client(
         b"%0 Saved Ada",
         b"Visible in window True",
     ]
+
+
+def test_api_sidebar_depth_and_operation_breadcrumbs(reference_site: Path) -> None:
+    """API navigation stays capped at module level while keeping active highlights."""
+    api_home = BeautifulSoup(
+        (reference_site / "api/index.html").read_bytes(), "html.parser"
+    )
+    toc_links = [a.get_text(strip=True) for a in api_home.select(".toc-tree a")]
+    assert [
+        name
+        for name in (
+            "Top-level package",
+            "Core",
+            "Processes & Streams",
+            "Protocols & Parsing",
+            "Testing & Replay",
+            "Configuration & Runtime",
+        )
+        if name in toc_links
+    ] == [
+        "Top-level package",
+        "Core",
+        "Processes & Streams",
+        "Protocols & Parsing",
+        "Testing & Replay",
+        "Configuration & Runtime",
+    ]
+    assert not api_home.select(".sidebar-tree li.toctree-l4")
+
+    op_page = (
+        reference_site / "api/terminal/terminal/feed-bytes-and-read-replies/index.html"
+    )
+    tree = BeautifulSoup(op_page.read_bytes(), "html.parser")
+    assert not tree.select(".sidebar-tree li.toctree-l4")
+    current = one(tree, ".sidebar-tree li.current-page > a")
+    assert current.get_text(strip=True) == "Terminal"
+    article_text = one(tree, "article").get_text(" ", strip=True)
+    assert "API Reference / Core / Terminal / Terminal" in article_text

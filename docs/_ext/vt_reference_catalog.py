@@ -20,7 +20,7 @@ PREVIOUS_MODULES = {
 
 MODULES = {
     "frame": Module(
-        "Frames and cells",
+        "Frames & Cells",
         {
             "Read the viewport": "Frame Region Row Cell Run Cursor FrameSource BLANK",
             "Locate cells and rows": (
@@ -33,14 +33,14 @@ MODULES = {
         },
     ),
     "terminal": Module(
-        "Terminal emulation",
+        "Terminal",
         {
             "Run an emulator": "Terminal render strip",
             "Step through input": "Step Boundary HoldToken",
         },
     ),
     "observation": Module(
-        "Observe publications",
+        "Observation & Views",
         {
             "Read a bounded stream": (
                 "Observer Condition matches frame_bytes Publications"
@@ -49,7 +49,7 @@ MODULES = {
         },
     ),
     "style": Module(
-        "Styles, colors and hyperlinks",
+        "Styles & Colors",
         {
             "Inspect a cell": (
                 "Style Color AnsiColor Indexed RGB UnderlineStyle Hyperlink"
@@ -58,14 +58,14 @@ MODULES = {
         },
     ),
     "graphics": Module(
-        "Graphics placements",
+        "Graphics",
         {
             "Locate an image": "Placement",
             "Inspect a payload": "extract_png_dimensions scan_sixel_geometry",
         },
     ),
     "input": Module(
-        "Keyboard, mouse and paste",
+        "Input",
         {
             "Describe an interaction": "Key Text Paste Mouse Focus InputEvent",
             "Encode for the active modes": (
@@ -74,7 +74,7 @@ MODULES = {
         },
     ),
     "parser": Module(
-        "Streaming VT parser",
+        "Parser",
         {
             "Decode a byte stream": "Parser ParserState ParserEncoding",
             "Implement a receiver": "ActionSink WireActionSink Params WireParams",
@@ -84,7 +84,7 @@ MODULES = {
         },
     ),
     "events": Module(
-        "Terminal events",
+        "Events",
         {
             "Receive callbacks": "Event KnownEvent Diagnostic Bell Passthrough",
             "Read guest metadata": (
@@ -101,7 +101,7 @@ MODULES = {
         },
     ),
     "config": Module(
-        "Terminal configuration",
+        "Config & Theme",
         {
             "Set host policy and resource limits": "Config Policy Limits",
             "Build a guest profile": (
@@ -119,26 +119,22 @@ MODULES = {
             ),
         },
     ),
-    "modes": Module(
-        "Terminal mode numbers", {"Interpret mode reports": "DecMode AnsiMode"}
-    ),
-    "status": Module(
-        "Rex program status", {"Read a task": "ProgramStatus StatusState BlockKind"}
-    ),
+    "modes": Module("Modes", {"Interpret mode reports": "DecMode AnsiMode"}),
+    "status": Module("Status", {"Read a task": "ProgramStatus StatusState BlockKind"}),
     "host": Module(
-        "Reported directories",
+        "Host Directories",
         {"Interpret an OSC directory": "ReportedDirectory reported directory_path"},
     ),
     "unicode": Module(
-        "Graphemes and display width",
+        "Unicode",
         {"Measure terminal text": "graphemes width joins prop"},
     ),
     "codec": Module(
-        "Explain a VT trace",
+        "Trace Explain",
         {"Disassemble bytes": "explain ExplainedSpan format_explain"},
     ),
     "session": Module(
-        "Synchronous sessions",
+        "Sessions",
         {
             "Start a child": "spawn run Process Session",
             "Read a result": "Completed Capture InputDelivery Source",
@@ -146,7 +142,7 @@ MODULES = {
         },
     ),
     "aio": Module(
-        "Async processes and streams",
+        "Async I/O",
         {
             "Start or attach a session": (
                 "spawn run attach AsyncProcess AsyncReadSession AsyncWriteSession"
@@ -159,11 +155,11 @@ MODULES = {
         },
     ),
     "backends": Module(
-        "Native backends",
+        "Backends",
         {"Choose a transport": "probe BackendInfo Feature Backend PosixPty ConPty"},
     ),
     "contrib.tmux": Module(
-        "Address tmux panes and windows",
+        "tmux",
         {
             "Capture a pane": "capture_pane decode_capture PaneCapture CaptureCommand",
             "Compose a window": (
@@ -178,7 +174,7 @@ MODULES = {
         },
     ),
     "testing": Module(
-        "Screen assertions and goldens",
+        "Assertions & Goldens",
         {
             "Assert display cells": (
                 "assert_screen assert_box Actual CursorExpectation"
@@ -191,7 +187,7 @@ MODULES = {
         },
     ),
     "contrib.pytest": Module(
-        "pytest fixtures",
+        "pytest Plugin",
         {
             "Supply a terminal or parser": (
                 "vt_terminal vt_factory TerminalFactory vt_parser vt_recorder"
@@ -200,7 +196,7 @@ MODULES = {
         },
     ),
     "contrib.syrupy": Module(
-        "Syrupy snapshots",
+        "Syrupy",
         {
             "Store a typed snapshot": (
                 "vt_snapshot VtSnapshotExtension get_vt_snapshot_extension"
@@ -217,7 +213,7 @@ MODULES = {
         },
     ),
     "recording": Module(
-        "Checkpoints and replay",
+        "Checkpoints & Replay",
         {"Resume or replay a terminal": "Checkpoint Recording clone"},
     ),
     "errors": Module(
@@ -237,9 +233,7 @@ MODULES = {
             ),
         },
     ),
-    "contrib.accelerator": Module(
-        "Optional native scanner", {"Select a scanner": "select"}
-    ),
+    "contrib.accelerator": Module("Native Scanner", {"Select a scanner": "select"}),
 }
 
 # The unit of navigation is the caller's operation. Long classes have separate

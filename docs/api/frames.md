@@ -1,4 +1,4 @@
-# Frames and cells
+# Frames & Cells
 
 {py:class}`~libvt.frame.Frame` is the immutable display published by a terminal,
 process or tmux pane. Keep a reference to read exactly what was visible at

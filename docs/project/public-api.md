@@ -9,8 +9,8 @@ keep a published display. Index the frame by row and each row by cell, or
 use `frame[row, col]`. A [held update](../topics/publications) leaves the
 published frame unchanged until the application finishes its redraw.
 
-The [module list](../api/modules.md) groups specialized imports by task.
-The [module paths](../api/module-paths.md) include compatibility imports
+The {doc}`API reference <../api/index>` groups modules by layer.
+The {doc}`module paths <../api/module-paths>` include compatibility imports
 for existing callers. Modules and names prefixed with `_` can change
 between releases.
 

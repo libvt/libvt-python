@@ -41,6 +41,50 @@ if t.TYPE_CHECKING:
 
 _SNAPSHOT_FIXTURE = "libvt.contrib.syrupy.vt_snapshot"
 
+_MODULE_GROUPS: dict[str, tuple[str, str]] = {
+    "frame": ("core", "Core"),
+    "terminal": ("core", "Core"),
+    "observation": ("core", "Core"),
+    "style": ("core", "Core"),
+    "graphics": ("core", "Core"),
+    "unicode": ("core", "Core"),
+    "session": ("processes", "Processes & Streams"),
+    "aio": ("processes", "Processes & Streams"),
+    "backends": ("processes", "Processes & Streams"),
+    "contrib.tmux": ("processes", "Processes & Streams"),
+    "parser": ("protocols", "Protocols & Parsing"),
+    "codec": ("protocols", "Protocols & Parsing"),
+    "events": ("protocols", "Protocols & Parsing"),
+    "input": ("protocols", "Protocols & Parsing"),
+    "modes": ("protocols", "Protocols & Parsing"),
+    "status": ("protocols", "Protocols & Parsing"),
+    "host": ("protocols", "Protocols & Parsing"),
+    "testing": ("testing-replay", "Testing & Replay"),
+    "recording": ("testing-replay", "Testing & Replay"),
+    "recorder": ("testing-replay", "Testing & Replay"),
+    "contrib.pytest": ("testing-replay", "Testing & Replay"),
+    "contrib.syrupy": ("testing-replay", "Testing & Replay"),
+    "config": ("configuration", "Configuration & Runtime"),
+    "profiles": ("configuration", "Configuration & Runtime"),
+    "errors": ("configuration", "Configuration & Runtime"),
+    "contrib.accelerator": ("configuration", "Configuration & Runtime"),
+}
+
+
+def _breadcrumb(
+    module: str, owner: str, module_title: str, symbol: str | None = None
+) -> str:
+    group_slug, group_title = _MODULE_GROUPS[module]
+    module_doc = "frames" if module == "frame" else f"{owner}/index"
+    parts = [
+        "{doc}`API Reference </api/index>`",
+        f"{{doc}}`{group_title} </api/{group_slug}>`",
+        f"{{doc}}`{module_title} </api/{module_doc}>`",
+    ]
+    if symbol is not None:
+        parts.append(f"{{py:class}}`{symbol}`")
+    return " / ".join(parts) + "\n\n"
+
 
 class _PublicPythonDomain(PythonDomain):
     """Export an explicitly importable pytest fixture under both public roles."""
@@ -288,6 +332,7 @@ def _class_page(
     page: str,
     header: str,
     examples: dict[str, str],
+    crumb: str,
 ) -> str:
     if issubclass(value, BaseException):
         signature = symbol
@@ -348,7 +393,11 @@ def _class_page(
                 _write(
                     root,
                     route,
-                    _section(title, 1) + header + examples.get(route, "") + definitions,
+                    _section(title, 1)
+                    + crumb
+                    + header
+                    + examples.get(route, "")
+                    + definitions,
                 )
         if routes:
             body += _toc(routes)
@@ -374,8 +423,8 @@ def _class_page(
                 root,
                 route,
                 _section(title, 1)
+                + crumb
                 + header
-                + f"{{py:class}}`{symbol}`\n\n"
                 + (TASK_GUIDE[route] + "\n\n" if route in TASK_GUIDE else "")
                 + examples.get(route, "")
                 + _emit_members(symbol, names, members),
@@ -412,9 +461,18 @@ def _generate(app: Sphinx) -> None:
                 summary = _summary(value, module + "." + symbol)
                 cards.append((route, symbol, summary))
                 children.append(route)
+                owner_crumb = _breadcrumb(module, owner, info.title)
+                symbol_crumb = _breadcrumb(module, owner, info.title, symbol)
                 if inspect.isclass(value):
                     body = _class_page(
-                        root, module, symbol, value, route, header, examples
+                        root,
+                        module,
+                        symbol,
+                        value,
+                        route,
+                        header,
+                        examples,
+                        symbol_crumb,
                     )
                 elif module == "contrib.syrupy" and symbol == "vt_snapshot":
                     body = _sphinx_markup(".. autofunction:: vt_snapshot")
@@ -438,7 +496,7 @@ def _generate(app: Sphinx) -> None:
                     body = guide + "\n\n" + body
                 if not inspect.isclass(value):
                     body += examples.get(route, "")
-                _write(root, route, _section(symbol, 1) + header + body)
+                _write(root, route, _section(symbol, 1) + owner_crumb + header + body)
             overview += _cards(cards)
         if module == "frame":
             inventory = "frames/symbols"
@@ -461,6 +519,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("doctree-resolved", _previous_member_anchors)
     app.connect("env-updated", _note_public_aliases)
     app.connect("html-page-context", _redirects)
+    app.connect("html-page-context", _limit_navigation_depth, priority=600)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
 
 
@@ -553,6 +612,29 @@ def _redirects(
                 app.builder.get_relative_uri(pagename, docname) + "#" + anchor
             )
     context["vt_reference_redirects"] = links
+
+
+def _limit_navigation_depth(
+    _app: Sphinx,
+    _pagename: str,
+    _templatename: str,
+    context: dict[str, object],
+    _tree: object,
+) -> None:
+    """Cap the left sidebar tree at depth 3 while keeping active highlights."""
+    toctree = context.get("toctree")
+    if not callable(toctree):
+        return
+    from gp_furo_theme.navigation import get_navigation_tree
+
+    toctree_html = toctree(
+        collapse=False,
+        titles_only=True,
+        maxdepth=3,
+        includehidden=True,
+    )
+    if isinstance(toctree_html, str):
+        context["furo_navigation_tree"] = get_navigation_tree(toctree_html)
 
 
 @functools.cache
