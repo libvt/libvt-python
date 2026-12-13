@@ -19,7 +19,7 @@ from ..errors import ClosedSession, LimitExceeded, ProtocolError
 from ..frame import Changes, Fidelity, Frame, Revision, Row
 from ..grid import Grid
 from ..observation import Condition, View
-from ..terminal import _MOUSE_ENCODING, _MOUSE_TRACKING, Terminal
+from ..terminal import _ALTERNATE_MODES, _MOUSE_ENCODING, _MOUSE_TRACKING, Terminal
 from .tmux_capture import (
     _MODE_FLAGS,
     PROFILE,
@@ -290,6 +290,19 @@ class _PaneTerminal(Terminal):
         if 2026 in frame.modes:
             self._mode(2026, True)
 
+    def _mode(self, n: int, enabled: bool) -> None:
+        if n in _ALTERNATE_MODES and enabled and not self._alt:
+            known = {"alternate_on", "soft_wraps", "history"}
+            if not self._config.profile.screen.preserve_alternate_cursor:
+                known.add("cursor_position")
+            self._alternate_fidelity = dataclasses.replace(
+                self._primary_fidelity,
+                exact_cells=True,
+                exact_wraps=True,
+                unavailable=self._primary_fidelity.unavailable - known,
+            )
+        super()._mode(n, enabled)
+
     def _capture(self, g: Grid, revision: Revision) -> Frame:
         frame = super()._capture(g, revision)
         fidelity = self._primary_fidelity if g.primary else self._alternate_fidelity
@@ -432,6 +445,7 @@ class PaneObserver:
         )
         if old is not None:
             term._source = old._source
+            term._scope = old._scope
             term._epoch = old._epoch + 1
             term._serial = old._serial
         term._restore_pane(capture)

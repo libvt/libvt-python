@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from libvt.config import Config
 from libvt.contrib import tmux
 from libvt.errors import ObservationGap, ProtocolError
 
@@ -596,6 +597,79 @@ def test_pane_removed_between_native_pause_and_capture(tmp_path: pathlib.Path) -
                 assert "KEEP" in again.frame.text
                 native("send-keys", "-t", healthy, "aftermath", "Enter")
                 assert "aftermath" in (await pane.wait_for("aftermath", timeout=5)).text
+
+        asyncio.run(run())
+    finally:
+        native("kill-server")
+
+
+def test_pane_terminal_alternate_entry_inherits_primary_cursor_fidelity() -> None:
+    """Alternate entry inherits primary cursor availability and clears wraps."""
+    from libvt.contrib.tmux import _PaneTerminal
+
+    primary = tmux.decode_capture(
+        b"shell$ ",
+        rows=4,
+        cols=16,
+        metadata={
+            "pane_id": "%0",
+            "alternate_on": 0,
+            "cursor_y": 0,
+            "cursor_x": 7,
+            "cursor_flag": 1,
+        },
+    )
+    term = _PaneTerminal(rows=4, cols=16, config=Config(profile=tmux.profile()))
+    term._restore_pane(primary)
+    term.feed(b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[1;5Hhi")
+
+    alt_frame = term.frame
+    assert alt_frame.buffer_kind == "alternate"
+    assert alt_frame.cursor is not None
+    assert alt_frame.cursor.position == (0, 6)
+    assert alt_frame.cursor.visible is False
+    assert "cursor_position" not in alt_frame.fidelity.unavailable
+    assert alt_frame.fidelity.exact_cells is True
+    assert alt_frame.fidelity.exact_wraps is True
+
+    blind = tmux.decode_capture(
+        b"shell$ ",
+        rows=4,
+        cols=16,
+        metadata={"pane_id": "%0", "alternate_on": 0},
+    )
+    blind_term = _PaneTerminal(rows=4, cols=16, config=Config(profile=tmux.profile()))
+    blind_term._restore_pane(blind)
+    blind_term.feed(b"\x1b[?1049h")
+    assert "cursor_position" in blind_term.frame.fidelity.unavailable
+    assert blind_term.frame.cursor is None
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")
+def test_pane_observer_resync_keeps_source_scope_for_epoch_reason(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Resync replaces the baseline within the same scope for epoch changes."""
+    socket = tmp_path / "resync-scope.sock"
+    argv = ["tmux", "-f", "/dev/null", "-S", str(socket)]
+
+    def native(*args: str) -> str:
+        return subprocess.check_output([*argv, *args], text=True).strip()
+
+    pane_id = native(
+        "new-session", "-d", "-P", "-F", "#{pane_id}", "printf INIT; exec cat"
+    )
+    try:
+
+        async def run() -> None:
+            async with tmux.connect(socket=socket) as client:
+                observer = await client.watch_pane(pane_id)
+                await observer.wait_for("INIT", timeout=5)
+                before = observer.frame.revision
+                await observer.resync()
+                changes = observer.changes_since(before)
+                assert changes.full_repaint is True
+                assert changes.reason == "epoch changed"
 
         asyncio.run(run())
     finally:
