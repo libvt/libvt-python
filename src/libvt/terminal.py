@@ -448,6 +448,7 @@ class Terminal:
                 self._on_event(e)
             except BaseException:
                 self._failed = True
+                self._journal("callback_failed")
                 raise
             finally:
                 publications.callback_thread = previous
@@ -465,9 +466,12 @@ class Terminal:
 
     def _diag(self, kind: str, detail: str, offset: int | None = None) -> None:
         n = self._parser.offset if offset is None else offset
-        self._emit(events.Diagnostic(kind, n, detail))
-        if self._config.policy.strict:
+        strict = self._config.policy.strict
+        if strict:
+            # The diagnostic callback can journal actions of its own.
             self._journal("protocol_error", (kind, detail, n, self._parser.offset))
+        self._emit(events.Diagnostic(kind, n, detail))
+        if strict:
             raise (LimitExceeded if kind == "limit" else ProtocolError)(kind, detail, n)
 
     def _unhandled(self, name: str) -> None:

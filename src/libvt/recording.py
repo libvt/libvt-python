@@ -1011,6 +1011,12 @@ class Recording:
         cost = 16 + (len(value) if isinstance(value, bytes) else len(_encode(value)))
         if self._reserve(cost):
             self._actions.append((op, value))
+            if op == "protocol_error" and self._term is not None:
+                # A theme change can publish before its reply hits a limit.
+                # Replaying that publication must include the outcome too.
+                rev = self._term.frame.revision
+                if self._locations.get(rev) == (len(self._actions) - 1, None):
+                    self._locations[rev] = (len(self._actions), None)
 
     def _reserve(self, cost: int) -> bool:
         if not self.complete or cost > self._budget - self._size:
@@ -1241,6 +1247,8 @@ class Recording:
                     t._dispatch(command)
                     t._parser._open("esc")
                     t._parser.start = t._parser.offset - 1
+                case "callback_failed", None:
+                    t._failed = True
                 case "publish", None:
                     t._publish()
                 case "resize", (int(rows), int(cols), reflow, pixels) if (

@@ -178,6 +178,105 @@ def test_recorded_strict_error_preserves_the_consumed_prefix(
         journal.replay()
 
 
+def test_recorded_strict_diagnostic_precedes_callback_actions() -> None:
+    """The callback can drain replies before the caller catches a strict error."""
+    from libvt.errors import ProtocolError
+
+    drained = []
+
+    def on_event(event: events.Event) -> None:
+        if isinstance(event, events.Diagnostic):
+            drained.append(term.take_replies())
+
+    term = vt.Terminal(
+        rows=1,
+        cols=12,
+        config=vt.Config(policy=vt.Policy(strict=True)),
+        on_event=on_event,
+    )
+    with term.record() as journal:
+        with pytest.raises(ProtocolError):
+            term.feed(b"ok\x1b[5n\x1b[999zignored")
+        term.feed(b"hello")
+        journal.mark("done", frame=term.frame)
+    assert drained == [b"\x1b[0n"]
+    replayed = journal.replay(to="done", chunk_size=1)
+    assert replayed.frame.text == "okhello"
+    assert replayed.take_replies() == b""
+
+
+def test_recorded_strict_theme_failure_preserves_publication(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The theme publishes before the notification reaches its reply limit."""
+    from libvt.errors import LimitExceeded
+
+    term = vt.Terminal(
+        rows=1,
+        cols=6,
+        config=vt.Config(
+            limits=vt.Limits(max_reply_bytes=0), policy=vt.Policy(strict=True)
+        ),
+    )
+    with term.record() as journal:
+        term.feed(b"x\x1b[?2031h")
+        before = term.frame.appearance
+        journal.mark("before", frame=term.frame)
+        with pytest.raises(LimitExceeded):
+            term.set_theme(vt.Theme(scheme="light"))
+        journal.mark("after", frame=term.frame)
+
+    path = tmp_path / "theme.vtr"
+    journal.save(path)
+    loaded = Recording.load(path)
+    assert before != term.frame.appearance
+    assert loaded.replay(to="before").frame.appearance == before
+    assert loaded.replay(to="after").frame.appearance == term.frame.appearance
+
+
+@pytest.mark.parametrize("caught", [True, False])
+def test_recorded_strict_callback_failure_requires_reset(
+    tmp_path: pathlib.Path, caught: bool
+) -> None:
+    """Only a failure that leaves the host callback requires a hard reset."""
+    from libvt.errors import LimitExceeded
+
+    def answer(event: events.Event) -> None:
+        if isinstance(event, events.ClipboardRead):
+            try:
+                event.reply("too long")
+            except LimitExceeded:
+                if not caught:
+                    raise
+
+    term = vt.Terminal(
+        rows=1,
+        cols=12,
+        config=vt.Config(
+            limits=vt.Limits(max_reply_bytes=1),
+            policy=vt.Policy(strict=True, clipboard_read="ask"),
+        ),
+        on_event=answer,
+    )
+    query = b"go\x1b]52;c;?\x07"
+    with term.record() as journal:
+        if caught:
+            term.feed(query)
+        else:
+            with pytest.raises(LimitExceeded):
+                term.feed(query)
+
+    path = tmp_path / "callback.vtr"
+    journal.save(path)
+    for restored in (term, journal.replay(), Recording.load(path).replay(chunk_size=1)):
+        if not caught:
+            with pytest.raises(ValueError, match="hard reset"):
+                restored.feed(b"after")
+            restored.reset()
+        restored.feed(b"after")
+        assert restored.frame.text == ("goafter" if caught else "after")
+
+
 def test_answer_order_and_late_mark(tmp_path: pathlib.Path) -> None:
     """A later mark can replay an earlier commit with recorded answers in order."""
 
