@@ -637,3 +637,12 @@ def test_zellij_startup_handshake_and_synchronized_two_pane_redraw() -> None:
     assert published.lines[0] == "LEFT 界 │ RIGHT 界"
     assert published.input_state is not None
     assert encode(Paste("maple"), published.input_state) == b"\x1b[200~maple\x1b[201~"
+
+    # Kitty keyboard push, CSI 2031 theme subscription/query, and detach teardown.
+    default_term.feed(b"\x1b[>1u\x1b[?2031h\x1b[?996n")
+    assert default_term.take_replies() == b"\x1b[?997;1n"
+    default_term.set_theme(vt.Theme(scheme="light"))
+    assert default_term.take_replies() == b"\x1b[?997;2n"
+    default_term.feed(b"\x1b[<1u\x1b[?2031l")
+    default_term.set_theme(vt.Theme(scheme="dark"))
+    assert default_term.take_replies() == b""
