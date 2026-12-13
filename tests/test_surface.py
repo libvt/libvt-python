@@ -40,6 +40,31 @@ def test_composite_clips_both_wide_edges_and_retains_intact_cells() -> None:
     assert prior[1, 1].width == 2 and first[1, 2] == Cell()
 
 
+@pytest.mark.parametrize("reset", [False, True])
+def test_first_palette_use_after_a_full_paint(reset: bool) -> None:
+    """An index first referenced in a patch has the same RGB as a full paint."""
+    source, receiver, full = (Terminal(rows=2, cols=12) for _ in range(3))
+    source.feed(b"\x1b]4;1;#112233;200;#abcdef\x07Ready")
+    before = source.frame
+    receiver.feed(diff_vt(None, before))
+    assert receiver.frame.appearance == before.appearance
+    if reset:
+        source.feed(b"\x1b]104;1;200\x07")
+        receiver.feed(diff_vt(before, source.frame))
+        before = source.frame
+        assert receiver.frame.appearance == before.appearance
+    source.feed(b"\x1b[31;48;5;200m!")
+    current = source.frame
+    patch = diff_vt(before, current)
+    assert b"\x1b[2J" not in patch
+    receiver.feed(patch)
+    full.feed(current.to_vt())
+    expected = current.appearance.colors(current[0, 5])
+    assert expected == full.frame.appearance.colors(full.frame[0, 5])
+    assert receiver.frame.grid == current.grid
+    assert receiver.frame.appearance.colors(receiver.frame[0, 5]) == expected
+
+
 def test_confirmed_display_patch_is_atomic_and_incremental() -> None:
     """The old frame remains visible until the closing synchronized update."""
     source = Terminal(rows=2, cols=40)
