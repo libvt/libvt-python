@@ -20,6 +20,10 @@ _Detailed migration steps for the next version will be posted here._
 
 Read {attr}`~libvt.terminal.Terminal.frame` once and retain that object
 while comparing cells. It replaces `term.committed`. A saved frame, its
+rows and its cells stay immutable as the terminal changes. On
+{class}`~libvt.aio.PtyTerminal`, `session.terminal.committed` remains as a
+compatibility alias that emits `DeprecationWarning` and is scheduled for
+removal in `0.1.0`; use `session.terminal.frame` instead. Use
 rows and its cells stay immutable as the terminal changes. Use
 `term.frame[row, col]` for a cell and `term.frame[top:bottom, left:right]`
 for a rectangular {class}`~libvt.frame.Region`. Coordinates count display

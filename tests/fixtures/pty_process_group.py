@@ -73,7 +73,7 @@ async def _main() -> None:
                     await asyncio.sleep(0.005)
 
             await asyncio.wait_for(wait_for_held_tail(), 2)
-            frozen = session.terminal.committed
+            frozen = session.terminal.frame
             assert frozen.display_lines == (
                 "head        ",
                 "            ",
@@ -98,7 +98,7 @@ async def _main() -> None:
     expected_exit = {"natural": 0, "abort": -signal.SIGTERM, "cancel": -signal.SIGKILL}
     worker_status = os.waitstatus_to_exitcode(status)
     assert worker_status == expected_exit[finish], worker_status
-    final = session.terminal.committed
+    final = session.terminal.frame
     last_line, column = (
         ("tail-DONE   ", 9) if finish == "natural" else ("tail        ", 4)
     )

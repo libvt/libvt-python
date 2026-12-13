@@ -10,6 +10,7 @@ import os
 import sys
 import types
 import typing as t
+import warnings
 from collections import abc, deque
 
 from . import session
@@ -172,7 +173,13 @@ class PtyTerminal:
 
     @property
     def committed(self) -> Frame:
-        """The last publication, including while synchronized output is held."""
+        """Return :attr:`frame` (deprecated; scheduled for removal in ``0.1.0``)."""
+        warnings.warn(
+            "PtyTerminal.committed is deprecated; use PtyTerminal.frame instead "
+            "(scheduled for removal in 0.1.0).",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         return self.frame
 
     def working_frame(self) -> Frame:

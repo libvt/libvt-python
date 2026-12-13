@@ -405,3 +405,20 @@ async def test_tty_picker_protocol_select_and_cancel(
     assert final.buffer_kind == "primary"
     assert_screen(final, ["primary-before"])
     assert (tmp_path / "choice").read_bytes() == output
+
+
+def test_pty_terminal_committed_warns_and_matches_frame() -> None:
+    """PtyTerminal.committed emits DeprecationWarning and aliases frame."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX terminal required")
+
+    async def check() -> None:
+        async with open_pty(
+            [sys.executable, "-c", "import os; os.write(1, b'OK')"]
+        ) as session:
+            await session.wait_for("OK", timeout=5)
+            with pytest.warns(DeprecationWarning, match=r"PtyTerminal\.frame.*0\.1\.0"):
+                aliased = session.terminal.committed
+            assert aliased is session.terminal.frame
+
+    asyncio.run(check())
