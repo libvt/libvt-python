@@ -51,6 +51,33 @@ def drawn() -> libvt.Terminal:
     return screen("saved <TMP>/out.txt done\r\nnext line\r\n$ ")
 
 
+@pytest.mark.parametrize(
+    ("original", "replacement", "cols"),
+    [
+        ("/private/tmp/file", "D", 17),
+        ("/private/tmp/file", "界", 17),
+        ("/private/tmp/abc", "D", 8),
+        ("/tmp/abc", "ROOT", 8),
+        ("/tmp/abc", "FOLDER", 10),
+        ("/tmp/界", "HOME!", 8),
+    ],
+)
+def test_scrubbed_cursor_tracks_the_insertion_point_at_the_margin(
+    original: str, replacement: str, cols: int
+) -> None:
+    """A path ending on a margin leaves the cursor where direct output would."""
+    from libvt import _presentation, testing
+
+    rules = [(pathlib.PurePosixPath("/tmp"), replacement)]
+    actual = screen(original, rows=3, cols=cols)
+    expected = screen(
+        replacement + original[original.index("/tmp") + 4 :], rows=3, cols=cols
+    )
+    assert golden(actual, scrubbers=rules).serialize() == golden(expected).serialize()
+    prepared = testing._prepared(actual, None, _presentation.compile_rules(rules))
+    assert prepared.cursor == expected.frame.cursor
+
+
 def test_windows_path_wrapped_at_the_default_width_gives_the_posix_golden() -> None:
     """Rows below the path and the cursor move up with the line the scrub shortens."""
     windows = report(WINDOWS, "\\")
