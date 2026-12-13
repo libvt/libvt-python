@@ -88,10 +88,17 @@ Optional integrations <integrations>
 
 ## Choose what the guest can query
 
-A default terminal answers device queries from its own state. Interactive
-programs can ask for the cursor position and the colors of the configured
-theme. Treat a theme supplied by your application as visible to the guest.
-Clipboard access, title reports and passthrough require permission.
+An interactive `Terminal()` answers emulated-state and configured-theme queries
+by default while denying privileged host operations unless opted in (`clipboard_read`
+/ `clipboard_write` / `allow_title_report` / `allow_passthrough`). A passive
+reader silences all replies with `Policy(emit_replies=False)`.
+
+| Request | Default `Policy()` | `allow_color_queries=False` | `emit_replies=False` |
+| --- | --- | --- | --- |
+| Emulated state (`CSI 6 n`, `DA`, `?2026$p`) | Answers from state | Answers from state | `b""` |
+| Theme color query (`OSC 10 ; ?`, `OSC 11 ; ?`) | Configured RGB reply | `b""` | `b""` |
+| Subscribed theme notification (`?2031`, `set_theme`) | Emits `?997` on change | Emits `?997` on change | `b""` |
+| Clipboard (`OSC 52`), title report (`CSI 21 t`), passthrough | `b""` (denied) | `b""` (denied) | `b""` |
 
 ```{doctest}
 >>> from libvt import Config, Policy, Terminal

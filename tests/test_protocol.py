@@ -1144,3 +1144,39 @@ def test_theme_checks_the_captured_palette_length_before_indexed_lookup() -> Non
     for colors in (theme.palette[:-1], (*theme.palette, (0, 0, 0))):
         with pytest.raises(ValueError, match="256 palette"):
             vt.Theme(palette=colors)
+
+
+def test_interactive_and_passive_query_policy_matrix_and_reply_bounds() -> None:
+    """Interactive defaults, allow_color_queries, emit_replies, and reply limits."""
+    payload = b"\x1b[6n\x1b]10;?\x07\x1b]52;c;?\x07\x1b[21t"
+    default_term = vt.Terminal(rows=2, cols=8)
+    no_color_term = vt.Terminal(
+        rows=2,
+        cols=8,
+        config=vt.Config(policy=vt.Policy(allow_color_queries=False)),
+    )
+    passive_term = vt.Terminal(
+        rows=2,
+        cols=8,
+        config=vt.Config(policy=vt.Policy(emit_replies=False)),
+    )
+    default_term.feed(payload)
+    assert default_term.take_replies() == b"\x1b[1;1R\x1b]10;rgb:e5e5/e5e5/e5e5\x07"
+    no_color_term.feed(payload)
+    assert no_color_term.take_replies() == b"\x1b[1;1R"
+    passive_term.feed(payload)
+    assert passive_term.take_replies() == b""
+
+    # Byte-split sequences produce identical replies and respect max_reply_bytes.
+    split_term = vt.Terminal(rows=2, cols=8)
+    for byte in payload:
+        split_term.feed(bytes((byte,)))
+    assert split_term.take_replies() == b"\x1b[1;1R\x1b]10;rgb:e5e5/e5e5/e5e5\x07"
+
+    bounded = vt.Terminal(
+        rows=2,
+        cols=8,
+        config=vt.Config(limits=vt.Limits(max_reply_bytes=12)),
+    )
+    bounded.feed(b"\x1b[6n" * 100)
+    assert bounded.take_replies() == b"\x1b[1;1R\x1b[1;1R"

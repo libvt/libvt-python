@@ -25,7 +25,7 @@ That is the itch.
 1. **Two-minute mental model**: A newcomer grasps the whole library from a sticky note—five clear nouns in a strict parent→child hierarchy, zero jargon collisions, and progressive disclosure where advanced capabilities appear only when you ask for them.
 2. **Joyful testing & automation**: Driving an interactive TUI, asserting wide-character layouts, scrubbing cross-OS paths, diffing transitions, and capturing replayable failures should require almost no boilerplate in `pytest` and `syrupy`.
 3. **Real OS honesty without core rot**: Linux, macOS/XNU, BSD, Windows ConPTY, and SSH/multiplexer edge cases are faced squarely at the edges—never swept under the rug, and never allowed to leak platform conditionals into the VT core.
-4. **Safe to host untrusted & nested software**: Default-deny security gates, bounded memory/reply queues, and coherent capability handshakes so hosting `tmux`, `zellij`, `herdr`, or arbitrary remote programs works reliably and safely.
+4. **Safe to host untrusted & nested software**: Host-side gates default-deny privileged requests (clipboard access, title reports, passthrough) with bounded memory and reply queues, while an interactive `Policy` answers emulated state and configured theme queries by default and `emit_replies=False` silences all replies for passive readers.
 5. **Clean-room permissive provenance**: Zero copyleft obligations, zero runtime dependencies in the base package, and every design decision backed by public standards and permissively licensed real-world evidence.
 
 ## Side Missions & Long-Horizon Aspirations

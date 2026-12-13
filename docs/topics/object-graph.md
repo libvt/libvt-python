@@ -33,11 +33,31 @@ to read a cell and its {py:class}`~libvt.style.Style`.
 
 ## Who owns I/O, parsing and observation?
 
-{py:func}`spawn <libvt.session.spawn>` opens a process. Its driver feeds ordered
-child output to the terminal and writes generated replies back to the transport.
-{py:func}`aio.spawn <libvt.aio.spawn>` wraps that owner for asyncio. A
-standalone terminal collects the same reply bytes in
-{py:meth}`~libvt.terminal.Terminal.take_replies`.
+{py:func}`spawn <libvt.session.spawn>` opens a {py:class}`~libvt.session.Process`,
+which owns a private {py:class}`~libvt.terminal.Terminal` behind
+{py:attr}`~libvt.session.Session.frame`. Keeping the mutable emulator private
+preserves a single writer so transport reads, ordered recording, and replies do
+not race outside the session lock.
+
+* {py:class}`~libvt.session.Process` and {py:class}`~libvt.aio.AsyncProcess`
+  expose {py:attr}`~libvt.frame.FrameSource.frame` (`child.frame[row, col]`)
+  directly without exposing a public `.terminal` attribute.
+* {py:func}`aio.open_pty <libvt.aio.open_pty>` returns a
+  {py:class}`~libvt.aio.PtySession`, whose
+  {py:attr}`~libvt.aio.PtySession.terminal` property exposes a narrow
+  {py:class}`~libvt.frame.FrameSource` view ({py:class}`~libvt.aio.PtyTerminal`)
+  for `working_frame()` and `drain_events()`; `session.frame` and
+  `session.terminal.frame` read the same latest publication.
+* Standalone {py:class}`~libvt.terminal.Terminal` leaves ownership with the
+  caller, which feeds bytes and collects replies with
+  {py:meth}`~libvt.terminal.Terminal.take_replies`.
+
+| Access path | Published frame | Emulator owner |
+| --- | --- | --- |
+| `Terminal(rows, cols)` | `term.frame[0, 0]` | Caller feeds bytes |
+| `spawn(...)` -> `Process` | `child.frame[0, 0]` | `Session` lock (private `_term`) |
+| `aio.spawn(...)` -> `AsyncProcess` | `child.frame[0, 0]` | Wrapped `Process` lock |
+| `aio.open_pty(...)` -> `PtySession` | `session.frame[0, 0]` (`session.terminal` read view) | Owned `Process` lock |
 
 :::{container} vt-object-graph
 :name: runtime-owners
