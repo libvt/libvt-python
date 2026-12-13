@@ -45,6 +45,8 @@ def reference_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "-I",
             "-m",
             "sphinx",
+            "-j",
+            "auto",
             "-q",
             "-E",
             "-W",

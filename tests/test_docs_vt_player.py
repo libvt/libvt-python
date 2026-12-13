@@ -1639,12 +1639,26 @@ def test_graphics_crop_mask_subcell_and_z_order() -> None:
 @pytest.mark.slow  # Build the gallery with Sphinx.
 def test_built_gallery_links_and_pixel_payloads(tmp_path: pathlib.Path) -> None:
     """Build the player against the installed package and read its published store."""
-    from sphinx.cmd.build import main
+    import subprocess
 
     output = tmp_path / "html"
-    assert (
-        main(["-E", "-q", "-W", "-b", "html", str(_REPO_ROOT / "docs"), str(output)])
-        == 0
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "sphinx",
+            "-j",
+            "auto",
+            "-E",
+            "-q",
+            "-W",
+            "-b",
+            "html",
+            str(_REPO_ROOT / "docs"),
+            str(output),
+        ],
+        check=True,
     )
     player = (output / "player.html").read_text(encoding="utf-8")
     assert 'data-vt-default-id="walkthrough"' in player

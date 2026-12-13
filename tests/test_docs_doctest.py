@@ -25,6 +25,8 @@ def test_sphinx_doctest_builder_reports_no_failures(tmp_path: pathlib.Path) -> N
             sys.executable,
             "-m",
             "sphinx",
+            "-j",
+            "auto",
             "-b",
             "doctest",
             "-q",
