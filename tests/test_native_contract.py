@@ -635,7 +635,9 @@ def test_canonical_line_budget_and_raw_bytes_reach_the_guest() -> None:
             assert ack in child.wait_for(ack, timeout=5).lines
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux PTY packet notifications")
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin"), reason="POSIX PTY packet notifications"
+)
 @pytest.mark.parametrize(
     "operation", ["TCIFLUSH", "TCIOFLUSH", "TCSAFLUSH", "TCOFLUSH", "VINTR", "partial"]
 )
@@ -652,6 +654,7 @@ def test_send_line_after_a_guest_flush(
 import os, signal, sys, termios, time
 signal.signal(signal.SIGINT, signal.SIG_IGN)
 op, gate = sys.argv[1:]
+limit = 4096 if sys.platform == "linux" else os.fpathconf(0, "PC_MAX_CANON")
 os.write(1, b"\x00\x01READY")
 while not os.path.exists(gate):
     time.sleep(0.005)
@@ -665,11 +668,19 @@ elif op not in ("TCSAFLUSH", "VINTR"):
 os.write(1, b"\x00\x02ACK")
 line = os.read(0, 8192)
 kept = b"X" if op in ("TCOFLUSH", "VINTR") else b"yz" if op == "partial" else b""
-os.write(1, b"OK" if line == kept + b"a" * (4095 - len(kept)) + b"\n" else b"BAD")
+expected = kept + b"a" * (limit - 1 - len(kept)) + b"\n"
+os.write(1, b"OK" if line == expected else b"BAD")
 """
     args = [sys.executable, "-I", "-c", guest, operation, str(gate)]
     with vt.spawn(args, backend=PosixPty(echo=True)) as child:
         child.wait_for("READY", timeout=5)
+        if sys.platform == "linux":
+            limit = 4096
+        else:
+            from libvt._posix import Channel
+
+            assert isinstance(child._ch, Channel)
+            limit = os.fpathconf(child._ch.fd, "PC_MAX_CANON")
         resume = threading.Event()
         if operation == "partial":
             # Keep the rest of this write and a second submission in the parent.
@@ -685,11 +696,11 @@ os.write(1, b"OK" if line == kept + b"a" * (4095 - len(kept)) + b"\n" else b"BAD
             monkeypatch.setattr(child._ch, "write", partial)
             child.send(b"Xy")
             child.send(b"z")
-            room = 4093
+            room = limit - 3
         else:
             # A signal flushes the input before the suffix in the same write.
             child.send(b"discard\x03X" if operation == "VINTR" else b"X")
-            room = 4094 if operation in {"TCOFLUSH", "VINTR"} else 4095
+            room = limit - 2 if operation in {"TCOFLUSH", "VINTR"} else limit - 1
         try:
             # Echo confirms delivery to the line discipline before the flush.
             child.wait_for("X", timeout=5)

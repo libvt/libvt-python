@@ -74,10 +74,12 @@ class CanonicalInput:
 
         # Linux keeps literal-next across an input flush. Recover it at the
         # write boundary before applying any queued erase or quote characters.
-        if self._writes:
+        if sys.platform == "linux" and self._writes:
             first, self._literal = self._writes[0]
             if self._sent:
                 self._account(first[: self._sent], False)
+        else:
+            self._literal = False
         self._pending.clear()
         self._signal = False
         if self._writes:

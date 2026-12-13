@@ -371,7 +371,12 @@ class Channel:
     def _bind(self, fd: int) -> None:
         self._input_lock = threading.Lock()
         self._packets = False
-        if sys.platform == "linux" and hasattr(termios, "TIOCPKT"):
+        if (
+            sys.platform in ("linux", "darwin")
+            and hasattr(termios, "TIOCPKT")
+            and hasattr(termios, "TIOCPKT_FLUSHREAD")
+            and hasattr(termios, "TIOCPKT_FLUSHWRITE")
+        ):
             with contextlib.suppress(OSError):
                 fcntl.ioctl(fd, termios.TIOCPKT, struct.pack("i", 1))
                 self._packets = True
