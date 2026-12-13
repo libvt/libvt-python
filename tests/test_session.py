@@ -926,6 +926,12 @@ def test_native_wait_failure_retains_diagnostics_and_leaves_child_live() -> None
     ]
     with vt.spawn(command, raw_limit=128) as child:
         child.wait_for("READY", timeout=5)
+        if os.name == "posix":
+            deadline = time.monotonic() + 5
+            while not child.capture().raw_tail.endswith(b"\x1b]0;partial"):
+                if time.monotonic() >= deadline:
+                    pytest.fail("child did not emit the unfinished OSC")
+                time.sleep(0.005)
         with pytest.raises(WaitTimeout) as timeout:
             child.wait_for("missing", timeout=0.03, attach_note=False)
         error = timeout.value
