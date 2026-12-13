@@ -35,6 +35,8 @@ jobs:
         run: uv run ruff format --check .
       - name: Check types with ty
         run: uv run ty check --python-version ${{ matrix.python-version }} --output-format github
+      - name: Check public imports from the installed wheel
+        run: uv run --no-sync python -m tests.public_imports
       - name: Check declared workarounds
         uses: libtmux/.github/actions/check-workarounds@22703e1b8ee1c176ca72d9ffc9520f2ca0ce3a85 # main
       - name: Tests (pytest)

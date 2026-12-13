@@ -63,6 +63,13 @@ Check the Python 3.12 Windows target separately.
 $ uv run ty check --python-version 3.12 --python-platform win32
 ```
 
+Check the documented imports against a wheel in a fresh environment.
+This runs strict mypy and Pyright plus ty. It needs `npx` for Pyright.
+
+```console
+$ uv run python -m tests.public_imports
+```
+
 Test:
 
 ```console
