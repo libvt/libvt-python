@@ -264,13 +264,13 @@ class Observer:
         self._queue: collections.deque[tuple[Frame, int]] = collections.deque()
         self._lost: ObservationGap | None = None
         self._closed = False
-        self._wake: abc.Callable[[], None] | None = None
+        self._wakes: list[abc.Callable[[], None]] = []
         self._acknowledge: abc.Callable[[], None] | None = None
         self._evaluating = False
 
     def _notify(self) -> None:
-        if self._wake is not None:
-            wake, self._wake = self._wake, None
+        wakes, self._wakes = self._wakes, []
+        for wake in wakes:
             wake()
 
     def _gap(self, reason: str, baseline: Frame | None) -> None:
@@ -283,6 +283,10 @@ class Observer:
         self._notify()
 
     def _offer(self, frame: Frame, size: int) -> None:
+        # A session pauses the producer for its active waits. Give each wait
+        # its turn at the current frame even when reflow rebuilt a large archive.
+        if self._acknowledge is not None and not self._queue:
+            size = 0
         if len(self._queue) >= self._capacity or self._bytes + size > self._budget:
             self._gap("observer publication budget exceeded", frame)
         else:
@@ -349,7 +353,8 @@ class Observer:
                 raise self._hub.failure
             if self._closed or self._hub.ended:
                 raise self._wait_error(EndOfStream)
-            self._wake = wake
+            if wake is not None and wake not in self._wakes:
+                self._wakes.append(wake)
             return None
 
     def _wait_error[E: WaitTimeout | EndOfStream](self, kind: type[E]) -> E:
@@ -361,8 +366,8 @@ class Observer:
 
     def _unlisten(self, wake: abc.Callable[[], None]) -> None:
         with self._hub.condition:
-            if self._wake is wake:
-                self._wake = None
+            if wake in self._wakes:
+                self._wakes.remove(wake)
 
     def _matches(self, frame: Frame, condition: Condition) -> bool:
         try:

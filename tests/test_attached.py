@@ -45,6 +45,53 @@ def test_wait_gets_its_turn_before_a_burst_exhausts_the_queue(
     asyncio.run(exercise())
 
 
+def test_active_wait_receives_a_resize_larger_than_the_observer_budget() -> None:
+    """A wait gets one turn even when reflow replaces the entire archive."""
+    from libvt.errors import ObservationGap
+
+    async def check() -> None:
+        reader = asyncio.StreamReader()
+        async with aio.attach(reader, rows=24, cols=80) as stream:
+            reader.feed_data(b"ok\r\n" * 2024 + b"ready")
+            await stream.wait_for("ready", timeout=10)
+            started = asyncio.Event()
+
+            def wide(frame: vt.Frame) -> bool:
+                started.set()
+                return frame.cols == 260
+
+            async with stream.observe() as bounded:
+                waiting = asyncio.create_task(stream.wait_for(wide, timeout=10))
+                await asyncio.wait_for(started.wait(), timeout=10)
+                await stream.apply_geometry(rows=24, cols=260)
+                assert (await waiting).cols == 260
+                with pytest.raises(ObservationGap):
+                    await bounded.wait_for(wide, timeout=0)
+            reader.feed_eof()
+
+    asyncio.run(check())
+
+
+def test_poll_preserves_another_waiters_wakeup() -> None:
+    """An empty poll cannot unregister the task already waiting for output."""
+
+    async def check() -> None:
+        reader = asyncio.StreamReader()
+        async with (
+            aio.attach(reader, rows=1, cols=8) as stream,
+            stream.observe() as seen,
+        ):
+            waiting = asyncio.create_task(seen.wait_for("go", timeout=2))
+            await asyncio.sleep(0)
+            with pytest.raises(WaitTimeout):
+                await seen.wait_for("go", timeout=0)
+            reader.feed_data(b"go")
+            assert (await waiting).text == "go"
+            reader.feed_eof()
+
+    asyncio.run(check())
+
+
 def test_live_wait_and_subscribed_wait_have_different_starting_frames() -> None:
     """A stream includes the current match while its observer consumes later ones."""
 
