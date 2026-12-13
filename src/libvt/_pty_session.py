@@ -323,7 +323,6 @@ class PtySession:
             msg = "master_fd must refer to a POSIX terminal"
             raise OSError(errno.ENOTTY, msg)
         native = _AdoptedChild(process)
-        channel = Channel.from_master(master_fd, native)
         info = probe(PosixPty())
         events = _Events(terminal._config.limits)
         with terminal._pubs.condition:
@@ -335,6 +334,7 @@ class PtySession:
                 raise ValueError(msg)
             initial_callback = terminal._on_event
             os.set_blocking(master_fd, False)
+            channel = Channel.from_master(master_fd, native)
             owner = session.Process(
                 terminal,
                 channel,

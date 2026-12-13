@@ -50,6 +50,13 @@ hosts use the terminal's reported `PC_MAX_CANON` when available.
 The check samples the current line discipline on each submission. Raw-mode
 children receive the full encoded line.
 
+On Linux, a PTY input flush discards the pending line. When packet mode is
+available, the session follows that notification and still counts bytes
+waiting in its writer. An output-only flush leaves the line intact. If a
+child flushes while you type, wait for the child's acknowledgment before
+sending the next line. The kernel can combine notifications, so they cannot
+identify the exact byte where a concurrent write crossed the flush.
+
 For an application with its own smaller line budget, use
 {py:func}`~libvt.backends.canonical_line` and send its bytes. The budget counts
 the encoded text and final CR. A cooked slave can translate CR to LF. A raw

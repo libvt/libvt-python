@@ -635,6 +635,78 @@ def test_canonical_line_budget_and_raw_bytes_reach_the_guest() -> None:
             assert ack in child.wait_for(ack, timeout=5).lines
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux PTY packet notifications")
+@pytest.mark.parametrize(
+    "operation", ["TCIFLUSH", "TCIOFLUSH", "TCSAFLUSH", "TCOFLUSH", "VINTR", "partial"]
+)
+def test_send_line_after_a_guest_flush(
+    tmp_path: pathlib.Path, operation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only bytes discarded by the guest free space on the canonical line."""
+    import threading
+
+    from libvt.backends import PosixPty
+
+    gate = tmp_path / "flush"
+    guest = r"""
+import os, signal, sys, termios, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+op, gate = sys.argv[1:]
+os.write(1, b"\x00\x01READY")
+while not os.path.exists(gate):
+    time.sleep(0.005)
+attrs = termios.tcgetattr(0)
+attrs[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSAFLUSH if op == "TCSAFLUSH" else termios.TCSANOW, attrs)
+if op == "partial":
+    termios.tcflush(0, termios.TCIFLUSH)
+elif op not in ("TCSAFLUSH", "VINTR"):
+    termios.tcflush(0, getattr(termios, op))
+os.write(1, b"\x00\x02ACK")
+line = os.read(0, 8192)
+kept = b"X" if op in ("TCOFLUSH", "VINTR") else b"yz" if op == "partial" else b""
+os.write(1, b"OK" if line == kept + b"a" * (4095 - len(kept)) + b"\n" else b"BAD")
+"""
+    args = [sys.executable, "-I", "-c", guest, operation, str(gate)]
+    with vt.spawn(args, backend=PosixPty(echo=True)) as child:
+        child.wait_for("READY", timeout=5)
+        resume = threading.Event()
+        if operation == "partial":
+            # Keep the rest of this write and a second submission in the parent.
+            write = child._ch.write
+
+            def partial(data: memoryview) -> int:
+                if data == b"Xy":
+                    return write(data[:1])
+                if data == b"y":
+                    assert resume.wait(5)
+                return write(data)
+
+            monkeypatch.setattr(child._ch, "write", partial)
+            child.send(b"Xy")
+            child.send(b"z")
+            room = 4093
+        else:
+            # A signal flushes the input before the suffix in the same write.
+            child.send(b"discard\x03X" if operation == "VINTR" else b"X")
+            room = 4094 if operation in {"TCOFLUSH", "VINTR"} else 4095
+        try:
+            # Echo confirms delivery to the line discipline before the flush.
+            child.wait_for("X", timeout=5)
+            gate.touch()
+            child.wait_for("ACK", timeout=5)
+            with pytest.raises(ValueError, match="canonical"):
+                child.send_line("a" * (room + 1))
+            child.send_line("a" * room)
+        finally:
+            resume.set()
+        assert child.wait_exit(timeout=5) == 0
+        child.wait_eof(timeout=5)
+        tail = child.capture().raw_tail
+        assert tail.startswith(b"\x00\x01READY")
+        assert tail.endswith(b"X\x00\x02ACKOK")
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux N_TTY canonical limit")
 @pytest.mark.parametrize("raw", [False, True])
 def test_send_line_accounts_for_bytes_already_typed(raw: bool) -> None:

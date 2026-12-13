@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import os
 import re
 import sys
@@ -27,10 +28,16 @@ _IUTF8_FALLBACK = 0o40000 if sys.platform == "linux" else 0
 class CanonicalInput:
     """Account for queued master bytes while the slave uses canonical mode."""
 
-    def __init__(self, master: int) -> None:
+    def __init__(self, master: int, *, packets: bool) -> None:
         self._master = master
         self._pending = bytearray()
         self._literal = False
+        self._signal = False
+        # Share the writer's bounded payloads. Only the head may be partly sent.
+        self._writes: collections.deque[tuple[bytes, bool]] | None = (
+            collections.deque() if packets else None
+        )
+        self._sent = 0
         self._limit = self._disabled = -1
         try:
             self._disabled = os.fpathconf(master, "PC_VDISABLE")
@@ -44,6 +51,41 @@ class CanonicalInput:
 
     def admit(self, data: bytes, line: bool) -> None:
         """Reject a lossy line before queuing any of its encoded bytes."""
+        literal = self._literal
+        self._account(data, line)
+        if self._writes is not None and data:
+            self._writes.append((data, literal))
+
+    def written(self, count: int) -> None:
+        """Advance by the prefix accepted by the master."""
+        if self._writes:
+            self._sent += count
+            if self._sent == len(self._writes[0][0]):
+                self._writes.popleft()
+                self._sent = 0
+
+    def flushed(self, *, output: bool) -> None:
+        """Drop the child's line and reapply only bytes waiting in the writer."""
+        # A signal also flushes output. We already counted its suffix separately.
+        signal = self._signal and output
+        self._signal = False
+        if signal:
+            return
+
+        # Linux keeps literal-next across an input flush. Recover it at the
+        # write boundary before applying any queued erase or quote characters.
+        if self._writes:
+            first, self._literal = self._writes[0]
+            if self._sent:
+                self._account(first[: self._sent], False)
+        self._pending.clear()
+        self._signal = False
+        if self._writes:
+            self._account(
+                b"".join(data for data, _ in self._writes)[self._sent :], False
+            )
+
+    def _account(self, data: bytes, line: bool) -> None:
         try:
             attrs = termios.tcgetattr(self._master)
             flags, local, cc = attrs[0], attrs[3], attrs[6]
@@ -53,14 +95,14 @@ class CanonicalInput:
                 or local & getattr(termios, "EXTPROC", 0)
             ):
                 self._pending.clear()
-                self._literal = False
+                self._literal = self._signal = False
                 return
             if sys.platform == "linux":
                 # Only the standard N_TTY discipline has the 4096-byte line buffer.
                 discipline = fcntl.ioctl(self._master, termios.TIOCGETD, bytes(4))
                 if struct.unpack("i", discipline)[0] != 0:
                     self._pending.clear()
-                    self._literal = False
+                    self._literal = self._signal = False
                     return
         except (termios.error, OSError):
             # A PTY can hang up between admission and the writer's native call.
@@ -84,7 +126,7 @@ class CanonicalInput:
         control(termios.VKILL, "end")
         if local & termios.ISIG:
             for index in (termios.VINTR, termios.VQUIT, termios.VSUSP):
-                control(index, "drop" if local & termios.NOFLSH else "end")
+                control(index, "drop" if local & termios.NOFLSH else "signal")
         if flags & termios.IXON:
             control(termios.VSTART, "drop")
             control(termios.VSTOP, "drop")
@@ -101,6 +143,7 @@ class CanonicalInput:
 
         pending = self._pending.copy() if line else self._pending
         literal = self._literal
+        signal = self._signal
         capacity = self._limit - 1
         utf8 = flags & getattr(termios, "IUTF8", _IUTF8_FALLBACK)
 
@@ -129,6 +172,9 @@ class CanonicalInput:
             if literal or action == "keep":
                 append(data, i, i + 1)
                 literal = False
+            elif action == "signal":
+                signal = True
+                pending.clear()
             elif action == "end":
                 pending.clear()
             elif action == "erase":
@@ -150,4 +196,4 @@ class CanonicalInput:
         if end < len(data):
             append(data, end, len(data))
             literal = False
-        self._pending, self._literal = pending, literal
+        self._pending, self._literal, self._signal = pending, literal, signal
