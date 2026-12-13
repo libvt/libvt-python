@@ -46,18 +46,16 @@ Resume unfinished input or replay through a named mark.
 
 ::::
 
-## Examples in the source distribution
+## Pytest fixtures
 
-The {doc}`game tour and tmux sample <example-programs>` run real programs.
 The {doc}`pytest fixture recipe </examples/testing/pytest-fixtures>` creates a
 fresh terminal and a recorder for each test.
 
 ```{toctree}
 :hidden:
 
-screen-assertions
-visual-snapshots
-failure-replay
-checkpoints
-example-programs
+Screen assertions <screen-assertions>
+Visual snapshots <visual-snapshots>
+Failure replay & recorder <failure-replay>
+Checkpoints & recordings <checkpoints>
 ```

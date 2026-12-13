@@ -66,3 +66,24 @@ synchronized redraw, with the saved rows, styles, cursor and pending wrap.
 Exact replay allows up to 10,000 events, 1 MiB of feed bytes and 100,000
 cells in the initial grid or any resize. Exit status 0 confirms a match.
 A mismatch or incomplete capture exits with 1. Invalid input exits with 2.
+
+## Record recent terminal bytes
+
+Attach a {py:class}`~libvt.recorder.FlightRecorder` when a test needs a bounded
+wire tail. The {doc}`recorder recipe </examples/testing/recorder-replay>`
+shows the saved bytes beside the resulting display.
+
+```{doctest}
+>>> from libvt import Terminal
+>>> from libvt.recorder import FlightRecorder
+>>> recorder = FlightRecorder(max_bytes=4)
+>>> term = Terminal(recorder=recorder)
+>>> term.feed(b"prompt")
+>>> recorder.total_bytes, recorder.tail()
+(6, b'ompt')
+```
+
+{py:meth}`~libvt.terminal.Terminal.feed_until` records only its consumed prefix.
+{py:class}`~libvt.recorder.CompositeRecorder` sends a normalized span to each
+sink in order. Use a {doc}`checkpoint or recording <checkpoints>` to resume
+the parser and subsequent writes after a resize.

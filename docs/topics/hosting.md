@@ -37,11 +37,18 @@ Observe incoming bytes and decide who closes the writer.
 Catch short-lived output or inspect a timeout.
 :::
 
+:::{grid-item-card} Optional integrations
+:link: integrations
+:link-type: doc
+
+Install extras for Syrupy, pytest, native acceleration and tmux.
+:::
+
 ::::
 
-## Reading native captures
+## tmux captures and composition
 
-::::{grid} 1 1 2 2
+::::{grid} 1 1 3 3
 :gutter: 2 2 3 3
 
 :::{grid-item-card} Capture an addressed tmux pane
@@ -58,13 +65,6 @@ Distinguish sampled cells from missing cursor or mode evidence.
 Attach a watcher, then handle resize or respawn.
 :::
 
-::::
-
-## Composing a tmux window
-
-::::{grid} 1 1 2 2
-:gutter: 2 2 3 3
-
 :::{grid-item-card} Compose a tmux window
 :link: tmux-window
 :link-type: doc
@@ -72,24 +72,18 @@ Attach a watcher, then handle resize or respawn.
 Combine independent captures and paint their pane dividers.
 :::
 
-:::{grid-item-card} Drive two child panes
-:link: companion-mux
-:link-type: doc
-
-Route input to two applications in a Python host.
-:::
-
 ::::
 
 ```{toctree}
 :hidden:
 
-native-child
-attached-streams
-session-waits
-tmux-pane
-tmux-watch
-tmux-window
+Native child processes <native-child>
+Asyncio streams <attached-streams>
+Waiting on repaints <session-waits>
+tmux pane capture <tmux-pane>
+Live tmux watcher <tmux-watch>
+Composing tmux windows <tmux-window>
+Optional integrations <integrations>
 ```
 
 ## Choose what the guest can query

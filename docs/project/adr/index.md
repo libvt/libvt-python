@@ -24,28 +24,15 @@ Identify the owner of a frame, a bounded reader or a process lifetime.
 
 ::::
 
+## Earlier decisions
+
+See {doc}`Earlier decisions (0002–0010) <earlier>` for historical records
+describing the engine at the time of each decision.
+
 ```{toctree}
 :hidden:
 
-0001-clean-room-provenance-and-license-firewall
-published-frames
-```
-
-## Earlier decisions
-
-Records 0002 to 0010 describe the engine at the time of each decision.
-Use the {doc}`current API </api/index>` for imports and examples.
-
-```{toctree}
-:maxdepth: 1
-
-0002-sans-io-layers-profiles-and-closed-events
-0003-two-tier-packed-viewport-and-rle-scrollback
-0004-zero-based-row-col-coordinates-and-sync-stepping
-0005-utf8-c1-isolation-and-unicode-17-grapheme-width
-0006-charset-designations-and-single-truth-mode-reconciliation
-0007-rex-osc-7501-program-status-and-semantic-prompts
-0008-mode-aware-input-encoding-and-paste-safety
-0009-declarative-sequence-codec-and-stream-explainer
-0010-transport-only-asyncio-and-diagnostic-pytest-plugin
+ADR 0001: Clean-room MIT <0001-clean-room-provenance-and-license-firewall>
+Frame publication <published-frames>
+Earlier decisions (0002–0010) <earlier>
 ```

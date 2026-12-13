@@ -70,6 +70,7 @@ conf = merge_sphinx_config(
         "project/adr/index.md",
         "project/adr/00*.md",
         "project/adr/published-frames.md",
+        "project/adr/earlier.md",
         "history.md",
         "migration.md",
     ],

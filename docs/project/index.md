@@ -57,14 +57,12 @@ Map screen reads, capture, waits and errors to the current API.
 ```{toctree}
 :hidden:
 
+Public API <public-api>
+Compatibility <compatibility>
+Conformance <conformance>
+Deprecations <deprecations>
+Benchmarking <benchmark>
+Contributing <contributing>
 Project constitution <constitution>
-public-api
-compatibility
-conformance
-deprecations
-contributing
-code-style
-benchmark
-releasing
-adr/index
+Architecture Decisions <adr/index>
 ```

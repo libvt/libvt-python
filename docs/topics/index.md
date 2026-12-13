@@ -2,69 +2,44 @@
 
 # Topics
 
+The {doc}`object diagrams <object-graph>` trace terminal ownership, display
+publication and the optional adapters. {doc}`Optional integrations <integrations>`
+lists the extras for Syrupy, pytest, native acceleration and tmux.
+
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
 
-:::{grid-item-card} Read a terminal display
-:link: publications
+:::{grid-item-card} Architecture & Frames
+:link: frames
 :link-type: doc
-Keep earlier frames, inspect a synchronized repaint and compare revisions.
+Read published and working frames, locate cells, switch buffers and inspect graphics.
 :::
 
-:::{grid-item-card} Test a terminal application
-:link: testing
+:::{grid-item-card} Parsing & Protocols
+:link: protocols
 :link-type: doc
-Assert a screen, store a golden, or reopen a failed test at its assertion.
+Decode streaming VT output, observe semantic events and encode keyboard or mouse input.
 :::
 
-:::{grid-item-card} Drive a process or pane
+:::{grid-item-card} Processes & tmux
 :link: hosting
 :link-type: doc
-Deliver input to a native child, attach asyncio streams or capture tmux.
+Deliver input to a native child, attach asyncio streams or capture tmux panes.
 :::
 
-:::{grid-item-card} Run a companion program
-:link: companions
+:::{grid-item-card} Testing & Replay
+:link: testing
 :link-type: doc
-Launch a window or two-pane host, compare the ESM port, or select the C scanner.
+Assert a screen, store a visual snapshot, record checkpoints or replay failures.
 :::
 
 ::::
 
-The {doc}`object diagrams <object-graph>` trace terminal ownership, display
-publication and the optional adapters. {doc}`integrations` lists the packages
-and programs those adapters use.
-
-## Read or render cells
-
-- {doc}`coordinates` uses {py:meth}`~libvt.frame.Region.find_cells` and physical slices.
-- {doc}`graphics` locates images through {py:meth}`~libvt.graphics.Placement.occupies`.
-- {doc}`buffers` reads both sides of an alternate-screen transition.
-
-## Interpret guest output
-
-- {doc}`parsing` feeds a split control to {py:class}`~libvt.parser.Parser`.
-- {doc}`callbacks` reads notifications and the exact rectangle of an erase.
-- {doc}`shell` locates a blocked Rex task.
-- {doc}`input` and {doc}`guest-profiles` show how modes affect encoded keys and query replies.
-- {doc}`flight-recorder` captures a bounded raw tail for diagnostics.
-
 ```{toctree}
 :hidden:
 
-object-graph
-integrations
-publications
-coordinates
-graphics
-buffers
-parsing
-callbacks
-shell
-input
-guest-profiles
-flight-recorder
-hosting
-testing
-companions
+Architecture & Frames <frames>
+Parsing & Protocols <protocols>
+Processes & tmux <hosting>
+Testing & Replay <testing>
 ```

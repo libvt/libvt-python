@@ -873,8 +873,6 @@ def render_examples_index_markdown(
         "",
         desc,
         "",
-        "{doc}`Download the Last Beacon game and tour </topics/example-programs>`.",
-        "",
         filter_bar,
         "",
     ]
@@ -928,11 +926,36 @@ def render_examples_index_markdown(
 
     parts.extend(
         [
+            "## {doc}`Source-tree Demos </topics/companions>`",
+            "",
+            (
+                "Run the standalone game walkthrough, tmux multi-pane demo, and "
+                "Tk/ESM/C companions from a checkout."
+            ),
+            "",
+            "::::{grid} 1 1 2 2",
+            ":gutter: 2 2 3 3",
+            "",
+            ":::{grid-item-card} Game tour & tmux sample",
+            ":link: /topics/example-programs",
+            ":link-type: doc",
+            "Replay the Last Beacon terminal game and compare live tmux panes.",
+            ":::",
+            "",
+            ":::{grid-item-card} Companion programs",
+            ":link: /topics/companions",
+            ":link-type: doc",
+            "Run the Tk terminal, ESM port, C scanner, and two-pane host.",
+            ":::",
+            "",
+            "::::",
+            "",
             "```{toctree}",
             ":hidden:",
             ":maxdepth: 2",
             "",
             *[f"{topic.nav_title} <{topic.slug}/index>" for topic, _ in grouped],
+            "Source-tree Demos </topics/companions>",
             "```",
             "",
         ]

@@ -7,7 +7,7 @@ Use {py:class}`~libvt.terminal.Terminal` to emulate saved output. Use
 
 ## Install
 
-From the Published Frame checkout or unpacked source distribution, install
+From a checkout or unpacked source distribution, install
 the package in a Python 3.12 or newer environment. The optional Syrupy extra
 also installs the fixtures in {py:mod}`libvt.contrib.pytest`. The
 {doc}`optional integrations guide <topics/integrations>` covers native tmux,

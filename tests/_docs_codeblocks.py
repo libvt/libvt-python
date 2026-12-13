@@ -78,6 +78,7 @@ _LIVE_DOCS = frozenset(
         "docs/project/adr/00*.md",
         "docs/project/adr/index.md",
         "docs/project/adr/published-frames.md",
+        "docs/project/adr/earlier.md",
     }
 )
 _OPTIONAL_BENCHMARK_DEPS = ("click", "pydantic", "rich", "typer")

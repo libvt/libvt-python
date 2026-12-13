@@ -1,8 +1,9 @@
-# Run the companion programs
+# Source-tree demos & companions
 
-Run these programs from the unpacked source distribution with the Python
-package installed. Each guide links to the source and identifies what its
-smoke check verifies.
+Run these programs from an unpacked source distribution with the Python
+package installed.
+
+## Companion programs
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
@@ -37,11 +38,17 @@ Route keys and cursor-position replies to the selected child.
 
 ::::
 
+## Game tour and tmux sample
+
+Run the {doc}`Last Beacon game tour and tmux sample <example-programs>`
+against real PTYs or recorded byte streams.
+
 ```{toctree}
 :hidden:
 
-companion-gui
-companion-port
-companion-scanner
-companion-mux
+Game tour & tmux sample <example-programs>
+Tk terminal <companion-gui>
+JavaScript port <companion-port>
+Native C scanner <companion-scanner>
+Two-pane host <companion-mux>
 ```

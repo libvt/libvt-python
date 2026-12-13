@@ -4,7 +4,7 @@
 
 # Changelog
 
-The {download}`complete CHANGES file <../CHANGES>` contains this edition's
+The {download}`complete CHANGES file <../CHANGES>` contains the current
 change history and all earlier libvt release notes. Start with the changes
 that affect your caller.
 

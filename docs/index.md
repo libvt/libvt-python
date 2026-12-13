@@ -77,7 +77,13 @@ Look up methods for terminal state, input, sessions, recordings and assertions.
 :::{grid-item-card} Project & ADRs
 :link: project/index
 :link-type: doc
-Build the wheel and documentation, run the checks or migrate an existing caller.
+Build the wheel and documentation, run the checks or review architecture records.
+:::
+
+:::{grid-item-card} Changelog & Migration
+:link: migration
+:link-type: doc
+Upgrade an existing caller, migrate from `pyte`, or review release history.
 :::
 
 ::::
