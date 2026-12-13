@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import gc
 import pathlib
+import string
 import weakref
 
 import pytest
@@ -142,6 +143,134 @@ def test_wait_consumes_each_matching_publication_once() -> None:
         list(seen)
         with pytest.raises(EndOfStream):
             seen.wait_for("ACK", timeout=0)
+
+
+def _show(term: vt.Terminal, text: str) -> vt.Frame:
+    """Replace the one visible line, publish it and return the frame."""
+    term.feed(b"\r\x1b[K" + text.encode())
+    return term.frame
+
+
+def test_failed_wait_gives_back_only_its_newest_publication() -> None:
+    """A timeout, a raising predicate or the end of the stream keeps the frame shown."""
+    term = vt.Terminal(rows=1, cols=8)
+    with term.observe() as seen:
+        _show(term, "A")
+        _show(term, "B")
+        newest = _show(term, "C")
+        with pytest.raises(WaitTimeout) as timed_out:
+            seen.wait_for("never", timeout=0)
+        assert timed_out.value.frame is newest
+        for older in ("A", "B"):
+            with pytest.raises(WaitTimeout):
+                seen.wait_for(older, timeout=0)
+        assert seen.wait_for("C", timeout=0) is newest
+
+        def broken(frame: vt.Frame) -> bool:
+            if frame.text == "E":
+                raise LookupError
+            return False
+
+        _show(term, "D")
+        shown = _show(term, "E")
+        later = _show(term, "F")
+        with pytest.raises(LookupError):
+            seen.wait_for(broken, timeout=0)
+        assert seen.wait_for("E", timeout=0) is shown
+        assert seen.wait_for("F", timeout=0) is later
+        with pytest.raises(WaitTimeout):
+            seen.wait_for("F", timeout=0)
+        _show(term, "G")
+        final = _show(term, "H")
+        term.finish()
+        with pytest.raises(EndOfStream):
+            seen.wait_for("never", timeout=0)
+        with pytest.raises(EndOfStream):
+            seen.wait_for("G", timeout=0)
+        assert seen.wait_for("H", timeout=0) is final
+        with pytest.raises(EndOfStream):
+            seen.wait_for("H", timeout=0)
+
+
+def test_failed_wait_keeps_the_state_an_appearance_wait_compares_against() -> None:
+    """The publication before the one given back is the baseline of the next wait."""
+    term = vt.Terminal(rows=1, cols=8)
+    with term.observe() as seen:
+        _show(term, "X")
+        _show(term, "x")
+        newest = _show(term, "X")
+        with pytest.raises(WaitTimeout):
+            seen.wait_for("never", timeout=0)
+        assert seen.wait_for_appearance("X", timeout=0) is newest
+        with pytest.raises(WaitTimeout):
+            seen.wait_for_appearance("X", timeout=0)
+
+    term = vt.Terminal(rows=1, cols=8)
+    term.feed(b"X")
+    with term.observe() as shown:
+        _show(term, "X1")
+        _show(term, "X2")
+        for _ in range(2):
+            with pytest.raises(WaitTimeout):
+                shown.wait_for_appearance("X", timeout=0)
+
+
+def test_wait_may_read_more_publications_than_the_observer_holds() -> None:
+    """A match is not limited by capacity, and a long wait keeps no more than that."""
+    term = vt.Terminal(rows=1, cols=8)
+    theme = vt.Theme(foreground=(31, 41, 59))
+    first = weakref.ref(theme)
+    with term.observe(capacity=2) as seen:
+        term.set_theme(theme)
+        term.set_theme(vt.Theme())
+        del theme
+        letters = iter(string.ascii_lowercase * 4)
+
+        def last(frame: vt.Frame) -> bool:
+            if frame.revision.serial > 90:
+                gc.collect()
+                assert first() is None
+            if (letter := next(letters, None)) is not None:
+                term.feed(letter.encode())
+            return frame.revision.serial >= 100
+
+        assert seen.wait_for(last, timeout=0).revision.serial >= 100
+        with pytest.raises(WaitTimeout):
+            seen.wait_for("never", timeout=0)
+
+
+def test_closing_an_observer_during_a_wait_does_not_refill_it() -> None:
+    """A wait that ends because its observer closed gives nothing back."""
+    term = vt.Terminal(rows=1, cols=8)
+    with term.observe() as seen:
+        term.feed(b"A")
+        term.feed(b"B")
+
+        def closer(frame: vt.Frame) -> bool:
+            seen.close()
+            return False
+
+        with pytest.raises(EndOfStream):
+            seen.wait_for(closer, timeout=0)
+        with pytest.raises(EndOfStream):
+            seen.wait_for("A", timeout=0)
+
+
+@pytest.mark.parametrize(
+    ("history", "limit"), [(0, {}), (2000, {}), (0, {"capacity": 1})]
+)
+def test_a_retry_loop_of_instant_waits_never_ends_its_observer(
+    history: int, limit: dict[str, int]
+) -> None:
+    """Polling with a zero timeout leaves one publication behind, however long."""
+    term = vt.Terminal(rows=4, cols=40)
+    term.feed(b"".join(b"line %d\r\n" % n for n in range(4 + history)))
+    with term.observe(**limit) as seen:
+        for n in range(500):
+            term.feed(b"tick %d\r\n" % n)
+            with pytest.raises(WaitTimeout):
+                seen.wait_for("never", timeout=0)
+        assert seen.wait_for("tick 499", timeout=0) is term.frame
 
 
 def test_publications_that_share_scrollback_are_charged_for_it_once() -> None:
