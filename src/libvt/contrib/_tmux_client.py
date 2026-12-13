@@ -11,6 +11,7 @@ import secrets
 import shlex
 from collections import abc
 
+from .. import parser
 from .._buffers import wire_bytes
 from ..aio import AsyncObserver
 from ..config import Config
@@ -146,6 +147,31 @@ class _PaneTerminal(Terminal):
                 unavailable=self._primary_fidelity.unavailable - known,
             )
         super()._mode(n, enabled)
+
+    def _reset(self, soft: bool, *, archive: Grid | None = None) -> None:
+        if not soft:
+            self._primary_fidelity = Fidelity()
+            self._alternate_fidelity = Fidelity()
+        super()._reset(soft, archive=archive)
+
+    def _dispatch(self, a: parser._Token) -> None:
+        super()._dispatch(a)
+        if (
+            isinstance(a, parser.Csi)
+            and not a.prefix
+            and not a.intermediates
+            and a.final in ("H", "f")
+            and not any(len(group) > 1 for group in a.params.groups)
+        ):
+            active = (
+                self._primary_fidelity if self._g.primary else self._alternate_fidelity
+            )
+            if "origin_flag" not in active.unavailable:
+                updated = _confirmed(active, "cursor_position")
+                if self._g.primary:
+                    self._primary_fidelity = updated
+                else:
+                    self._alternate_fidelity = updated
 
     def _capture(self, g: Grid, revision: Revision) -> Frame:
         frame = super()._capture(g, revision)
