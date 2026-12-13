@@ -724,7 +724,8 @@ class View:
             y, x = point
             row = frame[y]
             x -= int(after)
-            if x and row[x].role == "continuation":
+            # A wrap spacer can also be the second column of a wide glyph.
+            if x and row[x - 1].width == 2:
                 x -= 1
             return Bookmark(
                 frame.revision.source,
@@ -789,7 +790,11 @@ class View:
         for y in range(first.row, last.row + 1):
             row = rows[y]
             lo = first.col if y == first.row else 0
-            hi = last.col if y == last.row else min(current.cols, row.text_used)
+            if y == last.row:
+                hi = last.col
+            else:
+                # Gaps before a soft wrap are internal to the logical line.
+                hi = min(current.cols, len(row) if row.wrapped else row.text_used)
             parts.append("".join(c.text for c in row.cells[lo:hi] if c.width))
             if y < last.row and not row.wrapped:
                 parts.append("\n")
