@@ -1034,11 +1034,10 @@ def _row_changes(old: Frame | None, new: Frame) -> RowChanges:
     scrolled = new._scrolled - old._scrolled
     cleared = old._last_clear != new._last_clear
     appended = new._scrolled - new._last_clear[1] if cleared else scrolled
-    if new._archives and appended > len(new.history):
-        return RowChanges(new, tuple(range(new.rows)), reason="history evicted")
+    lost = new._archives and appended > len(new.history)
     scroll_rows = _scroll_rows(old, new)
     retained = 0
-    if new.history and not cleared:
+    if new.history and not (cleared or lost):
         first_id = new.history[0].identity
         start = next(
             (i for i, row in enumerate(old.history) if row.identity == first_id),
@@ -1050,7 +1049,8 @@ def _row_changes(old: Frame | None, new: Frame) -> RowChanges:
     dirty = tuple(
         i
         for i, row in enumerate(new.grid)
-        if i + scroll_rows >= new.rows
+        if lost
+        or i + scroll_rows >= new.rows
         or old.grid[i + scroll_rows].identity != row.identity
         or old.grid[i + scroll_rows] != row
     )
@@ -1087,4 +1087,5 @@ def _row_changes(old: Frame | None, new: Frame) -> RowChanges:
             new.fidelity,
         ),
         old.graphics != new.graphics,
+        reason="history evicted" if lost else None,
     )

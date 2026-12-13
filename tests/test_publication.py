@@ -513,8 +513,12 @@ def test_renderer_scroll_is_independent_of_retained_history(
         == scrolled
     )
     replica = term.frame.row_changes_since(before)
-    if not replica.full_rebuild:
-        assert replica.scroll_rows == scrolled
+    assert replica.scroll_rows == scrolled
+    assert (len(replica.new_history), replica.history_evicted) == (added, evicted)
+    history, viewport = list(before.history), list(before.grid)
+    replica.apply_rows(history, viewport)
+    assert tuple(history) == term.frame.history
+    assert tuple(viewport) == term.frame.grid
 
 
 def test_row_replica_keeps_cursor_damage_separate_and_reports_evicted_history() -> None:
