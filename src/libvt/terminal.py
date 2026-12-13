@@ -467,6 +467,7 @@ class Terminal:
         n = self._parser.offset if offset is None else offset
         self._emit(events.Diagnostic(kind, n, detail))
         if self._config.policy.strict:
+            self._journal("protocol_error", (kind, detail, n, self._parser.offset))
             raise (LimitExceeded if kind == "limit" else ProtocolError)(kind, detail, n)
 
     def _unhandled(self, name: str) -> None:

@@ -29,7 +29,7 @@ from . import (
     style,
 )
 from .config import _DEFAULT_CONFIG, Limits, _count
-from .errors import CheckpointError, IncompleteRecording, ScreenMismatch
+from .errors import CheckpointError, IncompleteRecording, ProtocolError, ScreenMismatch
 from .grid import Grid
 from .observation import Publications
 from .terminal import _IDS, Boundary, HoldToken, Terminal, _ShellRun
@@ -1205,12 +1205,6 @@ class Recording:
             msg = "unknown recording mark"
             raise IncompleteRecording(msg)
         upto, cut = self._marks[to] if to is not None else (len(self._actions), None)
-        pending = []
-
-        def handler(event: events.Event) -> None:
-            if isinstance(event, events.ClipboardRead):
-                pending.append(event)
-
         stored_targets: set[str] = set()
         for action in self._actions:
             match action:
@@ -1218,13 +1212,17 @@ class Recording:
                     text, str
                 ):
                     stored_targets.add(target)
-        t = _restore_checkpoint(self._initial, self._limits, handler, replay=True)
+        # Enable events so the terminal owns pending reads and expires them on RIS.
+        t = _restore_checkpoint(
+            self._initial, self._limits, lambda _: None, replay=True
+        )
         t._recorded_clipboard_targets = frozenset(stored_targets)
-        for i, (op, v) in enumerate(self._actions[:upto], 1):
+
+        def apply(op: str, v: object, end: int | None) -> None:
             match op, v:
                 case (("feed" | "bytes"), bytes(data)):
-                    if i == upto and cut is not None:
-                        data = data[:cut]
+                    if end is not None:
+                        data = data[:end]
                     size = chunk_size or max(1, len(data))
                     for j in range(0, len(data), size):
                         t._ingest(data[j : j + size])
@@ -1257,8 +1255,6 @@ class Recording:
                     t.finish()
                 case "reset", bool(soft):
                     t.reset(soft=soft)
-                    if not soft:
-                        pending.clear()
                 case "expire", None if t.sync_hold is not None:
                     t.expire_sync(t.sync_hold)
                 case "unhandled_clipboard", None:
@@ -1271,12 +1267,11 @@ class Recording:
                     text, str
                 ):
                     request = next(
-                        (r for r in pending if r.selection == selection), None
+                        (r for r in t._requests if r.selection == selection), None
                     )
                     if request is None:
                         msg = "missing clipboard decision"
                         raise IncompleteRecording(msg)
-                    pending.remove(request)
                     if text is None:
                         request.decline()
                     else:
@@ -1284,6 +1279,17 @@ class Recording:
                 case _:
                     msg = "unknown or malformed recording action"
                     raise IncompleteRecording(msg)
+
+        actions = enumerate(self._actions[:upto], 1)
+        for i, (op, value) in actions:
+            try:
+                apply(op, value, cut if i == upto else None)
+            except ProtocolError as error:
+                # A strict diagnostic interrupts dispatch. Resume only at the
+                # same diagnostic and consumed wire boundary as the recorder.
+                failure = error.family, error.detail, error.offset, t._parser.offset
+                if next(actions, None) != (i + 1, ("protocol_error", failure)):
+                    raise
         del t._recorded_clipboard_targets
         if isinstance(t._config.limits, config._ReplayLimits):
             _install_limits(t, t._config.limits.bounded)

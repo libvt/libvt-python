@@ -123,6 +123,61 @@ def test_version_one_policy_fields_keep_their_meaning(width: int) -> None:
     )
 
 
+def test_replay_skips_expired_requests_after_guest_reset(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A guest reset invalidates earlier reads even with the same selection."""
+    received: list[events.Event] = []
+    term = vt.Terminal(
+        rows=1,
+        cols=8,
+        config=vt.Config(policy=vt.Policy(clipboard_read="ask")),
+        on_event=received.append,
+    )
+    query = b"\x1b]52;c;?\x07"
+    with term.record() as journal:
+        term.feed(query + b"\x1bc" + query)
+        requests = [e for e in received if isinstance(e, events.ClipboardRead)]
+        assert len(requests) == 2
+        requests[-1].reply("go")
+    expected = term.take_replies()
+    assert expected == b"\x1b]52;c;Z28=\x1b\\"
+    path = tmp_path / "requests.vtr"
+    journal.save(path)
+    assert journal.replay().take_replies() == expected
+    assert Recording.load(path).replay(chunk_size=1).take_replies() == expected
+
+
+@pytest.mark.parametrize("reset", [True, False])
+def test_recorded_strict_error_preserves_the_consumed_prefix(
+    tmp_path: pathlib.Path, reset: bool
+) -> None:
+    """After a caught error only the bytes through the diagnostic were consumed."""
+    from libvt.errors import ProtocolError
+
+    term = vt.Terminal(rows=2, cols=12, config=vt.Config(policy=vt.Policy(strict=True)))
+    with term.record() as journal:
+        with pytest.raises(ProtocolError, match="unhandled"):
+            term.feed(b"ok\x1b[999zignored")
+        if reset:
+            term.reset()
+        term.feed(b"hello")
+        journal.mark("done", frame=term.frame)
+        term.feed(b"!")
+    expected = "hello" if reset else "okhello"
+    assert journal.complete and term.frame.text == expected + "!"
+    path = tmp_path / "strict.vtr"
+    journal.save(path)
+    assert journal.replay(to="done").frame.text == expected
+    assert Recording.load(path).replay(chunk_size=1).frame.text == term.frame.text
+
+    # The same diagnostic at another wire boundary is a different failure.
+    action = journal._actions.index(("bytes", b"\x1b[999z"))
+    journal._actions[action] = ("bytes", b"\x1b[9z")
+    with pytest.raises(ProtocolError, match="unhandled"):
+        journal.replay()
+
+
 def test_answer_order_and_late_mark(tmp_path: pathlib.Path) -> None:
     """A later mark can replay an earlier commit with recorded answers in order."""
 
