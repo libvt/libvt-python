@@ -232,7 +232,7 @@ class _SpawnedChild:
         # Under SIGCHLD=SIG_IGN on XNU, exit notification can race ahead of
         # zombie teardown; avoid waitpid(pid, 0) which waits on all siblings.
         if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
-            for _ in range(10):
+            for _ in range(50):
                 time.sleep(0.001)
                 pid, status = os.waitpid(self.pid, os.WNOHANG)
                 if pid:

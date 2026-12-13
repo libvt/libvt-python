@@ -2032,6 +2032,145 @@ def test_conpty_capture_identifies_the_first_shutdown_owner(initiator: str) -> N
     assert initial.text == "ALIVE"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="ConPTY console and handle state")
+def test_conpty_resize_after_end_console_raises_closed_session() -> None:
+    """Resizing after console release or broken pipe raises ClosedSession."""
+    if sys.platform != "win32":
+        pytest.skip("ConPTY console and handle state")
+    import ctypes.wintypes as win
+    import threading
+
+    from libvt._windows import Channel, Coord, Functions
+    from libvt.backends import ConPty
+    from libvt.errors import ClosedSession
+    from libvt.frame import Size
+
+    closed_hr = -2147024787  # HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE) = 0x8007006D
+    size_calls: list[tuple[int | None, int, int]] = []
+    closed_handles: list[int | None] = []
+
+    api = object.__new__(Functions)
+
+    def fake_size(console: win.HANDLE, coord: Coord) -> int:
+        size_calls.append((console.value, coord.X, coord.Y))
+        return closed_hr
+
+    def fake_close(console: win.HANDLE) -> None:
+        closed_handles.append(console.value)
+
+    api.size = fake_size
+    api.close = fake_close
+
+    channel = Channel.__new__(Channel)
+    channel._lock = threading.Lock()
+    channel._status = None
+    channel.api = api
+    channel.console = win.HANDLE(42)
+    channel.process = win.HANDLE()
+    channel.read_fd = channel.write_fd = -1
+
+    with pytest.raises(ClosedSession, match="closed"):
+        channel.resize(Size(10, 50), None)
+    assert size_calls == [(42, 50, 10)]
+
+    channel.end_console()
+    assert closed_handles == [42]
+    with pytest.raises(ClosedSession, match="closed"):
+        channel.resize(Size(12, 60), None)
+    assert size_calls == [(42, 50, 10)]
+
+    command = [sys.executable, "-u", "-c", "print('ALIVE'); input(); print('BYE')"]
+    with vt.spawn(command, rows=6, cols=40, backend=ConPty(eof="close_on_exit")) as p:
+        p.wait_for("ALIVE", timeout=10)
+        p._ch.end_console()
+        with pytest.raises(ClosedSession, match="closed"):
+            p.resize(rows=10, cols=50)
+        assert p.host_size == p.frame.size == (6, 40)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ConPTY handle lifecycle")
+def test_conpty_channel_handle_lifecycle_and_hresult() -> None:
+    """Process handles close at most once and HRESULT preserves non-Win32 errors."""
+    if sys.platform != "win32":
+        pytest.skip("ConPTY handle lifecycle")
+    import ctypes as ct
+    import ctypes.wintypes as win
+    import threading
+
+    from libvt._windows import Channel, Functions, _hr
+
+    with pytest.raises(OSError, match=r".") as win32_err:
+        _hr(-2147024809)  # 0x80070057 -> ERROR_INVALID_PARAMETER (87)
+    assert win32_err.value.winerror == 87
+
+    e_fail = -2147467259  # 0x80004005 (E_FAIL)
+    with pytest.raises(OSError, match=r".") as generic_err:
+        _hr(e_fail)
+    assert generic_err.value.winerror == e_fail
+
+    stops: list[int | None] = []
+    closed_handles: list[int | None] = []
+
+    api = object.__new__(Functions)
+
+    def fake_wait(_handle: win.HANDLE, _timeout: int) -> int:
+        return 0
+
+    def fake_status(_handle: win.HANDLE, out: ct.c_void_p) -> int:
+        ptr = ct.cast(out, ct.POINTER(win.DWORD))
+        ptr[0] = 17
+        return 1
+
+    def fake_stop(handle: win.HANDLE, _code: int) -> int:
+        stops.append(handle.value)
+        return 1
+
+    def fake_close(_console: win.HANDLE) -> None:
+        pass
+
+    def fake_close_handle(handle: win.HANDLE) -> int:
+        closed_handles.append(handle.value)
+        return 1
+
+    api.wait = fake_wait
+    api.status = fake_status
+    api.stop = fake_stop
+    api.close = fake_close
+    api.close_handle = fake_close_handle
+
+    channel = Channel.__new__(Channel)
+    channel._lock = threading.Lock()
+    channel._status = None
+    channel.api = api
+    channel.console = win.HANDLE()
+    channel.process = win.HANDLE(99)
+    channel.read_fd = channel.write_fd = -1
+
+    assert channel.wait() == 17
+    assert channel.wait() == 17
+    channel.terminate()
+    channel.close()
+    channel.close()
+    assert closed_handles == [99]
+    assert stops == []
+
+    second = Channel.__new__(Channel)
+    second._lock = threading.Lock()
+    second._status = None
+    second.api = api
+    second.console = win.HANDLE()
+    second.process = win.HANDLE(101)
+    second.read_fd = second.write_fd = -1
+
+    second.close()
+    second.close()
+    second.terminate()
+    with pytest.raises(ChildProcessError, match="closed"):
+        second.wait()
+    assert closed_handles == [99, 101]
+    assert stops == []
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX PTY input and event queue")
 @pytest.mark.parametrize(
     ("extra", "budget", "expected"),

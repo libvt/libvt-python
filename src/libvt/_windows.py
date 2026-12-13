@@ -15,6 +15,7 @@ import time
 import typing as t
 
 from .backends import ConPty
+from .errors import ClosedSession
 from .frame import CellPixels, Size
 
 if sys.platform != "win32":
@@ -122,7 +123,9 @@ def _bool(result: int) -> None:
 
 def _hr(result: int) -> None:
     if result < 0:
-        raise ct.WinError(result & 0xFFFF)
+        hr = result & 0xFFFFFFFF
+        code = hr & 0xFFFF if (hr >> 16) == 0x8007 else ct.c_int32(result).value
+        raise ct.WinError(code)
 
 
 def _coord(size: Size) -> Coord:
@@ -146,6 +149,9 @@ class Channel:
         self._lock = threading.Lock()
         self._status: int | None = None
         self.console = win.HANDLE()
+        self.process = win.HANDLE()
+        self.read_fd = -1
+        self.write_fd = -1
         with contextlib.ExitStack() as resources, contextlib.ExitStack() as temporary:
             read_in, self.write_fd = os.pipe()
             temporary.callback(os.close, read_in)
@@ -244,24 +250,50 @@ class Channel:
         return os.write(self.write_fd, data[:65536])
 
     def resize(self, size: Size, _cell_pixels: CellPixels | None, /) -> None:
+        coord = _coord(size)
         with self._lock:
-            _hr(self.api.size(self.console, _coord(size)))
+            if not self.console:
+                msg = "terminal session closed"
+                raise ClosedSession(msg)
+            result = self.api.size(self.console, coord)
+        if result < 0:
+            hr = result & 0xFFFFFFFF
+            if hr in (0x80070006, 0x8007006D, 0x800700E8, 0x80004003):
+                msg = "terminal session closed"
+                raise ClosedSession(msg)
+            _hr(result)
 
     def wait(self) -> int:
-        if self._status is not None:
-            return self._status
-        if self.api.wait(self.process, 0xFFFFFFFF) != 0:
+        with self._lock:
+            if self._status is not None:
+                return self._status
+            handle = self.process
+        if not handle:
+            msg = "Windows process handle closed"
+            raise ChildProcessError(msg)
+        if self.api.wait(handle, 0xFFFFFFFF) != 0:
             raise ct.WinError(ct.get_last_error())
         with self._lock:
+            if self._status is not None:
+                return self._status
+            process = self.process
+            if not process:
+                msg = "Windows process handle closed"
+                raise ChildProcessError(msg)
             result = win.DWORD()
-            _bool(self.api.status(self.process, ct.byref(result)))
+            _bool(self.api.status(process, ct.byref(result)))
             self._status = result.value
-            _bool(self.api.close_handle(self.process))
+            self.process = win.HANDLE()
+            _bool(self.api.close_handle(process))
             return result.value
 
     def terminate(self) -> None:
         with self._lock:
-            if self._status is not None or self.api.stop(self.process, 1):
+            if (
+                self._status is not None
+                or not self.process
+                or self.api.stop(self.process, 1)
+            ):
                 return
             error = ct.get_last_error()
             # TerminateProcess denies a second termination of a signaled process.
@@ -281,14 +313,18 @@ class Channel:
 
     def close_stream(self) -> None:
         self.end_console()
-        if self.read_fd != -1:
-            os.close(self.read_fd)
-            self.read_fd = -1
-        if self.write_fd != -1:
-            os.close(self.write_fd)
-            self.write_fd = -1
+        with self._lock:
+            read_fd, write_fd = self.read_fd, self.write_fd
+            self.read_fd = self.write_fd = -1
+        if read_fd != -1:
+            os.close(read_fd)
+        if write_fd != -1:
+            os.close(write_fd)
 
     def close(self) -> None:
         self.close_stream()
-        if self._status is None:
-            self.api.close_handle(self.process)
+        with self._lock:
+            process = self.process
+            self.process = win.HANDLE()
+        if process:
+            self.api.close_handle(process)
