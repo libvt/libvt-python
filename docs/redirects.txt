@@ -24,6 +24,7 @@
 "topics/snapshots" "topics/visual-snapshots"
 "topics/sync-and-asyncio" "topics/attached-streams"
 "topics/testing-and-snapshots" "topics/testing"
+"topics/retained-output" "topics/packed-cells"
 "topics/flight-recorder" "topics/failure-replay"
 "topics/migrating-from-pyte" "migration"
 "project/code-style" "project/contributing"
