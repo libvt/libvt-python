@@ -1,8 +1,9 @@
 """Optional native scanner or packed-row engine: automatic use, status and selection.
 
-When the ``libvt-native`` distribution is installed (``pip install libvt[native]``),
-the first :class:`~libvt.terminal.Terminal` construction loads its engine and every
-eligible terminal uses it. ``LIBVT_IMPLEMENTATION`` overrides the choice:
+Linux CPython wheels bundle ``libvt._vtengine`` automatically (and a separate
+``libvt-native`` distribution or editable install is also supported), so the first
+:class:`~libvt.terminal.Terminal` construction loads the engine and every eligible
+terminal uses it. ``LIBVT_IMPLEMENTATION`` overrides the choice:
 ``auto`` (the default) falls back to pure Python without a message when the
 engine is missing or fails its self-test; ``python`` never loads it; ``native``
 raises :exc:`RuntimeError` at the first construction when it cannot be used.
