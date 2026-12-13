@@ -19,6 +19,7 @@ schedule the engine applied itself.
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -46,7 +47,7 @@ NO_ENGINE = f"{SKIP_PREFIX} (install libvt-native or set LIBVT_NATIVE_ENGINE)"
 NO_PACKAGE = f"{SKIP_PREFIX} (install libvt-native)"
 SCHEDULES = ("whole", "1", "2", "7", "64", "4096", "random:1")
 FIXTURE_SCHEDULE = "given"
-READERS = ("bare", "each")
+READERS = ("bare", "each", "recorded")
 IMPLEMENTATIONS = ("python", "native")
 PROBE = b"\r\nprobe \x1b[1;32m\xe6\xbc\xa2\x1b[0m \xf0\x9f\x91\x8d\x1b[6n"
 RANDOM_SIZES = (1, 2, 3, 5, 7, 13, 31, 64, 200, 1024)
@@ -260,7 +261,7 @@ def observe(
             "cell_pixels": repr(frame.cell_pixels),
             "fidelity": repr(frame.fidelity),
             "input_state": repr(frame.input_state),
-            "graphics": len(frame.graphics),
+            "graphics": repr(frame.graphics),
             "prompt_zones": repr(frame.prompt_zones),
             "shell": repr(frame.shell),
             "statuses": repr(frame.statuses),
@@ -335,8 +336,8 @@ def replay(
 ) -> dict[str, t.Any]:
     """Feed one stream under one schedule and return its record and engine counters.
 
-    ``each`` reads the frame and drains replies after every read, as a session
-    does; ``bare`` reads nothing until the stream ends.
+    ``bare`` reads only the final frame. ``each`` reads every publication and
+    drains replies. ``recorded`` repeats those reads with a journal attached.
     """
     import libvt as vt
     from libvt.contrib import accelerator
@@ -368,41 +369,54 @@ def replay(
                     frame.lines,
                     len(frame.history),
                     frame.scrolled_total,
+                    frame.title,
+                    frame.cwd,
+                    frame.shell,
+                    frame.statuses,
+                    frame.graphics,
+                    frame.prompt_zones,
                 )
             ).encode()
         )
         replies += term.take_replies()
         previous, last = last, frame
 
-    for step in stream.steps:
-        if isinstance(step, contract_streams.Resize):
-            term.resize(rows=step.rows, cols=step.cols, reflow=step.reflow)
-            if reader == "each":
-                look()
-            continue
-        chunks = (
-            list(stream.reads)
-            if schedule == FIXTURE_SCHEDULE
-            else split(step, schedule, stream.name)
+    with term.record() if reader == "recorded" else contextlib.nullcontext() as journal:
+        for step in stream.steps:
+            if isinstance(step, contract_streams.Resize):
+                term.resize(rows=step.rows, cols=step.cols, reflow=step.reflow)
+                if reader != "bare":
+                    look()
+                continue
+            chunks = (
+                list(stream.reads)
+                if schedule == FIXTURE_SCHEDULE
+                else split(step, schedule, stream.name)
+            )
+            for chunk in chunks:
+                term.feed(chunk)
+                reads += 1
+                fed += len(chunk)
+                if reader != "bare":
+                    look()
+                    if middle is None and fed >= halfway:
+                        middle = last
+        moved = _moved(before, _engine_state(accelerator))
+        replies += term.take_replies()
+        record = observe(
+            term, replies, scratch, middle=middle, last=previous, saved=reader == "bare"
         )
-        for chunk in chunks:
-            term.feed(chunk)
-            reads += 1
-            fed += len(chunk)
-            if reader == "each":
-                look()
-                if middle is None and fed >= halfway:
-                    middle = last
-    moved = _moved(before, _engine_state(accelerator))
-    replies += term.take_replies()
-    record = observe(
-        term, replies, scratch, middle=middle, last=previous, saved=reader == "bare"
-    )
+        term.finish()
+        replies = b""
+        look()
+        record["eof_replies"] = replies.hex()
+        if journal is not None:
+            assert journal.complete
     return {
         "fed": stream.size,
         "reads": reads,
         "engine": moved,
-        "publications": digest.hexdigest() if reader == "each" else None,
+        "publications": digest.hexdigest(),
         "record": record,
     }
 
@@ -541,7 +555,7 @@ def silent(native: Matrix, schedule: str) -> list[str]:
     out = []
     for key, run in native.results.items():
         name, which, reader = key.split("|")
-        if which != schedule or not corpus[name].entry:
+        if reader == "recorded" or which != schedule or not corpus[name].entry:
             continue
         if run.get("engine", {}).get("bytes_applied", 0) <= 0:
             out.append(f"{name} ({reader})")
