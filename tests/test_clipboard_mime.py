@@ -89,6 +89,26 @@ def test_denial_empty_approval_and_unavailable_mime_are_distinct() -> None:
     assert _messages(term.take_replies())[0][0][b"status"] == b"EPERM"
 
 
+def test_mime_reset_expires_an_identical_request_on_replay(tmp_path: Path) -> None:
+    """Reusing a request id after a guest reset answers only the live read."""
+    got: list[Event] = []
+    term = Terminal(
+        config=Config(policy=Policy(clipboard_read="ask")), on_event=got.append
+    )
+    with term.record() as journal:
+        term.feed(_QUERY + b"\x1bc" + _QUERY)
+        expired, live = [e for e in got if isinstance(e, ClipboardRead)]
+        with pytest.raises(RequestExpired):
+            expired.reply("old")
+        live.reply("go")
+    path = tmp_path / "reset.vtr"
+    journal.save(path)
+    wire = term.take_replies()
+    assert [data for _, data in _messages(wire) if data] == [b"go"]
+    assert journal.replay().take_replies() == wire
+    assert Recording.load(path).replay(chunk_size=1).take_replies() == wire
+
+
 def test_multiple_endpoints_replay_in_approval_order(tmp_path: Path) -> None:
     """Keep the wire request identity over delayed decisions and file replay."""
     got: list[Event] = []
