@@ -96,7 +96,12 @@ def test_root_exports_and_lazy_import_are_unchanged() -> None:
             print(json.dumps({
                 "exports": sorted(libvt.__all__),
                 "loaded": sorted(
-                    {"libvt_native", "ctypes", "libvt.contrib._native_engine"}
+                    {
+                        "libvt_native",
+                        "libvt._vtengine",
+                        "ctypes",
+                        "libvt.contrib._native_engine",
+                    }
                     & set(sys.modules)
                 ),
                 "status": [status.requested, status.active, status.reason],
@@ -171,7 +176,8 @@ def test_python_mode_never_loads_the_engine() -> None:
             status = accelerator.status()
             print(json.dumps({
                 "loaded": sorted(
-                    {"libvt_native", "libvt.contrib._native_engine"} & set(sys.modules)
+                    {"libvt_native", "libvt._vtengine", "libvt.contrib._native_engine"}
+                    & set(sys.modules)
                 ),
                 "status": [status.requested, status.active, status.reason],
                 "counters": accelerator.counters(),
