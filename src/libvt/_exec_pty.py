@@ -22,6 +22,7 @@ def main() -> None:
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         sigs = {
             signal.SIGHUP,
+            signal.SIGCHLD,
             signal.SIGINT,
             signal.SIGQUIT,
             signal.SIGTSTP,

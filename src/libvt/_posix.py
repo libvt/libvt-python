@@ -48,6 +48,75 @@ def _open_pidfd(pid: int) -> int | None:
         return None
 
 
+def _wait_pidfd(pid: int) -> bool:
+    """Wait until *pid* exits via Linux pidfd when supported."""
+    try:
+        fd = _open_pidfd(pid)
+    except OSError as exc:
+        if exc.errno not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+            raise
+        return False
+    if fd is None:
+        return False
+    try:
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        while True:
+            try:
+                if poller.poll():
+                    return True
+            except InterruptedError:
+                continue
+    finally:
+        os.close(fd)
+
+
+def _wait_kqueue(pid: int) -> bool:
+    """Wait until *pid* exits via BSD/macOS kqueue when supported."""
+    kqueue_type = getattr(select, "kqueue", None)
+    kevent_type = getattr(select, "kevent", None)
+    proc_filter = getattr(select, "KQ_FILTER_PROC", None)
+    note_exit = getattr(select, "KQ_NOTE_EXIT", None)
+    ev_add = getattr(select, "KQ_EV_ADD", None)
+    ev_oneshot = getattr(select, "KQ_EV_ONESHOT", None)
+    if (
+        kqueue_type is None
+        or kevent_type is None
+        or proc_filter is None
+        or note_exit is None
+        or ev_add is None
+        or ev_oneshot is None
+    ):
+        return False
+    kq = kqueue_type()
+    try:
+        kev = kevent_type(
+            pid,
+            filter=proc_filter,
+            flags=ev_add | ev_oneshot,
+            fflags=note_exit,
+        )
+        try:
+            events = kq.control([kev], 1)
+        except OSError as exc:
+            if exc.errno == errno.ESRCH:
+                return True
+            if exc.errno == errno.EINTR:
+                events = []
+            elif exc.errno in (errno.EACCES, errno.EPERM, errno.EINVAL):
+                return False
+            else:
+                raise
+        while not events:
+            try:
+                events = kq.control(None, 1)
+            except InterruptedError:
+                continue
+    finally:
+        kq.close()
+    return True
+
+
 class ProcessGroup:
     """Signal the original Linux process group through its pinned leader."""
 
@@ -138,6 +207,43 @@ class _SpawnedChild:
         with self._lock:
             return self._process.returncode is not None or self._lost is not None
 
+    def _finalize_lost(self, exc: ChildProcessError) -> int:
+        with self._lock:
+            if self._lost is not None:
+                raise self._lost from None
+            if self._process.returncode is not None:
+                return self._process.returncode
+            self._lost = exc
+            # Poll without blocking; under SIGCHLD=SIG_IGN, Popen.wait() calls
+            # waitpid(pid, 0), which blocks on live siblings on XNU/macOS.
+            if self._process.poll() is None:
+                self._process.returncode = 0
+        raise exc
+
+    def _reap_after_exit(self, *, waited: bool) -> int:
+        if not waited:
+            _, status = os.waitpid(self.pid, 0)
+            with self._lock:
+                return self._record(status)
+        pid, status = os.waitpid(self.pid, os.WNOHANG)
+        if pid:
+            with self._lock:
+                return self._record(status)
+        # Under SIGCHLD=SIG_IGN on XNU, exit notification can race ahead of
+        # zombie teardown; avoid waitpid(pid, 0) which waits on all siblings.
+        if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+            for _ in range(10):
+                time.sleep(0.001)
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+                if pid:
+                    with self._lock:
+                        return self._record(status)
+            msg = os.strerror(errno.ECHILD)
+            raise ChildProcessError(errno.ECHILD, msg)
+        _, status = os.waitpid(self.pid, 0)
+        with self._lock:
+            return self._record(status)
+
     def wait(self) -> int:
         with self._lock:
             if self._lost is not None:
@@ -146,19 +252,14 @@ class _SpawnedChild:
                 return self._process.returncode
         # A signal request can collect an already-exited child while the watcher waits.
         try:
-            _, status = os.waitpid(self.pid, 0)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                with self._lock:
+                    return self._record(status)
+            waited = _wait_pidfd(self.pid) or _wait_kqueue(self.pid)
+            return self._reap_after_exit(waited=waited)
         except ChildProcessError as exc:
-            with self._lock:
-                if self._lost is not None:
-                    raise self._lost from None
-                if self._process.returncode is not None:
-                    return self._process.returncode
-                self._lost = exc
-                # Finalize Popen's resources after retaining the native error.
-                self._process.wait()
-            raise
-        with self._lock:
-            return self._record(status)
+            return self._finalize_lost(exc)
 
     def _signal(self, signum: signal.Signals) -> None:
         with self._lock, contextlib.ExitStack() as handles:

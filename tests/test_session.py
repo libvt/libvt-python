@@ -2083,3 +2083,160 @@ def test_a_pty_releases_clipboard_requests_it_cannot_deliver(
             assert await child.process.wait() == 0
 
     asyncio.run(check())
+
+
+def test_ignored_sigchld_with_live_sibling_does_not_block_or_inherit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ignored SIGCHLD with a slow sibling stays non-blocking and resets in child."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX SIGCHLD semantics")
+
+    import contextlib
+    import signal
+    import subprocess
+
+    from libvt.errors import BackendError
+
+    blocking_calls: list[int] = []
+    real_waitpid = os.waitpid
+
+    def guard_waitpid(pid: int, options: int) -> tuple[int, int]:
+        if pid > 0 and options == 0:
+            blocking_calls.append(pid)
+        return real_waitpid(pid, options)
+
+    monkeypatch.setattr(os, "waitpid", guard_waitpid)
+
+    previous = signal.getsignal(signal.SIGCHLD)
+    sibling: subprocess.Popen[bytes] | None = None
+    try:
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        sibling = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(20)"]
+        )
+        started = time.monotonic()
+        script = (
+            "import signal; print('DFL', "
+            "signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL)"
+        )
+        with vt.spawn([sys.executable, "-u", "-c", script]) as child:
+            assert child.wait_for("DFL True", timeout=5)
+            with pytest.raises(BackendError):
+                child.wait_exit(timeout=5)
+            child.wait_closed(timeout=5)
+        elapsed = time.monotonic() - started
+        assert elapsed < 5.0
+        assert blocking_calls == []
+    finally:
+        signal.signal(signal.SIGCHLD, previous)
+        if sibling is not None:
+            sibling.kill()
+            with contextlib.suppress(ChildProcessError):
+                sibling.wait(timeout=5)
+
+
+def test_kqueue_spawned_child_wait_avoids_blocking_waitpid_and_popen_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """macOS/BSD kqueue path waits on target PID alone without Popen.wait."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX child reaping")
+
+    import select
+    import signal
+    import subprocess
+
+    from libvt import _posix
+
+    events_seen: list[tuple[int, int, int, int]] = []
+    closed_kqs = 0
+    control_behavior = {"esrch": False}
+
+    class FakeKevent:
+        def __init__(self, ident: int, **kwargs: int) -> None:
+            events_seen.append(
+                (ident, kwargs["filter"], kwargs["flags"], kwargs["fflags"])
+            )
+
+    class FakeKqueue:
+        def control(
+            self,
+            changelist: list[FakeKevent] | None,
+            max_events: int,
+        ) -> list[FakeKevent]:
+            if control_behavior["esrch"]:
+                raise OSError(errno.ESRCH, os.strerror(errno.ESRCH))
+            assert changelist is not None
+            assert max_events == 1
+            return changelist
+
+        def close(self) -> None:
+            nonlocal closed_kqs
+            closed_kqs += 1
+
+    class FakePopen(subprocess.Popen[bytes]):
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+            self.returncode = None
+
+        def __del__(self) -> None:
+            pass
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            msg = "blocking Popen.wait must not run"
+            raise AssertionError(msg)
+
+    monkeypatch.setattr(_posix, "_open_pidfd", lambda _pid: None)
+    monkeypatch.setattr(select, "kqueue", FakeKqueue, raising=False)
+    monkeypatch.setattr(select, "kevent", FakeKevent, raising=False)
+    monkeypatch.setattr(select, "KQ_FILTER_PROC", -5, raising=False)
+    monkeypatch.setattr(select, "KQ_NOTE_EXIT", 0x80000000, raising=False)
+    monkeypatch.setattr(select, "KQ_EV_ADD", 1, raising=False)
+    monkeypatch.setattr(select, "KQ_EV_ONESHOT", 16, raising=False)
+
+    proc_a = FakePopen(4242)
+    child_a = _posix._SpawnedChild(proc_a)
+    calls_a = 0
+
+    def waitpid_ignored(pid: int, options: int) -> tuple[int, int]:
+        nonlocal calls_a
+        assert pid == 4242
+        assert options == os.WNOHANG, "must never call blocking waitpid(pid, 0)"
+        calls_a += 1
+        if calls_a == 1:
+            return (0, 0)
+        raise ChildProcessError(errno.ECHILD, os.strerror(errno.ECHILD))
+
+    monkeypatch.setattr(os, "waitpid", waitpid_ignored)
+    monkeypatch.setattr(signal, "getsignal", lambda _sig: signal.SIG_IGN)
+    with pytest.raises(ChildProcessError):
+        child_a.wait()
+    assert proc_a.returncode == 0
+    assert events_seen == [(4242, -5, 17, 0x80000000)]
+    assert closed_kqs == 1
+
+    events_seen.clear()
+    control_behavior["esrch"] = True
+    proc_b = FakePopen(5151)
+    child_b = _posix._SpawnedChild(proc_b)
+    calls_b = 0
+
+    def waitpid_esrch(pid: int, options: int) -> tuple[int, int]:
+        nonlocal calls_b
+        assert pid == 5151
+        assert options == os.WNOHANG
+        calls_b += 1
+        if calls_b == 1:
+            return (0, 0)
+        return (pid, 0)
+
+    monkeypatch.setattr(os, "waitpid", waitpid_esrch)
+    assert child_b.wait() == 0
+    assert proc_b.returncode == 0
+    assert events_seen == [(5151, -5, 17, 0x80000000)]
+    assert closed_kqs == 2
