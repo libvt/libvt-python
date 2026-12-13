@@ -48,6 +48,34 @@ def test_emoji_cluster_and_cropped_wide_continuations() -> None:
     assert before.text == "界é👩‍💻"
 
 
+def test_rep_consumes_a_pending_grapheme_prefix_once_across_reads() -> None:
+    """Repeating the last glyph joins a prefix to the first repetition."""
+    for wire, cols, expected in (
+        ("A\u0600\x1b[bX", 8, "A\u0600AX"),
+        ("ABC\x1b[?1049hABCD\u0600\x1b[2b", 2, "\u0600DD"),
+    ):
+        data = wire.encode()
+        for size in range(1, len(data) + 1):
+            term = libvt.Terminal(rows=1, cols=cols)
+            for i in range(0, len(data), size):
+                term.feed(data[i : i + size])
+            assert term.frame.lines == (expected,), (wire, size)
+
+
+def test_widening_retains_the_glyph_background_across_a_scroll() -> None:
+    """A later color change cannot recolor the wrap spacer or exposed row."""
+    for background, expected in (("", None), ("\x1b[41m", 1)):
+        wire = f"AB{background}♥\x1b[44m\ufe0f".encode()
+        for split in range(len(wire)):
+            term = libvt.Terminal(rows=1, cols=3)
+            term.feed(wire[:split])
+            term.feed(wire[split:])
+            frame = term.frame
+            assert frame.lines == ("♥️",)
+            assert frame.history[-1][-1].style.bg == expected
+            assert all(cell.style.bg == expected for cell in frame[0])
+
+
 def test_variation_width_and_prepend_across_submissions() -> None:
     """A new clustering mode keeps previous widths and isolates ignored scalars."""
     term = libvt.Terminal(rows=3, cols=5)

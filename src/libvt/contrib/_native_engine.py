@@ -1869,6 +1869,12 @@ def _known_answer(module: _Module, strategy: int) -> None:
     ):
         msg = "native engine failed its Unicode known-answer test"
         raise NativeAdmissionError(msg)
+    # Older companion builds consumed both joins with the wrong pen or cluster.
+    for prefix, tail in (("A\u0600", "\x1b[bX"), ("ABCDE♥\x1b[44m", "\ufe0f")):
+        fresh()
+        if engine.feed((prefix + tail).encode()) != len(tail.encode()):
+            msg = "native engine failed its Unicode handoff test"
+            raise NativeAdmissionError(msg)
 
 
 def _style_fields(style: Style) -> tuple[object, ...]:
