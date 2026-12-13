@@ -634,7 +634,7 @@ testing = [
 
 [[package]]
 name = "libvt-native"
-version = "0.0.1a8+packed.cells.1"
+version = "0.0.1a9.dev0"
 source = { directory = "native/libvt-native" }
 
 [[package]]
