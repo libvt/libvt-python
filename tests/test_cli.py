@@ -78,14 +78,19 @@ def test_replay_historical_failures_against_the_original_cli(
 
 def test_replay_historical_failure_distinguishes_metadata_and_missing_input(
     tmp_path: pathlib.Path,
+    capsysbinary: pytest.CaptureFixture[bytes],
 ) -> None:
     """A saved painted frame and pending wrap are independent of the text lines."""
+    from libvt.__main__ import main
+
     fixture = (
         pathlib.Path(__file__).parent / "data/historical-failure-replays-v1.json.gz"
     )
     cases = json.loads(gzip.decompress(fixture.read_bytes()))["cases"]
 
-    def replay(artifact: dict, *args: str) -> subprocess.CompletedProcess[bytes]:
+    def replay_subprocess(
+        artifact: dict, *args: str
+    ) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             [sys.executable, "-I", "-m", "libvt", "replay", "-", *args],
             input=json.dumps(artifact, ensure_ascii=False).encode(),
@@ -95,21 +100,33 @@ def test_replay_historical_failure_distinguishes_metadata_and_missing_input(
             check=False,
         )
 
+    case_path = tmp_path / "case.json"
+
+    def replay_local(artifact: dict, *args: str) -> tuple[int, bytes, bytes]:
+        case_path.write_text(json.dumps(artifact, ensure_ascii=False), encoding="utf-8")
+        capsysbinary.readouterr()
+        try:
+            code = main(["replay", str(case_path), *args])
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else -1
+        captured = capsysbinary.readouterr()
+        return code, captured.out, captured.err
+
     colored = cases["colored"]["artifact"]
-    result = replay(colored, "--chunk-size", "1")
+    result = replay_subprocess(colored, "--chunk-size", "1")
     assert result.returncode == 0
     assert result.stdout.decode("utf-8") == cases["colored"]["original_stdout"]
+    missing = {**colored, "incomplete": "capture stopped\x1b[31m"}
+    result = replay_subprocess(missing)
+    assert result.returncode == 1 and b"Replay unavailable" in result.stdout
+    assert b"\x1b" not in result.stdout and "界".encode() in result.stdout
     for changed in (
         {**colored, "events": [["feed", "1b5b313b33326de7958c3e20"]]},
         {**cases["wrap"]["artifact"], "pending_wrap": False},
     ):
-        result = replay(changed)
-        assert result.returncode == 1 and not result.stderr
-        assert b"Replayed frame differs from the artifact" in result.stdout
-    missing = {**colored, "incomplete": "capture stopped\x1b[31m"}
-    result = replay(missing)
-    assert result.returncode == 1 and b"Replay unavailable" in result.stdout
-    assert b"\x1b" not in result.stdout and "界".encode() in result.stdout
+        code, out, err = replay_local(changed)
+        assert code == 1 and not err
+        assert b"Replayed frame differs from the artifact" in out
     for bad in (
         {**colored, "version": True},
         {**colored, "rows": 100001},
@@ -118,10 +135,11 @@ def test_replay_historical_failure_distinguishes_metadata_and_missing_input(
         {**colored, "events": [["resize", 500, 500, False]]},
         {**colored, "encoding": "utf-16"},
     ):
-        result = replay(bad)
-        assert result.returncode == 2 and result.stderr and not result.stdout
-        assert b"Traceback" not in result.stderr
-    assert replay(colored, "--to", "unknown").returncode == 2
+        code, out, err = replay_local(bad)
+        assert code == 2 and err and not out
+        assert b"Traceback" not in err
+    code, _, _ = replay_local(colored, "--to", "unknown")
+    assert code == 2
 
 
 def test_cli_stdin_empty_and_invalid_geometry(tmp_path: pathlib.Path) -> None:
