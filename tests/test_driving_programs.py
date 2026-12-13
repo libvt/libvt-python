@@ -447,3 +447,193 @@ class TestTimeoutScale:
         """The deadline you pass is checked, not only the scale."""
         with pytest.raises(ValueError, match="seconds"):
             vt_timeout(seconds)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("herdr"),
+    reason="herdr unavailable",
+)
+@pytest.mark.parametrize(
+    "allow_color", [True, False], ids=["default-color", "no-color"]
+)
+def test_herdr_live_color_queries_input_resize_and_detach(allow_color: bool) -> None:
+    """Host live Herdr with color policy, pane split, resize and stop."""
+    import libvt as vt
+    from libvt.backends import clean_environment
+    from libvt.frame import Size
+
+    session = f"libvt-{os.getpid()}-{int(allow_color)}"
+    config = vt.Config(policy=vt.Policy(allow_color_queries=allow_color))
+    # Herdr binds session sockets under XDG_CONFIG_HOME; keep root short (< SUN_LEN).
+    with tempfile.TemporaryDirectory(prefix="hrd-") as short_root:
+        root = pathlib.Path(short_root)
+        for name in ("cfg/herdr", "state", "data", "home", "work", "run"):
+            (root / name).mkdir(parents=True)
+        (root / "run").chmod(0o700)
+        cfg = root / "cfg" / "herdr" / "config.toml"
+        cfg.write_text("", encoding="utf-8")
+        env = clean_environment()
+        env.update(
+            {
+                "HOME": str(root / "home"),
+                "SHELL": "/bin/sh",
+                "XDG_CONFIG_HOME": str(root / "cfg"),
+                "XDG_STATE_HOME": str(root / "state"),
+                "XDG_DATA_HOME": str(root / "data"),
+                "XDG_RUNTIME_DIR": str(root / "run"),
+                "HERDR_CONFIG_PATH": str(cfg),
+            }
+        )
+        try:
+            with vt.spawn(
+                ["herdr", "--session", session],
+                rows=24,
+                cols=80,
+                cwd=root / "work",
+                env=env,
+                config=config,
+            ) as child:
+                initial = child.wait_for("│", timeout=5)
+                assert initial.size == Size(24, 80)
+                child.wait_for("$ ", timeout=5)
+                if allow_color:
+                    left_id = json.loads(
+                        subprocess.check_output(
+                            ["herdr", "--session", session, "pane", "list"],
+                            env=env,
+                            text=True,
+                            timeout=5,
+                        )
+                    )["result"]["panes"][0]["pane_id"]
+                    child.send_line("L=left; printf '%s_%s\\n' \"L_${L}\" '界'")
+                    child.wait_for("L_left_界", timeout=5)
+                    subprocess.run(
+                        [
+                            "herdr",
+                            "--session",
+                            session,
+                            "pane",
+                            "split",
+                            "--direction",
+                            "right",
+                            "--focus",
+                        ],
+                        env=env,
+                        check=True,
+                        capture_output=True,
+                        timeout=5,
+                    )
+                    panes = json.loads(
+                        subprocess.check_output(
+                            ["herdr", "--session", session, "pane", "list"],
+                            env=env,
+                            text=True,
+                            timeout=5,
+                        )
+                    )["result"]["panes"]
+                    assert len(panes) == 2
+                    right_id = next(
+                        p["pane_id"] for p in panes if p["pane_id"] != left_id
+                    )
+                    assert next(p["pane_id"] for p in panes if p["focused"]) == right_id
+                    child.send_line("R=right; printf '%s_%s\\n' \"R_${R}\" '界'")
+                    child.wait_for("R_right_界", timeout=5)
+                    left_text = subprocess.check_output(
+                        ["herdr", "--session", session, "pane", "read", left_id],
+                        env=env,
+                        text=True,
+                        timeout=5,
+                    )
+                    right_text = subprocess.check_output(
+                        ["herdr", "--session", session, "pane", "read", right_id],
+                        env=env,
+                        text=True,
+                        timeout=5,
+                    )
+                    assert "L_left_界" in left_text and "R_right_界" not in left_text
+                    assert "R_right_界" in right_text and "L_left_界" not in right_text
+                    child.resize(rows=22, cols=80)
+                    child.wait_for(
+                        lambda f: f.size == Size(22, 80) and "┘" in f.lines[21],
+                        timeout=5,
+                    )
+                    child.send_line('set -- $(stty size); echo "PSZ_${1}"')
+                    resized = child.wait_for("PSZ_19", timeout=5)
+                    assert resized.size == Size(22, 80)
+                else:
+                    child.send_line("N=ok; printf '%s_%s\\n' 'NC' \"${N}\"")
+                    child.wait_for("NC_ok", timeout=5)
+                subprocess.run(
+                    ["herdr", "--session", session, "server", "stop"],
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                    timeout=5,
+                )
+                assert child.wait_exit(timeout=5) in (0, 1)
+                assert child.wait_closed(timeout=5).eof
+        finally:
+            subprocess.run(
+                ["herdr", "--session", session, "server", "stop"],
+                env=env,
+                check=False,
+                capture_output=True,
+                timeout=5,
+            )
+
+
+def test_zellij_startup_handshake_and_synchronized_two_pane_redraw() -> None:
+    """Verify Zellij startup query replies and atomic synchronized two-pane redraws."""
+    import libvt as vt
+    from libvt.frame import CellPixels
+    from libvt.input import Paste, encode
+
+    handshake = (
+        b"\x1b[14t\x1b[16t\x1b]11;?\x1b\\\x1b]10;?\x1b\\\x1b[?2026$p"
+        b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\"
+        b"\x1b_Ga=q,i=32,s=4,v=4,t=d,f=24,o=z;eJxjYCANAAAAMAAB\x1b\\"
+        b"\x1b]7501;?\x1b\\\x1b[?2027$p\x1b[c"
+    )
+    default_term = vt.Terminal(rows=24, cols=80, cell_pixels=CellPixels(8, 16))
+    default_term.feed(handshake)
+    assert default_term.take_replies() == (
+        b"\x1b[4;384;640t"
+        b"\x1b[6;16;8t"
+        b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\"
+        b"\x1b]10;rgb:e5e5/e5e5/e5e5\x1b\\"
+        b"\x1b[?2026;2$y"
+        b"\x1b_Gi=31;OK\x1b\\"
+        b"\x1b_Gi=32;OK\x1b\\"
+        b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
+        b"\x1b[?2027;1$y"
+        b"\x1b[?62;22c"
+    )
+
+    no_color = vt.Terminal(
+        rows=24,
+        cols=80,
+        cell_pixels=CellPixels(8, 16),
+        config=vt.Config(policy=vt.Policy(allow_color_queries=False)),
+    )
+    no_color.feed(handshake)
+    assert b"\x1b]11;" not in no_color.take_replies()
+
+    passive = vt.Terminal(
+        rows=24,
+        cols=80,
+        config=vt.Config(policy=vt.Policy(emit_replies=False)),
+    )
+    passive.feed(handshake)
+    assert passive.take_replies() == b""
+
+    # Synchronized (?2026h/?2026l) two-pane paint with wide glyphs and bracketed paste.
+    default_term.feed(
+        b"\x1b[?2026h\x1b[?2004h\x1b[2J\x1b[1;1H"
+        b"LEFT \xe7\x95\x8c \xe2\x94\x82 RIGHT \xe7\x95\x8c"
+    )
+    assert default_term.frame.lines[0] == ""
+    default_term.feed(b"\x1b[?2026l")
+    published = default_term.frame
+    assert published.lines[0] == "LEFT 界 │ RIGHT 界"
+    assert published.input_state is not None
+    assert encode(Paste("maple"), published.input_state) == b"\x1b[200~maple\x1b[201~"
