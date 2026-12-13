@@ -4,7 +4,7 @@
 
 | Deprecated | Replacement | Since |
 | ---------- | ----------- | ----- |
-| {func}`libvt.testing.path_mask` | Pass the path to `golden(mask=[path])` or `scrubbers=[(path, "<TMP>")]` | Packed cells edition |
+| {func}`libvt.testing.path_mask` | Pass the path to `golden(mask=[path])` or `scrubbers=[(path, "<TMP>")]` | Pre-0.1 |
 
 `path_mask` still returns the same pattern and now emits a
 `DeprecationWarning`. Both arguments take a `pathlib.PurePath` and match a

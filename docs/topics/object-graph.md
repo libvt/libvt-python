@@ -83,7 +83,7 @@ bytes are compressed if that reduces their size.
 ```
 
 {py:attr}`~libvt.frame.Frame.history` exposes retained rows. The
-{doc}`resize example <retained-output>` reads them after reflow.
+{doc}`eviction and resize guide <packed-cells>` reads them after reflow.
 
 ## Who owns I/O, parsing and observation?
 

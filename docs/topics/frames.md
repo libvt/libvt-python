@@ -7,11 +7,25 @@ The {doc}`object diagrams <object-graph>` trace terminal ownership and publicati
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
 
+:::{grid-item-card} Object model
+:link: object-graph
+:link-type: doc
+
+Trace terminal ownership, display publication and the optional adapters.
+:::
+
 :::{grid-item-card} Published & working frames
 :link: publications
 :link-type: doc
 
 Keep earlier frames, inspect a synchronized repaint and compare revisions.
+:::
+
+:::{grid-item-card} Eviction & resize retention
+:link: packed-cells
+:link-type: doc
+
+Keep linked glyphs across scrollback eviction, narrow reflow and native engines.
 :::
 
 :::{grid-item-card} Coordinates & search
@@ -42,6 +56,7 @@ Locate visible SIXEL and Kitty image footprints and inspect clipped cells.
 
 Object model <object-graph>
 Published & working frames <publications>
+Eviction & resize retention <packed-cells>
 Coordinates & search <coordinates>
 Buffers & modes <buffers>
 Graphics placements <graphics>

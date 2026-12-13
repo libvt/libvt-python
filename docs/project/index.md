@@ -60,6 +60,7 @@ Map screen reads, capture, waits and errors to the current API.
 Public API <public-api>
 Compatibility <compatibility>
 Conformance <conformance>
+Checkpoint file format </topics/checkpoint-format>
 Deprecations <deprecations>
 Benchmarking <benchmark>
 Contributing <contributing>
