@@ -2185,6 +2185,10 @@ static int replace_cell(vtp_engine *e, uint32_t *cl, uint32_t n, uint32_t span, 
             return PUT_BLOCKED;
     }
     if (x + span - 1 > cols - 1) {
+        /* Wrap and scroll erase with the active background. Python can use the
+         * original pen for the entire replacement when the colors differ. */
+        if (style_slot(e->styles, pen)->bg != style_slot(e->styles, e->pen)->bg)
+            return PUT_BLOCKED;
         /* The widened glyph wraps and leaves a spacer; below the region with no row after it, the wrap lands on this
          * row and place_cluster hands it to the host, which must happen before the old cell is blanked. */
         if (y != e->bottom && y + 1 >= e->rows)
@@ -3083,6 +3087,8 @@ static uint32_t csi_dispatch(vtp_engine *e, const uint8_t *h, size_t hlen, uint8
         e->tok_len = 0;
         return VTP_STOP_TOKEN;
     case 'b': {
+        if (e->lead_len != 0)
+            return VTP_STOP_UNICODE; /* the first repetition may complete a cluster */
         if (e->last == -2 || e->last == -3 || e->last > 127)
             return VTP_STOP_LAST_OPAQUE;
         if (e->last > 0 && e->wide_seen)
