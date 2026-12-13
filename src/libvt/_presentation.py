@@ -12,7 +12,16 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from .config import UnicodeBehavior
-from .frame import BLANK, Cell, Position, Region, Row, _continuation, _spacer_pair
+from .frame import (
+    BLANK,
+    Cell,
+    Frame,
+    Position,
+    Region,
+    Row,
+    _continuation,
+    _spacer_pair,
+)
 from .style import Style
 from .unicode import joins, prop, width
 
@@ -334,7 +343,7 @@ def _fit(
 ) -> tuple[list[Row], int, int]:
     """Wrap a rewritten line over at most the rows it had, clipping what overflows.
 
-    Returns the rows, and the row and column the cursor index falls on.
+    Keep the insertion column beyond the margin until the caller restores wrap.
     """
     cols = len(rows[0])
     final = rows[-1]
@@ -373,7 +382,7 @@ def _fit(
         out.append(Row(tuple(chunk), True, identity))
         i += step
     at = bisect.bisect_right(starts, cursor) - 1
-    return out, at, min(cursor - starts[at], cols - 1)
+    return out, at, cursor - starts[at]
 
 
 def _flat_cursor(at: Position, top: int, starts: Sequence[int]) -> int:
@@ -434,35 +443,39 @@ def prepare(
         return region
     cursor = region.cursor
     out: list[Row] = []
-    placed = cursor.position if cursor else None
+    placed = cursor
     changed = False
     for top, bottom in _chains(region):
-        at = (
-            cursor.position
-            if cursor is not None and top <= cursor.position.row <= bottom
-            else None
-        )
+        at = None
+        if cursor is not None and top <= cursor.row <= bottom:
+            # Pending wrap displays the cursor on the previous column. Map
+            # the insertion point through substitutions, including wide cells.
+            at = Position(cursor.row, cursor.col + int(cursor.pending_wrap))
         fitted = _scrub_line(
             region, top, bottom, rules, model, clustered, visible_rows, at
         )
         if fitted is None:
             rows = list(region.grid[top : bottom + 1])
-            if at is not None:
-                placed = Position(len(out) + at.row - top, at.col)
+            if cursor is not None and at is not None:
+                pos = Position(len(out) + at.row - top, cursor.col)
+                placed = dataclasses.replace(cursor, position=pos)
         else:
             changed = True
             rows, row, col = fitted
-            if at is not None:
-                placed = Position(len(out) + row, col)
+            if cursor is not None and at is not None:
+                wraps = not isinstance(region, Frame) or 7 in region.modes
+                placed = dataclasses.replace(
+                    cursor,
+                    position=Position(len(out) + row, min(col, region.cols - 1)),
+                    pending_wrap=wraps and col >= region.cols,
+                )
         out.extend(rows)
     if not changed:
         return region
     out.extend(
         [Row((BLANK,) * len(region.grid[-1]), False, 0)] * (region.rows - len(out))
     )
-    if cursor and placed:
-        cursor = dataclasses.replace(cursor, position=placed)
-    return dataclasses.replace(region, grid=tuple(out[: region.rows]), cursor=cursor)
+    return dataclasses.replace(region, grid=tuple(out[: region.rows]), cursor=placed)
 
 
 def masked_cells(
