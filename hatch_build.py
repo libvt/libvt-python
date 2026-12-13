@@ -48,11 +48,22 @@ def _compile_extension(root: Path, out: Path) -> tuple[Path, str]:
     so_path = out / f"_vtengine{ext_suffix}"
 
     if sys.platform == "win32":
+        python_lib = _python_import_lib()
+        gil_flags = (
+            ("-DPy_GIL_DISABLED=1",)
+            if sysconfig.get_config_var("Py_GIL_DISABLED")
+            else ()
+        )
         cc = shlex.split(os.environ.get("CC", "clang"))
-        flags = (*_BASE_FLAGS, "-D_CRT_SECURE_NO_WARNINGS", "-D_WIN32_WINNT=0x0601")
+        flags = (
+            *_BASE_FLAGS,
+            "-D_CRT_SECURE_NO_WARNINGS",
+            "-D_WIN32_WINNT=0x0601",
+            *gil_flags,
+        )
         obj_path = out / "vtengine.obj"
         extra_compile: list[str] = []
-        extra_link = ["-shared", str(_python_import_lib())]
+        extra_link = ["-shared", f"-L{python_lib.parent}", str(python_lib)]
     elif sys.platform == "darwin":
         cc = shlex.split(os.environ.get("CC", "clang"))
         archflags = shlex.split(os.environ.get("ARCHFLAGS", ""))
