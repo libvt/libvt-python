@@ -21,7 +21,10 @@ import pytest
 
 from tests.implementation_contract import NO_PACKAGE
 
-HAS_ENGINE = importlib.util.find_spec("libvt_native") is not None
+HAS_ENGINE = (
+    importlib.util.find_spec("libvt._vtengine") is not None
+    or importlib.util.find_spec("libvt_native") is not None
+)
 needs_engine = pytest.mark.skipif(not HAS_ENGINE, reason=NO_PACKAGE)
 CPYTHON = sys.implementation.name == "cpython"
 
@@ -62,9 +65,15 @@ def run_child(
         env["LIBVT_IMPLEMENTATION"] = implementation
     prelude = ""
     if stub is not None:
-        prelude = f"import sys; sys.path.insert(0, {str(stub)!r})\n"
+        prelude = (
+            f"import sys; sys.modules['libvt._vtengine'] = None; "
+            f"sys.path.insert(0, {str(stub)!r})\n"
+        )
     if blocked:
-        prelude = "import sys; sys.modules['libvt_native'] = None\n"
+        prelude = (
+            "import sys; sys.modules['libvt_native'] = None; "
+            "sys.modules['libvt._vtengine'] = None\n"
+        )
     flags = ["-W", "error"] if warnings_as_errors else []
     if optimized:
         flags.append("-O")
