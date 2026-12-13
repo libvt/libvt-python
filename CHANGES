@@ -6,7 +6,117 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Breaking changes
+
+#### Read a published frame (#242)
+
+{attr}`~libvt.terminal.Terminal.frame` replaces `Terminal.committed` and
+mutable screen views with an immutable published display snapshot. During
+synchronized updates, {meth}`~libvt.terminal.Terminal.working_frame` exposes
+the in-progress buffer, while {class}`~libvt.config.Config` unifies profile,
+policy, history, and resource limit settings. {attr}`~libvt.aio.PtyTerminal.committed`
+is deprecated with a `DeprecationWarning` and scheduled for removal in `0.1.0`;
+use {attr}`~libvt.aio.PtyTerminal.frame` instead. See {doc}`migration` for the
+full caller mapping.
+
+```python
+# Before
+saved = term.committed
+in_progress = term.snapshot()
+
+# After
+saved = term.frame
+in_progress = term.working_frame()
+```
+
+#### Drive a process through its session (#242)
+
+{func}`~libvt.session.spawn` and {func}`~libvt.session.run` replace the
+`libvt.contrib.subprocess` entry points with a unified session exposing the
+live frame, input encoders, observers, and exit/EOF waits. Exceptions move to
+{mod}`libvt.errors`.
+
+```python
+# Before
+with open_terminal(command) as child:
+    child.send_line("go")
+
+# After
+with spawn(command) as child:
+    child.send_line("go")
+```
+
+#### Compare a saved display (#242)
+
+{func}`~libvt.testing.assert_box` replaces `assert_screen_box`, checking
+literal rendered boxes, wide-glyph bounds, and soft wraps. The
+{fixture}`vt_snapshot` Amber format now records frame metadata, cell widths,
+colors, and cursor state.
+
+```python
+# Before
+assert_screen_box(term, box)
+
+# After
+assert_box(term.frame, box)
+```
+
+### What's new
+
+#### Retained frames, observers, and incremental deltas (#242)
+
+Retain immutable {class}`~libvt.frame.Frame`, {class}`~libvt.frame.Row`, and
+{class}`~libvt.frame.Region` views across subsequent writes, scrolls, and
+resizes. Subscribe with {meth}`~libvt.terminal.Terminal.observe` to catch
+transient repaints, diff revisions with
+{meth}`~libvt.terminal.Terminal.changes_since` and
+{meth}`~libvt.frame.Frame.row_changes_since`, search across soft wraps with
+{meth}`~libvt.frame.Region.find`, and page retained history via
+{meth}`~libvt.frame.Frame.viewport`.
+
+#### Asyncio streams, tmux capture, and replay diagnostics (#242)
+
+{mod}`libvt.aio` adds asynchronous process and stream adapters for attached
+readers/writers and POSIX PTYs, while {mod}`libvt.contrib.tmux` decodes pane
+captures, follows live control-mode panes, and composes window layouts.
+{meth}`~libvt.terminal.Terminal.checkpoint` and
+{meth}`~libvt.terminal.Terminal.record` save resumable terminal states and
+diagnostic intervals, playable via `python -m libvt replay`.
+
+#### Streaming parser, host policy, and portable companions (#242)
+
+{class}`~libvt.config.Profile` and {class}`~libvt.config.Policy` configure
+guest capabilities and reply permissions, while
+{meth}`~libvt.parser.Parser.feed_wire_to`, {mod}`libvt.events`, and
+{mod}`libvt.graphics` expose typed control parsing, notifications, and image
+placements. Source distributions ship runnable CLI and companion hosts under
+{doc}`topics/companions`.
+
+### Bug fixes
+
+#### Non-blocking POSIX child reaping, ConPTY lifecycle guards, and tmux fidelity (#242)
+
+- Wait on child exit via Linux `pidfd` and macOS/BSD `kqueue`
+  (`KQ_FILTER_PROC`/`KQ_NOTE_EXIT`) with non-blocking `Popen.poll()` cleanup so
+  ignored `SIGCHLD` never stalls on unrelated sibling processes, and reset
+  `SIGCHLD` to `SIG_DFL` before executing the child inside `_exec_pty`.
+- Raise {exc}`~libvt.errors.ClosedSession` when resizing a released ConPTY
+  console, guard ConPTY process and pipe handles under the channel lock so each
+  handle closes at most once, and preserve non-Win32 `HRESULT` codes.
+- Preserve alternate-screen cursor fidelity and `PaneObserver` resync source
+  scopes in {mod}`libvt.contrib.tmux`, and clear pane fidelity on hard reset
+  (`RIS`).
+
 ### Documentation
+
+#### Unified MyST site and layer-grouped navigation (#242)
+
+Consolidate the documentation into a single MyST site featuring a live
+{doc}`quickstart <quickstart>`, searchable {doc}`examples/index` recipes,
+{doc}`layer-grouped API reference <api/index>`, balanced topic hubs under
+{doc}`topics/index`, concise {doc}`project/adr/index` history, single-writer
+ownership tables in {doc}`topics/object-graph`, and interactive query policy
+matrices in {doc}`topics/hosting`.
 
 #### Redesigned docs player with Kitty and SIXEL graphics (#241)
 
