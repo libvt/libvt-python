@@ -225,6 +225,43 @@ def test_a_checkpoint_can_construct_the_first_terminal(tmp_path: Path) -> None:
     assert "ValueError: LIBVT_IMPLEMENTATION" in bad.stderr
 
 
+@pytest.mark.skipif(not CPYTHON, reason="Only CPython discovers the engine")
+@pytest.mark.parametrize("mode", ["auto", "native"])
+def test_discovery_failure_obeys_the_requested_implementation(mode: str) -> None:
+    """A finder may reject the optional package before its import starts."""
+    result = report(
+        run_child(
+            """
+            import json, sys
+            import libvt
+            from libvt.contrib import accelerator
+
+            class Finder:
+                def find_spec(self, fullname, path, target=None):
+                    if fullname == "libvt_native":
+                        raise ModuleNotFoundError("native packages disabled")
+                    return None
+
+            sys.meta_path.insert(0, Finder())
+            try:
+                term = libvt.Terminal(rows=1, cols=8)
+                term.feed(b"hello")
+                outcome = term.frame.text
+            except RuntimeError as error:
+                outcome = type(error).__name__
+            status = accelerator.status()
+            print(json.dumps({
+                "outcome": outcome, "active": status.active, "reason": status.reason,
+            }))
+            """,
+            implementation=mode,
+        )
+    )
+    assert result["outcome"] == ("hello" if mode == "auto" else "NativeAdmissionError")
+    assert result["active"] is False
+    assert "native packages disabled" in result["reason"]
+
+
 def test_an_unknown_value_raises_at_the_first_terminal() -> None:
     """A typo in LIBVT_IMPLEMENTATION is an error, not a silent fallback."""
     out = report(

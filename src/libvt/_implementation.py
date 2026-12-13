@@ -70,15 +70,17 @@ def _load(strict: bool) -> tuple[NativeBinding, str]:
     if sys.implementation.name != "cpython":
         msg = f"{sys.implementation.name} has no native engine; CPython only"
         raise _UnavailableError(msg)
-    if importlib.util.find_spec("libvt_native") is None:
-        msg = "libvt-native is not installed"
-        raise _UnavailableError(msg)
     try:
-        package = importlib.import_module("libvt_native")
-        supported = package.cpu_supported()
+        installed = importlib.util.find_spec("libvt_native") is not None
+        supported = (
+            installed and importlib.import_module("libvt_native").cpu_supported()
+        )
     except Exception as error:
         msg = f"libvt-native does not import: {error!r}"
         raise _UnavailableError(msg) from error
+    if not installed:
+        msg = "libvt-native is not installed"
+        raise _UnavailableError(msg)
     if not supported:
         msg = "libvt-native does not support this CPU or byte order"
         raise _UnavailableError(msg)
