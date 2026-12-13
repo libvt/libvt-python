@@ -13,7 +13,7 @@ from pathlib import Path
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
-_CFLAGS = ("-O3", "-fPIC", "-Wall", "-Wextra", "-Wpedantic", "-std=c11")
+_BASE_FLAGS = ("-O3", "-Wall", "-Wextra", "-std=c11")
 
 
 def _wheel_tag() -> str:
@@ -21,30 +21,71 @@ def _wheel_tag() -> str:
     version = sys.version_info
     python = f"cp{version.major}{version.minor}"
     abi = python + ("t" if sysconfig.get_config_var("Py_GIL_DISABLED") else "")
-    platform = sysconfig.get_platform().replace("-", "_").replace(".", "_")
+    host = os.environ.get("_PYTHON_HOST_PLATFORM") or sysconfig.get_platform()
+    platform = host.replace("-", "_").replace(".", "_")
     return f"{python}-{abi}-{platform}"
+
+
+def _python_import_lib() -> Path:
+    """Locate CPython's Windows import library for linking native extensions."""
+    version = sys.version_info
+    suffix = "t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""
+    name = f"python{version.major}{version.minor}{suffix}.lib"
+    for root in (sys.base_prefix, sys.prefix):
+        candidate = Path(root) / "libs" / name
+        if candidate.is_file():
+            return candidate
+    msg = f"CPython Windows import library not found: {name}"
+    raise FileNotFoundError(msg)
 
 
 def _compile_extension(root: Path, out: Path) -> tuple[Path, str]:
     """Compile the C engine and CPython shim into a single extension module."""
     src_env = os.environ.get("LIBVT_NATIVE_SRC")
     src = Path(src_env).resolve() if src_env else (root / "native" / "engine").resolve()
-    cc = shlex.split(os.environ.get("CC", "gcc"))
     include = sysconfig.get_paths()["include"]
     ext_suffix = str(sysconfig.get_config_var("EXT_SUFFIX") or ".so")
-    obj_path = out / "vtengine.o"
     so_path = out / f"_vtengine{ext_suffix}"
 
+    if sys.platform == "win32":
+        cc = shlex.split(os.environ.get("CC", "clang"))
+        flags = (*_BASE_FLAGS, "-D_CRT_SECURE_NO_WARNINGS", "-D_WIN32_WINNT=0x0601")
+        obj_path = out / "vtengine.obj"
+        extra_compile: list[str] = []
+        extra_link = ["-shared", str(_python_import_lib())]
+    elif sys.platform == "darwin":
+        cc = shlex.split(os.environ.get("CC", "clang"))
+        archflags = shlex.split(os.environ.get("ARCHFLAGS", ""))
+        flags = (*_BASE_FLAGS, "-fPIC", *archflags)
+        obj_path = out / "vtengine.o"
+        extra_compile = []
+        extra_link = ["-bundle", "-undefined", "dynamic_lookup"]
+    else:
+        cc = shlex.split(os.environ.get("CC", "gcc"))
+        flags = (*_BASE_FLAGS, "-fPIC")
+        obj_path = out / "vtengine.o"
+        extra_compile = []
+        extra_link = ["-shared"]
+
     subprocess.run(
-        [*cc, *_CFLAGS, "-c", str(src / "vtengine.c"), "-o", str(obj_path)],
+        [
+            *cc,
+            *flags,
+            *extra_compile,
+            "-Wpedantic",
+            "-c",
+            str(src / "vtengine.c"),
+            "-o",
+            str(obj_path),
+        ],
         check=True,
     )
     subprocess.run(
         [
             *cc,
-            *_CFLAGS,
+            *flags,
             "-Wno-pedantic",
-            "-shared",
+            *extra_link,
             str(src / "_vtengine.c"),
             str(obj_path),
             f"-I{include}",
