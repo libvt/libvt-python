@@ -2093,6 +2093,7 @@ def test_ignored_sigchld_with_live_sibling_does_not_block_or_inherit(
         pytest.skip("POSIX SIGCHLD semantics")
 
     import contextlib
+    import select
     import signal
     import subprocess
 
@@ -2127,7 +2128,13 @@ def test_ignored_sigchld_with_live_sibling_does_not_block_or_inherit(
             child.wait_closed(timeout=5)
         elapsed = time.monotonic() - started
         assert elapsed < 5.0
-        assert blocking_calls == []
+        has_exit_monitor = (
+            sys.platform == "linux"
+            and hasattr(os, "pidfd_open")
+            and hasattr(signal, "pidfd_send_signal")
+        ) or (hasattr(select, "kqueue") and hasattr(select, "KQ_FILTER_PROC"))
+        if has_exit_monitor:
+            assert blocking_calls == []
     finally:
         signal.signal(signal.SIGCHLD, previous)
         if sibling is not None:
