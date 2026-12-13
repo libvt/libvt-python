@@ -358,6 +358,36 @@ def test_working_replica_has_its_own_revision_and_cell_rows() -> None:
     assert tuple(viewport) == current.grid
 
 
+@pytest.mark.parametrize(
+    ("scrollback", "output", "scrolled", "added", "evicted"),
+    [
+        (0, b"\r\nC", 1, 0, 0),
+        (1, b"\r\nC\r\nD", 2, 1, 1),
+        (2, b"\r\nC\x1b[3J", 1, 0, 1),
+    ],
+    ids=["disabled", "rotated", "cleared"],
+)
+def test_renderer_scroll_is_independent_of_retained_history(
+    scrollback: int, output: bytes, scrolled: int, added: int, evicted: int
+) -> None:
+    """Moving rows on screen and keeping rows in history are separate operations."""
+    term = vt.Terminal(rows=3, cols=5, config=vt.Config(scrollback=scrollback))
+    term.feed(b"past\r\none\r\nA\r\nB")
+    before = term.frame
+    term.feed(output)
+    delta = term.changes_since(before.revision)
+    assert not delta.full_repaint
+    assert (delta.history_added, delta.history_evicted) == (added, evicted)
+    assert (
+        delta.scroll_rows
+        == term.frame.scrolled_total - before.scrolled_total
+        == scrolled
+    )
+    replica = term.frame.row_changes_since(before)
+    if not replica.full_rebuild:
+        assert replica.scroll_rows == scrolled
+
+
 def test_row_replica_keeps_cursor_damage_separate_and_reports_evicted_history() -> None:
     """Cell replicas scroll retained rows or rebuild after unobservable history loss."""
     term = vt.Terminal(rows=2, cols=6, config=vt.Config(scrollback=1))

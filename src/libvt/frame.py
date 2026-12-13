@@ -893,6 +893,17 @@ def changes(old: Frame | None, new: Frame, revision: Revision | None) -> Changes
     )
 
 
+def _scroll_rows(old: Frame, new: Frame) -> int:
+    """Measure viewport movement independently of archive retention."""
+    if new.revision.view > 0:
+        # A scrolled-back view may stay anchored while the terminal advances.
+        first_id = new.grid[0].identity if new.grid else None
+        return next(
+            (i for i, row in enumerate(old.grid) if row.identity == first_id), 0
+        )
+    return min(new.rows, max(0, new._scrolled - old._scrolled))
+
+
 def _changed_rows(old: Frame, new: Frame) -> Changes:
     spans = []
     cursor_changed = old.cursor != new.cursor
@@ -926,7 +937,7 @@ def _changed_rows(old: Frame, new: Frame) -> Changes:
         old.revision,
         False,
         tuple(spans),
-        added,
+        _scroll_rows(old, new),
         added,
         evicted,
         cursor_changed,
@@ -1025,13 +1036,7 @@ def _row_changes(old: Frame | None, new: Frame) -> RowChanges:
     appended = new._scrolled - new._last_clear[1] if cleared else scrolled
     if new._archives and appended > len(new.history):
         return RowChanges(new, tuple(range(new.rows)), reason="history evicted")
-    scroll_rows = min(new.rows, max(0, scrolled))
-    if new.revision.view > 0:
-        # A scrolled-back view may stay anchored while the terminal advances.
-        first_id = new.grid[0].identity if new.grid else None
-        scroll_rows = next(
-            (i for i, row in enumerate(old.grid) if row.identity == first_id), 0
-        )
+    scroll_rows = _scroll_rows(old, new)
     retained = 0
     if new.history and not cleared:
         first_id = new.history[0].identity
