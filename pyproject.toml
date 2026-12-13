@@ -273,6 +273,7 @@ convention = "numpy"
 [tool.pytest.ini_options]
 addopts = ["--tb=short", "--strict-markers", "-p", "no:sphinx", "-m", "not slow"]
 testpaths = ["tests", "README.md", "docs"]
+norecursedirs = [".*", "build", "dist", "*.egg", ".venv", "venv", "docs/_build"]
 xfail_strict = true
 markers = [
   "slow: builds docs or packages, or tests examples and plugins in fresh processes",

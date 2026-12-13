@@ -42,12 +42,11 @@ jobs:
       - name: Tests (pytest)
         if: matrix.python-version != '3.14'
         run: uv run pytest
-      - name: Tests + Branch Coverage (coverage run -m pytest)
+      - name: Tests + Branch Coverage (pytest --cov)
         if: matrix.python-version == '3.14'
         run: |
-          uv run python -m coverage run --branch --source=libvt -m pytest -m ""
-          uv run python -m coverage combine
-          uv run python -m coverage report
+          uv run pytest -n auto --cov=libvt --cov-branch --cov-report=term-missing:skip-covered
+          uv run pytest -n auto -m slow
 
   test-macos:
     runs-on: macos-latest
