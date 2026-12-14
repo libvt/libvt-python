@@ -447,7 +447,15 @@ def test_recipe_sources_and_displayed_return_types(
         )
         before_player = one(article, "[data-vt-recipe]").find_all_previous("a")
         assert any(
-            "download" in a.get_attribute_list("class") for a in before_player
+            "download" in a.get_attribute_list("class")
+            or (
+                "vt-recipe-meta__link" in a.get_attribute_list("class")
+                and attribute(a, "href", "").startswith(
+                    "https://github.com/libvt/libvt-python/blob/master/"
+                )
+                and attribute(a, "href", "").endswith((".py", ".vt-example.json"))
+            )
+            for a in before_player
         ), recipe["id"]
         assert any(
             attribute(a, "href", "").partition("#")[2].startswith("libvt.")
@@ -489,10 +497,22 @@ def test_recipe_sources_and_displayed_return_types(
                 assert article.select_one(
                     f'#step-by-step-walkthrough a[href$="#{qualified}"]'
                 )
-                download = attribute(one(article, "a.download"), "href")
-                source = (reference_site / recipe["pageUrl"] / download).read_text(
-                    encoding="utf-8"
-                )
+                download_link = article.select_one("a.download")
+                if download_link is not None:
+                    download = attribute(download_link, "href")
+                    source = (reference_site / recipe["pageUrl"] / download).read_text(
+                        encoding="utf-8"
+                    )
+                else:
+                    source_href = attribute(
+                        one(article, "a.vt-recipe-meta__link"), "href"
+                    )
+                    prefix = "https://github.com/libvt/libvt-python/blob/master/"
+                    assert source_href.startswith(prefix), source_href
+                    repo_root = Path(__file__).resolve().parents[1]
+                    source = (repo_root / source_href.removeprefix(prefix)).read_text(
+                        encoding="utf-8"
+                    )
                 assert f'returns="{step["returnType"]}"' in source
 
 
@@ -1025,3 +1045,22 @@ def test_api_sidebar_depth_and_operation_breadcrumbs(reference_site: Path) -> No
     assert current.get_text(strip=True) == "Terminal"
     article_text = one(tree, "article").get_text(" ", strip=True)
     assert "API Reference / Core / Terminal / Terminal" in article_text
+
+
+def test_sidebar_brand_shows_version_and_history_renders_changes(
+    reference_site: Path,
+) -> None:
+    """Sidebar brand displays the package version and history renders CHANGES."""
+    import libvt
+
+    home = BeautifulSoup((reference_site / "index.html").read_bytes(), "html.parser")
+    brand = one(home, ".sidebar-brand-text")
+    assert brand.get_text(strip=True) == f"libvt {libvt.__version__} documentation"
+
+    history_page = BeautifulSoup(
+        (reference_site / "history/index.html").read_bytes(), "html.parser"
+    )
+    history_text = one(history_page, "article").get_text(" ", strip=True)
+    assert f"libvt {libvt.__version__}" in history_text
+    assert "libvt 0.0.1a8" in history_text
+    assert "complete CHANGES file" not in history_text

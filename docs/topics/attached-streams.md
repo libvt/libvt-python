@@ -1,3 +1,5 @@
+(topics-sync-and-asyncio)=
+
 # Attach asyncio streams
 
 {py:func}`~libvt.aio.attach` feeds a caller's reader into an emulator. The

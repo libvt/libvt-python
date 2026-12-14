@@ -1,3 +1,5 @@
+(tmux-row-bookmarks)=
+
 # Follow live tmux pane output
 
 {py:func}`~libvt.contrib.tmux.connect` attaches a control client to a named

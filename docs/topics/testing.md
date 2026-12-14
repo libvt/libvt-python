@@ -1,3 +1,5 @@
+(topics-testing)=
+
 # Test a terminal screen
 
 {py:func}`~libvt.testing.assert_screen` compares physical rows.

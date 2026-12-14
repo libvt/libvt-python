@@ -1,3 +1,5 @@
+(topics-snapshots)=
+
 # Store a styled snapshot
 
 Install `libvt[syrupy]` and request the

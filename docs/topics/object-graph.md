@@ -1,3 +1,5 @@
+(topics-architecture)=
+
 # Terminal objects and their owners
 
 Start with {py:class}`~libvt.terminal.Terminal` for recorded bytes or

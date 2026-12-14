@@ -27,7 +27,7 @@ what was asked for.
 | `docs/` | MyST Markdown site with topic guides, generated API pages and project documentation |
 | `scripts/` | Unicode table generator (`generate_ucd.py`) and VT throughput benchmarks (`bench_vt.py`, `benchmark.py`) |
 | `README.md` | Executable quickstart checked by `tests/_docs_codeblocks.py` |
-| `CHANGES` | The changelog, downloadable from the history page |
+| `CHANGES` | The changelog, rendered as the history page |
 | `MIGRATION` | Deprecation and migration notes |
 | `conftest.py` | `pytest_collect_file` hook for Markdown code blocks in `README.md` and `docs/` |
 

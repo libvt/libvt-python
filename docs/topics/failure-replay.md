@@ -1,3 +1,5 @@
+(replaying-pytest-failures)=
+
 # Replay a failed pytest assertion
 
 The {download}`failing prompt example <../../examples/replay_prompt.py>`

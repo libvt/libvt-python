@@ -5,21 +5,27 @@ from __future__ import annotations
 import os
 import pathlib
 import sys
-from importlib import metadata
 
-from gp_sphinx.config import merge_sphinx_config
+from gp_sphinx.config import make_linkcode_resolve, merge_sphinx_config
 from gp_sphinx.defaults import DEFAULT_SPHINX_FONT_PRELOAD
 
 root = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root))
+sys.path.insert(0, str(root / "src"))
 
-# A local preview has no public canonical address.
-site_url = os.environ.get("LIBVT_DOCS_URL")
+import libvt  # noqa: E402
+
+site_url = os.environ.get("LIBVT_DOCS_URL", "https://libvt.git-pull.com")
+github_url = "https://github.com/libvt/libvt-python"
+
 conf = merge_sphinx_config(
     project="libvt",
-    version=metadata.version("libvt"),
+    version=libvt.__version__,
     copyright="Tony Narlock and libvt contributors",
+    source_repository=f"{github_url}/",
+    source_branch="master",
     docs_url=site_url,
+    linkcode_resolve=make_linkcode_resolve(libvt, github_url, src_dir="src"),
     intersphinx_mapping={
         "pytest": (
             "https://docs.pytest.org/en/stable/",
@@ -37,10 +43,9 @@ conf = merge_sphinx_config(
         "docs._ext.vt_player",
         "docs._ext.vt_examples",
     ],
-    remove_extensions=[] if site_url else ["sphinx_gp_opengraph", "sphinx_gp_sitemap"],
-    theme_options={"footer_icons": []},
-    html_title="libvt",
     html_favicon="_static/brand/favicon.ico",
+    ogp_image="_static/brand/opengraph-light.png",
+    ogp_image_alt="libvt for Python",
     html_css_files=[
         "css/libvt.css",
         "css/vt-player.css",
@@ -82,6 +87,10 @@ conf = merge_sphinx_config(
     autodoc_typehints_format="short",
     autodoc_preserve_defaults=True,
 )
+conf["html_context"] = {
+    **conf.get("html_context", {}),
+    "brand_twitter_image": f"{site_url.rstrip('/')}/_static/brand/twitter-light.png",
+}
 conf["source_suffix"] = {".md": "markdown"}
 conf["autodoc_default_options"] = {"member-order": "bysource"}
 globals().update(conf)

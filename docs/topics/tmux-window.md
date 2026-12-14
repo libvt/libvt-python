@@ -1,3 +1,5 @@
+(topics-tmux-screens)=
+
 # Compose a tmux window
 
 {py:func}`~libvt.contrib.tmux.compose` combines pane frames using window-local

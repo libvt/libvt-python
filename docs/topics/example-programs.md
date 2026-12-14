@@ -1,3 +1,5 @@
+(topics-interactive-game)=
+
 # Run the game tour and tmux sample
 
 The examples ship in the source distribution. Each command operates on a

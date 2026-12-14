@@ -412,7 +412,7 @@ output, and exit status for Enter, Escape, and Ctrl-C.
 #### Document lazy root imports and module boundaries
 
 {ref}`topics-architecture` documents PEP 562 lazy root resolution on
-{doc}`api/libvt`, showing which root attributes load {mod}`libvt.terminal`
+{doc}`api/index`, showing which root attributes load {mod}`libvt.terminal`
 versus grid, snapshot, and screen modules. It also covers cold `pytest11`
 discovery for {mod}`libvt.pytest_plugin` and {mod}`libvt.contrib.syrupy`,
 `asyncio` and `pty` loading in {mod}`libvt.aio`, and module boundaries across
@@ -729,12 +729,12 @@ against the palette in its committed snapshot.
 
 #### Request Kitty key events with their associated text (#176)
 
-The {doc}`/topics/protocols-and-input` guide shows how to request a key
+The {doc}`topics/input` guide shows how to request a key
 press with its generated text and report its release.
 
 #### Choose mouse coordinates and wheel reports (#177)
 
-The {doc}`/topics/protocols-and-input` guide shows classic coordinate
+The {doc}`topics/input` guide shows classic coordinate
 limits, SGR cell and pixel coordinates, and wheel presses.
 
 ### Development
@@ -1025,7 +1025,7 @@ holds {attr}`Snapshot.appearance <libvt.snapshot.Snapshot.appearance>` across
 `?2026` redraws, adds stateful `XTSMGRAPHICS`, `XTSAVE`/`XTRESTORE`, Kitty
 alternate-key and associated-text encoding, and bidirectional
 {class}`~libvt.aio.AsyncSession` writes, and certifies `PyPy 3.12` in CI. See
-{doc}`topics/protocols-and-input`, {doc}`topics/sync-and-asyncio`, and
+{doc}`topics/input`, {doc}`topics/attached-streams`, and
 {doc}`migration` for upgrade details.
 
 ### Breaking changes
@@ -1277,7 +1277,7 @@ deduplicating same-cell `OSC 133` + `OSC 633` emissions while backfilling exit
 codes; `633 ; E` into {class}`~libvt.events.ShellCommandReported`; and
 `633 ; P` into {class}`~libvt.events.WorkingDirectoryChanged` or
 {class}`~libvt.events.ShellPropertyChanged`). See
-{doc}`topics/protocols-and-input` for details.
+{doc}`topics/input` for details.
 
 #### East Asian Ambiguous width and alternate-screen `RIS` axes (#37)
 
@@ -1296,7 +1296,7 @@ bundles (`-N -T -F`). It also buffers outbound POSIX PTY writes above kernel
 `TTYHOG` limits, expires stalled `?2026` holds on `EOF` and close, retains
 `SIXEL` and Kitty graphics across `DECSTBM` scrolls and resize reflow, and
 isolates per-terminal {class}`~libvt.snapshot.SyncToken` watermarks. See
-{doc}`topics/protocols-and-input`, {doc}`topics/sync-and-asyncio`, and
+{doc}`topics/input`, {doc}`topics/attached-streams`, and
 {doc}`migration` for upgrade details.
 
 ### Breaking changes
@@ -1500,7 +1500,7 @@ passthrough framing while isolating UTF-8 `0x9C` and `U+009B` bytes from
 SHA-256-pinned Unicode 17.0.0 two-stage tables drive East Asian width and
 DEC `?2027` UAX #29 grapheme clustering across ZWJ emoji, Regional
 Indicator flag pairs, Indic conjuncts, Hangul jamo, and `VS15` / `VS16`
-emoji variation sequences. See {doc}`topics/architecture` for details.
+emoji variation sequences. See {doc}`topics/object-graph` for details.
 
 #### Synchronized output stepping, Rex `OSC 7501`, and host queries (#2)
 
@@ -1525,7 +1525,7 @@ renames ({class}`~libvt.events.WindowRenamed`), `DA1`/`DA2`, `DSR`,
 color-scheme queries. Configuration splits cleanly across {class}`~libvt.config.Profile`
 (including versioned {meth}`~libvt.config.Profile.tmux` phantom-column
 and resize compatibility profiles), {class}`~libvt.config.Policy`, and
-{class}`~libvt.config.Limits`. See {doc}`topics/protocols-and-input` for
+{class}`~libvt.config.Limits`. See {doc}`topics/input` for
 details.
 
 #### Mode-aware input encoding, `asyncio` PTY bridge, and pytest plugin (#2)
@@ -1546,7 +1546,7 @@ and `vt_pty` fixtures alongside {func}`~libvt.testing.assert_screen`,
 {func}`~libvt.testing.assert_screen_box`,
 {exc}`~libvt.exc.TerminalTimeoutError` stream diagnostics, and
 {class}`~libvt.recorder.FlightRecorder` ring buffers. See
-{doc}`topics/sync-and-asyncio` for details.
+{doc}`topics/attached-streams` for details.
 
 #### Incremental sync deltas, `tmux` capture reconstruction, and graphics (#13–#20)
 

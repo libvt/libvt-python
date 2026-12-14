@@ -1,3 +1,5 @@
+(topics-testing-fzf)=
+
 # Test a full-screen program
 
 Start the program on a pseudo-terminal, wait for the screen that shows it is
