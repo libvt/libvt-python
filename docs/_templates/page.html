@@ -1,6 +1,10 @@
 {% extends "!page.html" %}
 {%- block extrahead %}
   {{ super() }}
+  {%- if vt_reference_redirects is defined %}
+  <script type="application/json" id="vt-reference-destinations">{{ vt_reference_redirects|tojson }}</script>
+  <script defer src="{{ pathto('_static/js/published-frame-reference.js', 1) }}"></script>
+  {%- endif %}
   <link rel="manifest" href="{{ pathto('manifest.json', 1) }}">
   <link rel="icon" type="image/svg+xml" sizes="any" href="{{ pathto('_static/brand/logo.svg', 1) }}">
   <link rel="icon" type="image/png" sizes="32x32" href="{{ pathto('_static/brand/logo-32.png', 1) }}">
@@ -12,7 +16,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{{ title|striptags|e }} | libvt">
-  <meta name="twitter:image" content="{{ brand_twitter_image|e }}">
+  <meta name="twitter:image" content="{{ brand_twitter_image|default(pathto('_static/brand/twitter-light.png', 1))|e }}">
   <meta name="twitter:image:alt" content="libvt for Python">
 {% endblock %}
 {%- block content -%}

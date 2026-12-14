@@ -1,0 +1,88 @@
+.vt-recipe-crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vt-recipe-crumbs li + li::before {
+  content: "/" / "";
+  margin-inline-end: 0.35rem;
+}
+
+.vt-recipe-crumbs a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+/* The same linked graph fits a wide article or a narrow portrait column. */
+.vt-object-graph {
+  container-type: inline-size;
+  margin-block: 1rem 1.5rem;
+}
+.vt-object-graph svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 48rem;
+  margin-inline: auto;
+  color: var(--color-foreground-primary);
+  font-family: var(--font-stack);
+}
+.vt-object-graph .vt-graph__portrait { display: none; }
+.vt-object-graph .vt-graph__edge {
+  fill: none;
+  stroke: var(--color-foreground-secondary);
+  stroke-width: 1.5;
+}
+.vt-object-graph .vt-graph__tip { fill: var(--color-foreground-secondary); }
+.vt-object-graph a:any-link { text-decoration: none; }
+.vt-object-graph a rect {
+  fill: var(--color-background-secondary);
+  stroke: var(--color-brand-primary);
+  stroke-width: 1.25;
+}
+.vt-object-graph a text {
+  fill: var(--color-brand-primary);
+  font: 600 15px var(--font-stack--monospace);
+}
+.vt-object-graph a .vt-graph__detail,
+.vt-object-graph .vt-graph__verb {
+  fill: var(--color-foreground-secondary);
+  font: 13px var(--font-stack);
+}
+.vt-object-graph a:focus-visible rect,
+.vt-object-graph a:hover rect { stroke-width: 3; }
+@container (max-width: 540px) {
+  .vt-object-graph .vt-graph__desktop { display: none; }
+  .vt-object-graph .vt-graph__portrait { display: block; max-width: 24rem; }
+}
+
+.libvt-search {
+  display: flex;
+  gap: 0.5rem;
+  max-inline-size: 36rem;
+}
+
+.libvt-search input,
+.libvt-search button {
+  box-sizing: border-box;
+  padding: 0.45em 0.65em;
+  border: 1px solid var(--color-foreground-muted);
+  border-radius: 0.25rem;
+  background: var(--color-background-primary);
+  color: var(--color-foreground-primary);
+  font: inherit;
+}
+
+.libvt-search input {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.libvt-search button {
+  cursor: pointer;
+}

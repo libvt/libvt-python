@@ -14,11 +14,13 @@ from __future__ import annotations
 import ast
 import functools
 import hashlib
+import inspect
 import json
 import os
 import pathlib
 import re
 import sys
+import tempfile
 import tomllib
 import types
 import typing as t
@@ -43,14 +45,14 @@ from docs._ext.vt_player_schema import (
     validate_example_payload_dict,
     validate_manifest_dict,
 )
+from libvt import frame as frame_module
 from libvt.codec import explain
-from libvt.snapshot import Snapshot
+from libvt.frame import Region
 from libvt.terminal import Terminal
-from libvt.views import RegionView
 
 REPO_ROOT: t.Final[pathlib.Path] = pathlib.Path(__file__).resolve().parents[2]
 EXAMPLES_ROOT: t.Final[pathlib.Path] = REPO_ROOT / "docs" / "examples"
-SRC_ROOT: t.Final[pathlib.Path] = REPO_ROOT / "src" / "libvt"
+SRC_ROOT: t.Final[pathlib.Path] = pathlib.Path(frame_module.__file__).resolve().parent
 CACHE_DIR: t.Final[pathlib.Path] = REPO_ROOT / "docs" / "_build" / ".vt_examples_cache"
 
 _HEADER_START = re.compile(r"^#\s*///\s*vt-example\s*$")
@@ -153,6 +155,29 @@ def _eval_expr_in_ns(
         return default
     code = compile(ast.Expression(body=node), "<vt-example-capture>", "eval")
     return eval(code, ns, ns)
+
+
+def _step_return_type(
+    node: ast.expr | None, ns: dict[str, object], *, origin: str
+) -> str:
+    """Read an explicit result label or the annotation of the recipe's callable."""
+    if not isinstance(node, (ast.Name, ast.Attribute)):
+        return str(_eval_literal_kw(node, default="None", origin=origin))
+    subject = _eval_expr_in_ns(node, ns)
+    if not callable(subject):
+        msg = (
+            f"{origin}: {ast.unparse(node)} must name a callable to document its return"
+        )
+        raise TypeError(msg)
+    annotation = inspect.signature(subject).return_annotation
+    if annotation is inspect.Signature.empty:
+        msg = f"{origin}: {ast.unparse(node)} has no return annotation"
+        raise ValueError(msg)
+    return (
+        annotation
+        if isinstance(annotation, str)
+        else inspect.formatannotation(annotation)
+    )
 
 
 def _extract_toml_header(text: str, *, origin: str) -> tuple[dict[str, object], int]:
@@ -438,7 +463,8 @@ def _synthesize_json_spec_python(
             )
             out_lines.append(f"term = libvt.Terminal(rows={rows}, cols={cols})")
             out_lines.append(
-                "# @capture: target=term, result={'rows': term.rows, 'cols': term.cols}"
+                "# @capture: target=term.frame, result={'rows': term.frame.rows, "
+                "'cols': term.frame.cols}"
             )
             out_lines.append("")
         elif action == "feed":
@@ -454,22 +480,24 @@ def _synthesize_json_spec_python(
             out_lines.append(f"{var_name} = {feed_bytes!r}")
             out_lines.append(f"term.feed({var_name})")
             inspect_raw = step.get("inspect")
-            cap_parts = ["target=term", f"trace={var_name}"]
+            cap_parts = ["target=term.frame", f"trace={var_name}"]
             if inspect_raw is not None:
                 if "style_cell" in step:
                     r_c = t.cast("list[int]", step["style_cell"])
-                    out_lines.append(f"cell_{idx} = term[{r_c[0]}, {r_c[1]}]")
+                    out_lines.append(f"cell_{idx} = term.frame[{r_c[0]}, {r_c[1]}]")
                     cap_parts.append(f"inspect={inspect_raw!r}")
                     cap_parts.append(
                         f"result={{'text': cell_{idx}.text, "
                         f"'fg': repr(cell_{idx}.style.fg), "
-                        f"'underline': cell_{idx}.style.underline.name}}"
+                        f"'underline': cell_{idx}.style.underline}}"
                     )
                 else:
                     cap_parts.append(f"inspect={inspect_raw!r}")
-                    cap_parts.append("result={'lines': [l for l in term.lines if l]}")
+                    cap_parts.append(
+                        "result={'lines': [l for l in term.frame.lines if l]}"
+                    )
             else:
-                cap_parts.append("result={'lines': [l for l in term.lines if l]}")
+                cap_parts.append("result={'lines': [l for l in term.frame.lines if l]}")
             out_lines.append(f"# @capture: {', '.join(cap_parts)}")
             out_lines.append("")
     return "\n".join(out_lines).rstrip() + "\n"
@@ -580,6 +608,10 @@ def _build_diff_view(
 ) -> dict[str, object]:
     before_tgt = _eval_expr_in_ns(cap.get("before"), ns, default=None)
     after_tgt = _eval_expr_in_ns(cap.get("after"), ns, default=target_obj)
+    if isinstance(before_tgt, Terminal):
+        before_tgt = before_tgt.frame
+    if isinstance(after_tgt, Terminal):
+        after_tgt = after_tgt.frame
     before_label = str(
         _eval_expr_in_ns(cap.get("before_label"), ns, default="Expected / Before")
     )
@@ -616,7 +648,7 @@ def _build_diff_view(
                 cols=before_tgt.cols,
             )
         )
-        if isinstance(before_tgt, (Terminal, Snapshot, RegionView))
+        if isinstance(before_tgt, Region)
         else None
     )
     after_view = (
@@ -628,7 +660,7 @@ def _build_diff_view(
                 cols=after_tgt.cols,
             )
         )
-        if isinstance(after_tgt, (Terminal, Snapshot, RegionView))
+        if isinstance(after_tgt, Region)
         else None
     )
     return {
@@ -1019,10 +1051,8 @@ def _execute_and_compile(
                     origin=origin,
                 )
             )
-            ret_type = str(
-                _eval_literal_kw(
-                    block.step_kw.get("returns"), default="None", origin=origin
-                )
+            ret_type = _step_return_type(
+                block.step_kw.get("returns"), ns, origin=origin
             )
             step_hints_list.append(_extract_step_symbol_hints(ns, call_sig))
 
@@ -1031,12 +1061,12 @@ def _execute_and_compile(
             vt_trace: tuple[tuple[str, str, str], ...] = ()
             if isinstance(trace_raw, (bytes, bytearray, memoryview)):
                 vt_trace = tuple(
-                    (tok.kind, tok.mnemonic, tok.summary)
+                    (tok.family, tok.mnemonic, tok.description)
                     for tok in explain(bytes(trace_raw))
                 )
             elif isinstance(trace_raw, str):
                 vt_trace = tuple(
-                    (tok.kind, tok.mnemonic, tok.summary)
+                    (tok.family, tok.mnemonic, tok.description)
                     for tok in explain(trace_raw.encode("utf-8"))
                 )
 
@@ -1047,7 +1077,9 @@ def _execute_and_compile(
             step_cols = int(
                 t.cast("int", _eval_expr_in_ns(cap.get("cols"), ns, default=cols))
             )
-            if isinstance(target_obj, (Terminal, Snapshot, RegionView)):
+            if isinstance(target_obj, Terminal):
+                target_obj = target_obj.frame
+            if isinstance(target_obj, Region):
                 step_rows, step_cols = target_obj.rows, target_obj.cols
 
             inspect_cells = _normalize_inspect_coords(
@@ -1059,7 +1091,7 @@ def _execute_and_compile(
             )
 
             frame = capture_terminal_frame(
-                t.cast("Terminal | Snapshot | RegionView | None", target_obj),
+                t.cast("Region | None", target_obj),
                 step=step_idx,
                 rows=step_rows,
                 cols=step_cols,
@@ -1191,18 +1223,19 @@ def _execute_and_compile(
 
 @functools.lru_cache(maxsize=1)
 def _inputs_fingerprint() -> str:
-    """Compute a fast fingerprint over compiler scripts and ``src/libvt``."""
+    """Fingerprint the compiler and the installed emulator."""
     h = hashlib.sha256()
     for path in (
         REPO_ROOT / "docs" / "_ext" / "vt_player_schema.py",
         REPO_ROOT / "docs" / "_ext" / "vt_player_runner.py",
+        REPO_ROOT / "docs" / "_ext" / "vt_player_graphics.py",
     ):
         if path.is_file():
             h.update(path.read_bytes())
     for py_file in sorted(SRC_ROOT.rglob("*.py")):
         st = py_file.stat()
         h.update(
-            f"{py_file.relative_to(REPO_ROOT)}:{st.st_mtime_ns}:{st.st_size}".encode()
+            f"{py_file.relative_to(SRC_ROOT)}:{st.st_mtime_ns}:{st.st_size}".encode()
         )
     return h.hexdigest()[:16]
 
@@ -1215,6 +1248,25 @@ def _cache_path(spec: ExampleSpec, variant: DemoVariant) -> pathlib.Path:
     h.update(json.dumps(variant.params, sort_keys=True).encode("utf-8"))
     cache_key = h.hexdigest()[:20]
     return CACHE_DIR / f"{spec.id}--{variant.id}.{cache_key}.json"
+
+
+def _cache_item(path: pathlib.Path, compiled: CompiledVariant) -> None:
+    """Publish a complete JSON file when builders share an example cache."""
+    data = json.dumps(
+        {
+            "digest8": compiled.digest8,
+            "rel_url": compiled.rel_url,
+            "payload": compiled.payload,
+            "stepHints": list(compiled.step_hints),
+        },
+        separators=(",", ":"),
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+        staged = pathlib.Path(staging) / path.name
+        staged.write_text(data, encoding="utf-8")
+        if not path.is_file():
+            staged.replace(path)
 
 
 def compile_store_item(
@@ -1244,19 +1296,7 @@ def compile_store_item(
 
     compiled = _execute_and_compile(spec, variant)
     if cache_file is not None:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(
-            json.dumps(
-                {
-                    "digest8": compiled.digest8,
-                    "rel_url": compiled.rel_url,
-                    "payload": compiled.payload,
-                    "stepHints": list(compiled.step_hints),
-                },
-                separators=(",", ":"),
-            ),
-            encoding="utf-8",
-        )
+        _cache_item(cache_file, compiled)
     return CompiledStoreItem(
         spec=spec,
         variant=variant,
@@ -1278,19 +1318,7 @@ def compile_variant(
     if use_cache and spec.deterministic:
         cache_file = _cache_path(spec, variant)
         if not cache_file.is_file():
-            CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            cache_file.write_text(
-                json.dumps(
-                    {
-                        "digest8": compiled.digest8,
-                        "rel_url": compiled.rel_url,
-                        "payload": compiled.payload,
-                        "stepHints": list(compiled.step_hints),
-                    },
-                    separators=(",", ":"),
-                ),
-                encoding="utf-8",
-            )
+            _cache_item(cache_file, compiled)
     return compiled
 
 

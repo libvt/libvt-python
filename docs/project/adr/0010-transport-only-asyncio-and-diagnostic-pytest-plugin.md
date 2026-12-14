@@ -2,6 +2,9 @@
 
 # ADR 0010: Transport-only asyncio/PTY adapters and diagnostic pytest plugin
 
+This historical record describes the original API. See the
+{doc}`migration guide </migration>` for current names and behavior.
+
 ## Status
 
 Accepted. 2026-11-21.

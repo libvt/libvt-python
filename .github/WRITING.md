@@ -50,7 +50,7 @@ what actually happens rather than that something is "supported".
 ## Who you are writing for
 
 The default reader writes Python and feeds terminal byte streams into
-libvt's high-level API — `Terminal`, `Screen`, `Snapshot`, `Cell`, and
+libvt's high-level API — `Session`, `Terminal`, `Frame`, `Row`, `Cell`, and
 `assert_screen()`. They are comfortable in Python and terminal output
 concepts, without needing to know libvt's internals: packed 64-bit row
 arrays, CSI subparameter bitmasks, or incremental UTF-8 decoder state.
@@ -140,87 +140,43 @@ Badges are few and load-bearing.
 
 ## Documented examples that run
 
-Examples in this repository are tests. This section is the contract for
-writing one the test suite executes, matching `pyproject.toml`'s
-`[tool.pytest.ini_options]`, root `conftest.py`, and
-`tests/_docs_codeblocks.py`.
+Write pages in `docs/` as MyST Markdown (`.md`). Sphinx parses them
+with `myst-parser`. Use Markdown headings, links and
+tables, MyST roles for cross-references and fenced directives for
+Sphinx features. Keep `{eval-rst}` blocks small. Autodoc emits
+reStructuredText that needs its own parser.
 
-**Three Markdown block forms execute under `pytest`:**
+Choose a fence that lets the reader run the example.
 
-1. **Doctest `python` fences** (`>>> ` prompts) in docstrings, `README.md`,
-   and `docs/**/*.md` run through `gp-libs`' docutils collector
-   (`--doctest-docutils-modules`, `-p no:doctest`) with `ELLIPSIS` and
-   `NORMALIZE_WHITESPACE` enabled globally.
-2. **Plain `python` fences** (no `>>> ` prompts) in `README.md` and
-   `docs/**/*.md` run through `conftest.py`'s `pytest_collect_file` hook
-   (`tests._docs_codeblocks`, marked `documentation`). Each block runs in
-   isolation with no implicit globals, so every plain `python` block must
-   include explicit imports. Blocks that define top-level `def test_*`,
-   `async def test_*`, or `class Test*` definitions without calling them
-   execute inside a temporary `pytest` run against the real
-   `libvt.pytest_plugin` fixtures (and blocks requesting `vt_snapshot` run
-   `--snapshot-update` followed by a deterministic match pass when `syrupy` is
-   active).
-3. **`console` fences and `{literalinclude}` directives** in `README.md`
-   and `docs/**/*.md` run through the same `documentation` collector.
-   Runnable commands (`python -m libvt`, `printf ... | python -m libvt`,
-   `examples/`, read-only `scripts/`, and explicit non-recursive `pytest`
-   targets under `tests/` or `examples/`) execute with `$HOME`, `XDG_*`,
-   and `TMPDIR` redirected into a temporary directory; expected output
-   lines beneath a runnable `$ ` command are compared against UTF-8 stdout.
-   Network- or environment-mutating blocks (package installs,
-   `docs/project/releasing.md` git templates, interactive TUI loops, and
-   optional external-tool invocations) are classified non-runnable, reject
-   trailing lines, and run static checks. Any unclassified shell or
-   `console` fence fails `pytest`.
+- **`{doctest}`** for sessions with `>>>` prompts on a Sphinx page.
+  Include the expected output and all imports. Sphinx runs these blocks
+  through `tests/test_docs_doctest.py`. The API tests
+  also run examples from the rendered page in a fresh namespace.
+- **`python`** for scripts and pytest examples in `README.md` and the
+  published guides. `tests/_docs_codeblocks.py` runs each block in
+  isolation. A block defining tests runs in a fresh pytest process with
+  the installed fixtures. A `vt_snapshot` test saves the snapshot and
+  then checks it in a second run.
+- **`console`** for commands at a `$ ` prompt. The collector runs CLI
+  examples, selected companions, read-only scripts and pytest commands
+  with explicit file targets under a temporary home directory. Put the
+  expected output below the command. The collector checks it against
+  UTF-8 stdout. It checks install commands, interactive applications and
+  optional tools separately. Omit output from commands that receive
+  only static checks. An unclassified shell command fails the test.
+- **`{literalinclude}`** for a file the reader can run. The collector
+  checks the path and slice markers and parses Python sources.
 
-**The fence tag is `python`** for executable Python snippets or doctests
-and `console` for shell commands at a `$ ` prompt. Use
-`uv run pytest -m documentation` to run only the Markdown code-block and
-`{literalinclude}` checks, or target a single page such as
-`uv run pytest README.md`.
+Keep every example self-contained. Show all setup the reader needs.
+The default suite runs on Linux, macOS, Windows and PyPy. Use fixtures
+or explicit platform guards for platform-specific behavior. Never use
+`# doctest: +SKIP` or downgrade a failing example to an unexecuted block.
+Fix the example or the code.
 
-**Where examples run.** `testpaths` lists `src/libvt`, `tests`, `docs`,
-and `README.md`. The docs code-block collector lives in
-`tests/_docs_codeblocks.py` (included in sdists, excluded from built wheels
-and `pytest11` entry points). Every `python` fence in `MIGRATION` is
-classified as a historical `# Before` / `# After` block and checked in
-`tests/test_docs_codeblocks.py`.
-
-**`# doctest: +SKIP` is not permitted.** Use fixtures or explicit platform
-guards instead.
-
-**Do not downgrade an example to an unexecuted block to make it pass.**
-If an example fails, fix the example or fix the code.
-
-**The `doctest_namespace` fixtures.** Root `conftest.py`'s
-`_seed_doctest_namespace` autouse fixture populates `doctest_namespace` for
-`>>> ` doctests only (`libvt`, `Terminal`, `AnsiColor`, `assert_screen`,
-`assert_screen_box`, and `vt_*` fixtures). Plain `python` blocks never
-receive `doctest_namespace`; standalone doctest blocks on `README.md`,
-`docs/quickstart.md`, and testing/snapshot/API pages also verify explicit
-imports in `tests/test_libvt.py`.
-
-**Cross-platform examples.** `pytest` executes `README.md` and `docs/`
-blocks on Linux, macOS, Windows, and PyPy in CI. Keep documentation
-examples portable across those targets (for example, guard POSIX-only
-`open_pty()` calls or drive `AsyncTerminalStream` with an in-memory
-`asyncio.StreamReader`).
-
-**`# doctest: +HIDE`.** A `gp-libs` extension flag for `>>> ` doctests: the
-line still runs and its output is verified, while Sphinx omits that line
-from rendered HTML. Use plain `python` fences instead of `# doctest: +HIDE`
-shims for copy-pasteable `pytest` examples.
-
-```python
->>> term = Terminal(rows=2, cols=20)  # doctest: +HIDE
->>> term.feed(b"ready")  # doctest: +HIDE
-```
-
-**Every code block on a `docs/` page is independent.** Blocks do not share
-state: doctests receive a fresh copy of `doctest_namespace`, and plain
-`python` blocks run in a fresh empty namespace. Write every block
-self-contained.
+Edit the examples in `docs/_ext/reference_examples/` to update generated
+API pages. Run `uv run pytest -m documentation` for the Markdown checks
+and `uv run pytest -m slow` for the Sphinx builds. See
+[CONTRIBUTING.md](CONTRIBUTING.md#documentation) for preview commands.
 
 **Docstring examples** use the NumPy `Examples` section:
 
@@ -260,13 +216,10 @@ rather than guessing the form. `just build-docs` catches a broken
 cross-reference; the doctests do not, so build the docs before you
 commit.
 
-`docs/topics/sync-and-asyncio.md` is the worked example: a concrete
-contract up front (`term.committed` retains the previous frame while
-`term.snapshot()` exposes live changes), independent self-contained
-doctests, separate headings for waiting, write queues, resizing, and
-cleanup, explicit platform and thread-ownership boundaries, and `{class}`
-/ `{meth}` / `{func}` cross-references on first mention. Read it before
-reshaping another page.
+`docs/topics/publications.md` is a worked example. It states the
+observation contract up front, shows a synchronized repaint in an
+independent doctest and links each operation to its API entry. Read it
+before reshaping another page.
 
 ## The changelog
 
@@ -735,6 +688,22 @@ comment is judged by it. Preserve exact counts, dates, and SHAs that
 serve as evidence in benchmark results, release notes, stack traces, or
 lockfiles — that evidence is immune to the brittle-references rule
 above.
+
+### Interface copy and controls
+
+Read the screen with a task in hand. Keep labels that help the reader
+choose a destination, operate a control, distinguish two states or recover
+from an error. Remove a heading's decorative prefix, a hint that repeats
+a button, build trivia on a task page and slogans. Use plain text for
+actions. Emoji and terminal colors belong in the output when they are
+part of the example.
+
+Use the project's existing theme. Give motion, gradients, blur, borders
+and shadows a visible job. Check what changes when the effect is removed.
+On an index, a card should lead somewhere distinct. A second card around
+the first adds another boundary to read. For a status badge, show the
+event or data that changes it. A playback position, synchronized redraw
+and connection failure can each change what a reader does.
 
 ### Durable source links
 

@@ -12,10 +12,14 @@ changing source. [Contribution commands](.github/CONTRIBUTING.md) ·
 
 ## 1. Layer and API fit
 
+Use the [project constitution](CONSTITUTION.md) to assess a design tradeoff.
+Record how the change affects a caller, with a runnable example or counterexample.
+Judge its fit with the shared values separately from fidelity to this design's packet.
+
 Before writing a plan, read the [public API](docs/project/public-api.md),
 the documented examples and real callers. Trace the request through
-`Terminal`, `Screen`, `Snapshot`, `RegionView`, `RowView`,
-`Formatter`, `render`, `aio` and `testing` as applicable. Check
+`Session`, `Terminal`, `Frame`, `Region`, `Row`, `Cell`,
+`render`, `aio` and `testing` as applicable. Check
 both the direct entry point and every sibling that exposes the same
 behavior. Record the names of the callers and the shared invariant.
 
@@ -32,16 +36,16 @@ architecture](docs/project/adr/0002-sans-io-layers-profiles-and-closed-events.md
 | Layer | Owns |
 | --- | --- |
 | Parser (`parser`) | Byte grammar, VT500 transitions, decoded control parameters and dispatch to a sink. Parsing is independent of display state and I/O. |
-| Grid (`_grid`, `screen`, `_ucd`) | Stored cells, width and grapheme boundaries, wraps, scrollback, reflow and rectangular views over the grid. |
-| Terminal and presentation (`terminal`, `modes`, `style`, `config`, `profiles`) | Terminal effects, modes, replies, events and committed frames. `Snapshot` exposes captured state. `Formatter` and `render` present it. |
+| Grid (`grid`, `frame`, `unicode`) | Stored cells, width and grapheme boundaries, wraps, scrollback, reflow and rectangular views over the grid. |
+| Terminal and presentation (`terminal`, `modes`, `style`, `config`, `profiles`) | Terminal effects, modes, replies, events and published frames. `Frame` exposes captured state. `_paint` and `render` present it. |
 | Input (`input`) | Encodes host input using the terminal modes. |
-| Transport (`aio`) | Moves bytes, drains replies, and owns stream and POSIX PTY lifetime, cancellation and backpressure. |
+| Transport (`session`, `aio`, `backends`) | Moves bytes, drains replies and owns stream, PTY and ConPTY lifetime, cancellation and backpressure. |
 | tmux integration (`contrib/tmux`) | Capture decoding, pane and window composition, and tmux control-mode state. |
-| Diagnostics and adapters (`testing`, `pytest_plugin`, `contrib/syrupy`) | `testing` compares one frame at a time. The pytest plugin owns fixtures. The Syrupy adapter owns containers and `.ambr` syntax. |
+| Diagnostics and adapters (`testing`, `contrib/pytest`, `contrib/syrupy`) | `testing` compares one frame at a time. The pytest plugin owns fixtures. The Syrupy adapter owns containers and `.ambr` syntax. |
 
 ### Reject these workarounds
 
-- Test-only watermarks or slots on `Screen` or `Snapshot`. Fix the
+- Test-only watermarks or slots on `Terminal` or `Frame`. Fix the
   stored cell or wrap invariant when it is wrong.
 - Rebuilding a viewport by splicing scrollback, guessing wraps or indents,
   or applying prose whitespace rules to a cell grid. Let callers set
@@ -57,6 +61,23 @@ architecture](docs/project/adr/0002-sans-io-layers-profiles-and-closed-events.md
   on `Profile` when evidence shows a genuine host difference.
 - Dual shims that keep the same public flaw at two entry points. Route
   through the shared owner and test the callers that depend on it.
+
+### Review the interface and its implementation
+
+Give a second reader a concrete task and the built page, CLI or companion.
+Have them follow the task and try it once with the disputed decoration,
+copy or helper removed. Record the route or symbol, what changed for the
+reader or caller, and the smallest fix. Use the
+[interface guidance](.github/WRITING.md#interface-copy-and-controls)
+when judging labels, status, motion and grouping.
+
+For a wrapper, option or abstraction, identify a caller and the behavior
+the extra layer owns. Exercise the simpler alternative against the same
+caller. Keep routing, resource ownership, compatibility and protocol
+invariants when they do real work. Explain such a constraint once at its
+owner. Delete comments that only read the next line aloud.
+An enum or terminal transcript can legitimately contain words such as
+`ACTIVE`. Inspect where a string appears before treating it as UI copy.
 
 ## 2. Terminal specification and reference parity
 

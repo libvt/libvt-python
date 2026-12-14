@@ -69,16 +69,17 @@ async def _main() -> None:
             assert not session.eof
 
             async def wait_for_held_tail() -> None:
-                while session.terminal.text != "head\ntail":
+                while session.terminal.working_frame().text != "head\ntail":
                     await asyncio.sleep(0.005)
 
             await asyncio.wait_for(wait_for_held_tail(), 2)
-            frozen = session.terminal.committed
+            frozen = session.terminal.frame
             assert frozen.display_lines == (
                 "head        ",
                 "            ",
                 "            ",
             )
+            assert frozen.cursor is not None, "the held frame reports a cursor"
             assert (frozen.cursor.row, frozen.cursor.col) == (1, 0)
             if finish == "natural":
                 release.touch()
@@ -97,11 +98,12 @@ async def _main() -> None:
     expected_exit = {"natural": 0, "abort": -signal.SIGTERM, "cancel": -signal.SIGKILL}
     worker_status = os.waitstatus_to_exitcode(status)
     assert worker_status == expected_exit[finish], worker_status
-    final = session.terminal.committed
+    final = session.terminal.frame
     last_line, column = (
         ("tail-DONE   ", 9) if finish == "natural" else ("tail        ", 4)
     )
     assert final.display_lines == ("head        ", last_line, "            ")
+    assert final.cursor is not None, "the final frame reports a cursor"
     assert (final.cursor.row, final.cursor.col) == (1, column)
     assert frozen.display_lines[1] == "            "
     assert session.process.returncode == 17

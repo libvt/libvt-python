@@ -19,12 +19,9 @@ import dataclasses
 import typing as t
 from dataclasses import dataclass
 
-from libvt._ucd import WidthRole
-from libvt.modes import Mode
-from libvt.snapshot import Snapshot
-from libvt.style import AnsiColor, Color, RgbColor, Style, UnderlineStyle
-from libvt.terminal import Terminal
-from libvt.views import RegionView
+from libvt.frame import Frame, Region
+from libvt.modes import DecMode
+from libvt.style import AnsiColor, Color, Style
 
 SCHEMA_VERSION: t.Final[int] = 1
 _JSON_SCHEMA_DRAFT: t.Final[str] = "https://json-schema.org/draft/2020-12/schema"
@@ -264,8 +261,8 @@ def color_to_css(color: Color) -> str | None:
     """Resolve a ``libvt`` color to a CSS hex/rgb string."""
     if color is None:
         return None
-    if isinstance(color, RgbColor):
-        return f"rgb({color.r}, {color.g}, {color.b})"
+    if isinstance(color, tuple):
+        return f"rgb({color[0]}, {color[1]}, {color[2]})"
     idx = int(color) if isinstance(color, AnsiColor) else color.index
     if idx < 16:
         return _ANSI_16_CSS[idx]
@@ -297,10 +294,11 @@ def cell_style_css(style: Style) -> tuple[str, tuple[str, ...]]:
         classes.append("is-dim")
     if style.italic:
         classes.append("is-italic")
-    if style.strikethrough:
+    if style.strike:
         classes.append("is-strike")
-    if style.underline != UnderlineStyle.NONE:
-        classes.append(f"is-ul-{style.underline.name.lower()}")
+    if style.underline in range(1, 6):
+        variant = ("single", "double", "curly", "dotted", "dashed")[style.underline - 1]
+        classes.append(f"is-ul-{variant}")
         ul_color = color_to_css(style.underline_color)
         if ul_color is not None:
             decls.append(f"text-decoration-color:{ul_color}")
@@ -309,7 +307,7 @@ def cell_style_css(style: Style) -> tuple[str, tuple[str, ...]]:
 
 
 def capture_terminal_frame(
-    target: Terminal | Snapshot | RegionView | None,
+    target: Region | None,
     *,
     step: int,
     rows: int,
@@ -336,22 +334,15 @@ def capture_terminal_frame(
             graphics=graphics,
         )
 
-    if isinstance(target, RegionView):
-        cursor_row, cursor_col, cursor_visible, sync_active = (0, 0, False, False)
-    else:
-        cur = target.cursor
-        cursor_row, cursor_col, cursor_visible = cur.row, cur.col, cur.visible
-        sync_active = (
-            Mode.SYNCHRONIZED_OUTPUT in target.modes
-            if isinstance(target, Snapshot)
-            else target.modes.is_set(Mode.SYNCHRONIZED_OUTPUT)
-        )
+    cursor_row, cursor_col = target.cursor.position if target.cursor else (0, 0)
+    cursor_visible = bool(target.cursor and target.cursor.visible)
+    sync_active = isinstance(target, Frame) and DecMode.SYNC_OUTPUT in target.modes
     grid: list[tuple[RenderedCell, ...]] = []
     for r in range(target.rows):
         row_cells: list[RenderedCell] = []
         for c in range(target.cols):
             cell = target[r, c]
-            if cell.width_role == WidthRole.SPACER_TAIL:
+            if cell.role == "continuation":
                 continue
             style_css, classes = cell_style_css(cell.style)
             span = 2 if cell.width == 2 else 1

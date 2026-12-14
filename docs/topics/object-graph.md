@@ -1,0 +1,107 @@
+# Terminal objects and their owners
+
+Start with {py:class}`~libvt.terminal.Terminal` for recorded bytes or
+{py:class}`~libvt.session.Process` for an interactive child. The terminal
+publishes an immutable {py:class}`~libvt.frame.Frame`. A process exposes its
+terminal’s latest publication. Select any object in the diagrams to open its
+Python signature or working companion.
+
+## From bytes to a cell
+
+{py:meth}`~libvt.terminal.Terminal.feed` updates the emulator. Read
+{py:attr}`~libvt.terminal.Terminal.frame` to inspect its latest publication.
+With one integer index a frame returns a row. Index that row by display column
+to read a cell and its {py:class}`~libvt.style.Style`.
+
+:::{container} vt-object-graph
+:name: read-a-frame
+
+* {py:class}`~libvt.terminal.Terminal`
+* {py:class}`~libvt.frame.Frame`
+* {py:class}`~libvt.frame.Row`
+* {py:class}`~libvt.frame.Cell`
+:::
+
+```{doctest}
+>>> from libvt import Terminal
+>>> term = Terminal(rows=1, cols=5)
+>>> term.feed(b"OK")
+>>> row = term.frame[0]
+>>> row[1].text
+'K'
+```
+
+## Who owns I/O, parsing and observation?
+
+{py:func}`spawn <libvt.session.spawn>` opens a {py:class}`~libvt.session.Process`,
+which owns a private {py:class}`~libvt.terminal.Terminal` behind
+{py:attr}`~libvt.session.Session.frame`. Keeping the mutable emulator private
+preserves a single writer so transport reads, ordered recording, and replies do
+not race outside the session lock.
+
+* {py:class}`~libvt.session.Process` and {py:class}`~libvt.aio.AsyncProcess`
+  expose {py:attr}`~libvt.frame.FrameSource.frame` (`child.frame[row, col]`)
+  directly without exposing a public `.terminal` attribute.
+* {py:func}`aio.open_pty <libvt.aio.open_pty>` returns a
+  {py:class}`~libvt.aio.PtySession`, whose
+  {py:attr}`~libvt.aio.PtySession.terminal` property exposes a narrow
+  {py:class}`~libvt.frame.FrameSource` view ({py:class}`~libvt.aio.PtyTerminal`)
+  for `working_frame()` and `drain_events()`; `session.frame` and
+  `session.terminal.frame` read the same latest publication.
+* Standalone {py:class}`~libvt.terminal.Terminal` leaves ownership with the
+  caller, which feeds bytes and collects replies with
+  {py:meth}`~libvt.terminal.Terminal.take_replies`.
+
+| Access path | Published frame | Emulator owner |
+| --- | --- | --- |
+| `Terminal(rows, cols)` | `term.frame[0, 0]` | Caller feeds bytes |
+| `spawn(...)` -> `Process` | `child.frame[0, 0]` | `Session` lock (private `_term`) |
+| `aio.spawn(...)` -> `AsyncProcess` | `child.frame[0, 0]` | Wrapped `Process` lock |
+| `aio.open_pty(...)` -> `PtySession` | `session.frame[0, 0]` (`session.terminal` read view) | Owned `Process` lock |
+
+:::{container} vt-object-graph
+:name: runtime-owners
+
+* {py:class}`~libvt.aio.AsyncProcess`
+* {py:class}`~libvt.session.Process`
+* {py:class}`~libvt.terminal.Terminal`
+* {py:class}`~libvt.parser.Parser`
+* {py:class}`~libvt.frame.Frame`
+* {py:class}`~libvt.observation.Observer`
+* {py:class}`~libvt.observation.View`
+:::
+
+During a synchronized repaint {py:meth}`~libvt.terminal.Terminal.working_frame`
+can read the incomplete paint. Publication queues a complete frame for a
+registered {py:meth}`~libvt.terminal.Terminal.observe` reader. A bounded reader
+that loses continuity raises {py:exc}`~libvt.errors.ObservationGap`.
+{py:meth}`~libvt.terminal.Terminal.open_view` keeps a separate scroll position.
+The {doc}`transient repaint example <session-waits>` catches a frame that the
+next repaint replaces.
+
+## What belongs in each layer?
+
+:::{container} vt-object-graph
+:name: integration-layers
+
+* {doc}`Tk window <companion-gui>`
+* {py:class}`~libvt.frame.Frame`
+* {doc}`Pane host <companion-mux>`
+* {py:class}`~libvt.session.Process`
+* {doc}`C scanner <companion-scanner>`
+* {py:class}`~libvt.parser.Parser`
+:::
+
+* The {doc}`Tk window <companion-gui>` paints cells from a frame and sends
+  measured geometry to {py:meth}`~libvt.session.Process.resize`.
+* The {doc}`two-pane host <companion-mux>` keeps a process per pane and sends
+  input to the selected child. {py:func}`~libvt.contrib.tmux.compose` combines
+  their retained frames for display.
+* The {doc}`native speedup <companion-scanner>` uses
+  {py:func}`~libvt.contrib.accelerator.select` to replace one parser's
+  printable-run scan. Python still dispatches controls and owns mutable terminal
+  state.
+* {py:mod}`libvt.contrib.pytest` supplies isolated test owners.
+  {py:mod}`libvt.contrib.syrupy` stores their frames in Amber. See the
+  {doc}`optional integrations guide <integrations>` for installation and plugin
+  loading.

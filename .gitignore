@@ -63,3 +63,10 @@ scripts/benchmark.local.toml
 **/CLAUDE.local.md
 **/CLAUDE.*.md
 **/.claude/settings.local.json
+
+.candidate/
+.windows-env-path
+
+# Member pages are generated from the public API catalog during Sphinx builds.
+docs/api/*/*.md
+docs/api/*/*/*.md
