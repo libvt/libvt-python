@@ -46,16 +46,18 @@ Resume unfinished input or replay through a named mark.
 
 ::::
 
-## Pytest fixtures
+## Full-screen programs and fixtures
 
-The {doc}`pytest fixture recipe </examples/testing/pytest-fixtures>` creates a
-fresh terminal and a recorder for each test.
+Drive interactive tools such as readline, curses, and fzf in
+{doc}`full-screen-programs`. The {doc}`pytest fixture recipe </examples/testing/pytest-fixtures>`
+creates a fresh terminal and a recorder for each test.
 
 ```{toctree}
 :hidden:
 
 Screen assertions <screen-assertions>
 Visual snapshots <visual-snapshots>
+Full-screen programs <full-screen-programs>
 Failure replay & recorder <failure-replay>
 Checkpoints & recordings <checkpoints>
 ```

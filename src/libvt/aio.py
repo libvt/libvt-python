@@ -11,7 +11,7 @@ import typing as t
 from collections import abc
 
 from . import session
-from ._aio_rows import AsyncRows, Reader, Writer
+from ._aio_rows import AsyncRows, ByteWrite, Reader, Writer
 from ._buffers import wire_bytes
 from ._prepared_stream import AsyncTerminalStream
 from ._pty_session import (
@@ -127,7 +127,9 @@ class AsyncObserver:
                 try:
                     f = await self._next(deadline, scan)
                 except (WaitTimeout, EndOfStream) as error:
-                    error.condition = condition
+                    error._awaiting(
+                        condition, timeout, appearance=start == "appearance"
+                    )
                     raise
                 hit = self._o._matches(f, condition)
                 if task is not None and task.cancelling():
@@ -206,9 +208,9 @@ class _AsyncHandle:
         """Describe renderer damage since the supplied revision."""
         return self._owner.changes_since(revision)
 
-    def open_view(self) -> View:
+    def open_view(self, *, overscan: int = 0) -> View:
         """Create an independent scroll position on this session."""
-        return self._owner.open_view()
+        return self._owner.open_view(overscan=overscan)
 
     def observe(
         self, *, capacity: int = 64, max_bytes: int = 8_388_608
@@ -268,7 +270,7 @@ class _AsyncHandle:
                     pass
             if deadline is not None and time.monotonic() >= deadline:
                 msg = "close"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
 
     async def wait_eof(self, *, timeout: float | None = None) -> Frame:
@@ -282,7 +284,7 @@ class _AsyncHandle:
         while self._owner._reason == "open":
             if end is not None and time.monotonic() >= end:
                 msg = "eof"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
         return self._owner.wait_eof(timeout=0)
 
@@ -381,7 +383,7 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
                 if p._drained(target):
                     return
                 if end is not None and time.monotonic() >= end:
-                    raise p._drain_timeout()
+                    raise p._drain_timeout(timeout)
             await asyncio.sleep(0.002)
 
     async def set_theme(self, theme: Theme) -> None:
@@ -405,12 +407,13 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
         end = _deadline(timeout)
         while True:
             with self._process._cv:
-                if (
-                    self._process._exit_notified
-                    or self._process._child_error
-                    or (end is not None and time.monotonic() >= end)
-                ):
+                if self._process._exit_notified or self._process._child_error:
                     return self._process.wait_exit(timeout=0)
+                if end is not None and time.monotonic() >= end:
+                    phase = "exit"
+                    raise WaitTimeout(
+                        phase, self.frame, self.capture(), timeout=timeout
+                    )
             await asyncio.sleep(0.002)
 
     async def terminate(self) -> None:
@@ -505,10 +508,14 @@ class _Attached(AsyncRows):
                     if data is None:
                         return
                     assert self.writer is not None
-                    self.writer.write(data)
-                    await self.writer.drain()
-                    self.bytes -= len(data)
-                    self.written += len(data)
+                    transfer = ByteWrite(data)
+                    while transfer.offset < len(data):
+                        transfer.offer(self.writer)
+                        await self.writer.drain()
+                        self.bytes -= transfer.accepted
+                        self.written += transfer.accepted
+                        if not transfer.accepted:
+                            await asyncio.sleep(0)
                 finally:
                     self.queue.task_done()
         except asyncio.CancelledError:
@@ -599,7 +606,9 @@ class AsyncReadSession(_AsyncHandle):
                     await asyncio.shield(self._close_task)
             except TimeoutError as exc:
                 msg = "close"
-                raise WaitTimeout(msg, self.frame, self.capture()) from exc
+                raise WaitTimeout(
+                    msg, self.frame, self.capture(), timeout=timeout
+                ) from exc
         try:
             return self._owner.wait_closed(timeout=0)
         except BackendError:
@@ -658,7 +667,7 @@ class AsyncWriteSession(AsyncReadSession, _AsyncInput):
                 raise ClosedSession(msg)
             if end is not None and time.monotonic() >= end:
                 msg = "drain"
-                raise WaitTimeout(msg, self.frame, self.capture())
+                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
             await asyncio.sleep(0.002)
 
 

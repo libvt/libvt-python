@@ -605,7 +605,7 @@ def test_pane_removed_between_native_pause_and_capture(tmp_path: pathlib.Path) -
 
 def test_pane_terminal_alternate_entry_inherits_primary_cursor_fidelity() -> None:
     """Alternate entry inherits primary cursor availability and clears wraps."""
-    from libvt.contrib.tmux import _PaneTerminal
+    from libvt.contrib._tmux_client import _PaneTerminal
 
     primary = tmux.decode_capture(
         b"shell$ ",
@@ -652,6 +652,53 @@ def test_pane_terminal_alternate_entry_inherits_primary_cursor_fidelity() -> Non
     assert blind_term.frame.cursor.position == (0, 0)
     assert blind_term._primary_fidelity == Fidelity()
     assert blind_term._alternate_fidelity == Fidelity()
+
+
+def test_pane_terminal_blind_cup_and_ris_fidelity() -> None:
+    """CUP/HVP confirm cursor_position if origin_flag is known; RIS resets fidelity."""
+    from libvt.contrib._tmux_client import _PaneTerminal
+    from libvt.frame import Fidelity
+
+    blind = tmux.decode_capture(
+        b"shell$ ",
+        rows=4,
+        cols=16,
+        metadata={"pane_id": "%0", "alternate_on": 0},
+    )
+    term = _PaneTerminal(rows=4, cols=16, config=Config(profile=tmux.profile()))
+    term._restore_pane(blind)
+    # Without origin_flag, CUP leaves cursor_position unconfirmed.
+    term.feed(b"\x1b[2;4Hhello")
+    assert "cursor_position" in term.frame.fidelity.unavailable
+    assert term.frame.cursor is None
+
+    # Confirming origin_flag and positioning via CUP clears cursor_position.
+    term.feed(b"\x1b[?6l\x1b[2;4Hhello")
+    assert "cursor_position" not in term.frame.fidelity.unavailable
+    assert term.frame.cursor is not None
+    assert term.frame.cursor.position == (1, 8)
+
+    # HVP works immediately when origin_flag metadata was captured.
+    origin_known = tmux.decode_capture(
+        b"shell$ ",
+        rows=4,
+        cols=16,
+        metadata={"pane_id": "%0", "alternate_on": 0, "origin_flag": 0},
+    )
+    hvp_term = _PaneTerminal(rows=4, cols=16, config=Config(profile=tmux.profile()))
+    hvp_term._restore_pane(origin_known)
+    hvp_term.feed(b"\x1b[3;2fx")
+    assert "cursor_position" not in hvp_term.frame.fidelity.unavailable
+    assert hvp_term.frame.cursor is not None
+    assert hvp_term.frame.cursor.position == (2, 2)
+
+    # RIS restores full primary and alternate fidelity.
+    term.feed(b"\x1bc")
+    assert term.frame.fidelity == Fidelity()
+    assert term.frame.cursor is not None
+    assert term.frame.cursor.position == (0, 0)
+    assert term._primary_fidelity == Fidelity()
+    assert term._alternate_fidelity == Fidelity()
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")

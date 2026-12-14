@@ -1,6 +1,6 @@
 # Configuration & Runtime
 
-Emulation config, host profiles, error hierarchy, optional native scanner
+Emulation config, host profiles, error hierarchy, optional native engine
 controls and compatibility module paths.
 
 ::::{grid} 1 1 2 2
@@ -27,11 +27,11 @@ controls and compatibility module paths.
 `libvt.errors` — inspect protocol, wait timeout, session and replay failures.
 :::
 
-:::{grid-item-card} Native Scanner
+:::{grid-item-card} Native Engine
 :link: accelerator/index
 :link-type: doc
 
-`libvt.contrib.accelerator` — select an optional printable-run scanner.
+`libvt.contrib.accelerator` — check status, inspect counters or select an engine.
 :::
 
 :::{grid-item-card} Module Paths

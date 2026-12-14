@@ -66,6 +66,20 @@ A guest's RIS retains the primary archive. Calling
 discards that archive. When `erase_to_history` is enabled, erasing the
 entire primary display archives its populated rows before clearing them.
 
+The standard mode numbers come from {py:class}`~libvt.modes.AnsiMode`.
+Set insert mode with `CSI 4 h`. A private query for 10004 reports zero
+(unrecognized), even while the frame records standard insert mode as 10004.
+
+```{doctest}
+>>> from libvt import Terminal
+>>> term = Terminal(rows=1, cols=6)
+>>> term.feed(b"\x1b[4h\x1b[?10004l\x1b[4$p\x1b[?10004$p")
+>>> term.take_replies()
+b'\x1b[4;1$y\x1b[?10004;0$y'
+>>> 10004 in term.frame.modes
+True
+```
+
 ## Narrow a primary buffer
 
 When reflow leaves just one column, a two-column glyph occupies one styled

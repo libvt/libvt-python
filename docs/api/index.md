@@ -59,6 +59,13 @@ Read immutable publications, rows, cells, wraps and history.
 Wait on bounded frame streams and keep scrollback views.
 :::
 
+:::{grid-item-card} Surface & Diffs
+:link: surface
+:link-type: doc
+
+Compose clipped pane frames and emit minimal VT updates.
+:::
+
 :::{grid-item-card} Styles & Colors
 :link: style/index
 :link-type: doc
@@ -241,11 +248,11 @@ Select `DEFAULT`, `GHOSTTY`, `KITTY`, `XTERM` or `LINUX_CONSOLE`.
 Inspect protocol, wait timeout, session and replay failures.
 :::
 
-:::{grid-item-card} Native Scanner
+:::{grid-item-card} Native Engine
 :link: accelerator/index
 :link-type: doc
 
-Select an optional printable-run scanner.
+Check status, inspect counters or select an engine.
 :::
 
 :::{grid-item-card} Module Paths

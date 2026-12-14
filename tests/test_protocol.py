@@ -14,6 +14,19 @@ import libvt as vt
 from libvt import events
 
 
+@pytest.mark.parametrize("prefix", [b"", b"?"], ids=["ansi", "private"])
+@pytest.mark.parametrize("selector", [b"", b"0"], ids=["omitted", "zero"])
+def test_decrqm_selector_defaults_to_zero(prefix: bytes, selector: bytes) -> None:
+    """Mode zero stays unrecognized when recognized ANSI and DEC modes are set."""
+    term = vt.Terminal()
+    term.feed(b"\x1b[4h\x1b[?1h")
+    for byte in b"\x1b[" + prefix + selector + b"$p":
+        term.feed(bytes((byte,)))
+    assert term.take_replies() == b"\x1b[" + prefix + b"0;0$y"
+    term.feed(b"\x1b[4$p\x1b[?1$p")
+    assert term.take_replies() == b"\x1b[4;1$y\x1b[?1;1$y"
+
+
 def test_termcap_list_and_requested_status_follow_working_modes() -> None:
     """Answer each capability in order while the published viewport is held."""
     term = vt.Terminal(rows=4, cols=14)
@@ -106,6 +119,22 @@ def test_status_changes_only_on_an_accepted_mutation() -> None:
         if isinstance(e, events.StatusChanged) and e.status is None
     ]
     assert removed == ["ci", "ci/sign"]
+
+
+@pytest.mark.parametrize("alternate", [True, False])
+def test_current_output_tracks_a_command_without_prompt_zones(alternate: bool) -> None:
+    """Command capture follows each publication even when no zone is retained."""
+    limits = vt.Limits(max_shell_marks=20 if alternate else 0)
+    term = vt.Terminal(rows=2, cols=8, config=vt.Config(limits=limits))
+    term.feed((b"\x1b[?1049h" if alternate else b"") + b"\x1b]133;C\x07")
+    term.feed(b"hello")
+    first = term.frame
+    term.feed(b"!")
+    for frame, text in ((first, "hello"), (term.frame, "hello!")):
+        assert not frame.prompt_zones and frame.text == text
+        command = frame.shell.current
+        assert command is not None and command.output is not None
+        assert command.output.text == text
 
 
 def test_prompt_fallback_and_process_exit_are_separate_lifecycle_events() -> None:
@@ -447,6 +476,57 @@ def test_window_title_icon_and_bounded_saved_titles() -> None:
     assert term.frame.title == "kept" and term.frame.icon_title == "saved"
     term.feed("\x1b]2;a\\b界\x07\x1b[21t".encode())
     assert term.take_replies() == b"\x1b]lab\x1b\\"
+
+
+@pytest.mark.parametrize(
+    ("mode", "initial", "write", "off", "on"),
+    [
+        (4, b"ABC\x1b[1;2H", b"X", ("AXC", ""), ("AXBC", "")),
+        (20, b"AB", b"\nX", ("AB", "  X"), ("AB", "X")),
+    ],
+)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_private_selector_cannot_toggle_or_report_ansi_modes(
+    mode: int,
+    initial: bytes,
+    write: bytes,
+    off: tuple[str, str],
+    on: tuple[str, str],
+    enabled: bool,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Keep the ANSI setting and an adjacent valid private setting across reload."""
+    from libvt.recording import Checkpoint
+
+    limits = vt.Limits(max_continuation_bytes=16)
+    term = vt.Terminal(rows=2, cols=7, config=vt.Config(limits=limits))
+    term.feed(initial)
+    flag = 10000 + mode
+    term.feed(f"\x1b[{mode}{'h' if enabled else 'l'}".encode())
+    term.feed(f"\x1b[?{flag};2004{'l' if enabled else 'h'}".encode())
+    term.feed(f"\x1b[{mode}$p\x1b[?{flag}$".encode())
+    path = tmp_path / "modes.vtcp"
+    term.checkpoint().save(path)
+    for session in (term, vt.Terminal.resume(Checkpoint.load(path, limits=limits))):
+        session.feed(b"p" + write)
+        assert session.frame.lines == (on if enabled else off)
+        assert (flag in session.frame.modes) == enabled
+        assert (2004 in session.frame.modes) != enabled
+        assert session.take_replies() == (
+            f"\x1b[{mode};{1 if enabled else 2}$y\x1b[?{flag};0$y".encode()
+        )
+
+
+def test_ansi_modes_ignore_private_save_restore_and_other_selectors() -> None:
+    """Named and bulk private restores leave the two standard modes alone."""
+    term = vt.Terminal(rows=1, cols=7)
+    term.feed(b"\x1b[?7;10004;10020s\x1b[?s\x1b[4;20h\x1b[?7l")
+    term.feed(b"\x1b[?7;10004;10020r\x1b[?r\x1b[>4;20l\x1b[=4;20l\x1b[<4;20l")
+    assert {7, 10004, 10020} <= term.frame.modes
+    term.feed(b"\x1b[4;20l\x1b[?10004;10020h\x1b[>4;20h\x1b[=4;20h\x1b[<4;20h")
+    assert not {10004, 10020}.intersection(term.frame.modes)
+    term.feed(b"\x1b[4;20h\x1bc\x1b[4$p\x1b[20$p\x1b[?10004$p\x1b[?10020$p")
+    assert term.take_replies() == b"\x1b[4;2$y\x1b[20;2$y\x1b[?10004;0$y\x1b[?10020;0$y"
 
 
 def test_named_private_modes_restore_only_saved_values(tmp_path: pathlib.Path) -> None:

@@ -669,6 +669,7 @@ def _build_diff_view(
         "afterLabel": after_label,
         "before": before_view,
         "after": after_view,
+        "sync": after_view is not None and after_view.get("sync") is True,
         "lines": diff_lines,
     }
 

@@ -102,6 +102,10 @@ class Hyperlink:
     uri: str
     id: str | None = None
 
+    def __deepcopy__(self, memo: dict[int, object]) -> t.Self:
+        """Share the open link with frozen rows that charge for it by identity."""
+        return self
+
 
 @dataclass(frozen=True, slots=True)
 class Style:

@@ -656,6 +656,94 @@ def test_bookmarks_follow_the_selected_grapheme_across_reflow_and_edits() -> Non
     assert view.locate(right) == Expired()
 
 
+def test_consumer_overscan_selection_and_paint_revisions_are_independent() -> None:
+    """A scrolled renderer prefetches adjacent rows and paints its own highlight."""
+    from libvt.frame import Position, Span
+
+    term = vt.Terminal(rows=2, cols=5, config=vt.Config(scrollback=5))
+    term.feed_text("old\r\nA界B\r\nlast\r\nnext")
+    reader = term.open_view(overscan=1)
+    live = term.open_view()
+    reader.scroll(1)
+    before, after = reader.overscan_rows
+    assert [row.text for row in before] == ["old"]
+    assert [row.text for row in after] == ["next"]
+    assert live.overscan_rows == ((), ())
+    base, live_base = reader.frame.revision, live.frame.revision
+    reader.select(Position(1, 2), Position(0, 2))
+    assert reader.selected_text == "界B\nla" and live.selected_text == ""
+    assert reader.selection == (Span(0, 1, 5), Span(1, 0, 2))
+    assert reader.changes_since(base).spans == reader.selection
+    marked = reader.frame.revision
+    assert not reader.changes_since(marked).spans
+    assert not live.changes_since(live_base).spans
+    reader.follow()
+    assert reader.selected_text == "界B\nla" and reader.selection == (Span(0, 0, 2),)
+    reader.clear_selection()
+    assert reader.selected_text == "" and live.frame.revision == live_base
+    reader.scroll(1)
+    assert not reader.changes_since(base).spans
+    with pytest.raises(ValueError, match="overscan"):
+        reader.overscan = -1
+    with pytest.raises(IndexError):
+        reader.select(Position(2, 0), Position(0, 0))
+
+
+def test_selection_includes_the_wide_glyph_completed_by_a_wrap_spacer() -> None:
+    """Either half of a wide glyph selects the same text in either direction."""
+    from libvt.frame import Position, Span
+
+    term = vt.Terminal(rows=2, cols=3)
+    term.feed_text("A界\x1b[3G字")
+    assert term.frame[0, 1].width == 2 and term.frame[0, 2].role == "spacer"
+    view = term.open_view()
+    for start, end in ((2, 3), (3, 2), (1, 2), (2, 1)):
+        view.select(Position(0, start), Position(0, end))
+        assert view.selection == (Span(0, 1, 3),)
+        assert view.selected_text == "界"
+
+
+def test_selection_keeps_interior_blanks_at_a_soft_wrap() -> None:
+    """An erased gap between retained glyphs remains part of the logical line."""
+    from libvt.frame import Position
+
+    term = vt.Terminal(rows=2, cols=5)
+    term.feed(b'\x1b[1"qA\x1b[0"qBCDEZ\x1b[H\x1b[?K')
+    view = term.open_view()
+    view.select(Position(0, 0), Position(1, 1))
+    assert view.selected_text == term.frame.logical_text == "A    Z"
+    term.reset()
+    term.feed(b"A \r\nZ")
+    view.select(Position(0, 0), Position(1, 1))
+    assert view.selected_text == "A \nZ"
+
+
+def test_selected_content_tracks_reflow_soft_wrap_and_expiry() -> None:
+    """Selection endpoints retain grapheme identity until a replacement or eviction."""
+    from libvt.frame import Position, Span
+
+    term = vt.Terminal(rows=3, cols=5, config=vt.Config(scrollback=1))
+    term.feed_text("ab界cdef")
+    reader = term.open_view(overscan=99)
+    reader.select(Position(0, 3), Position(0, 3))
+    assert reader.selection == () and reader.selected_text == ""
+    reader.select(Position(0, 2), Position(0, 3))
+    assert reader.selection == (Span(0, 2, 4),) and reader.selected_text == "界"
+    reader.select(Position(0, 5), Position(1, 0))
+    assert reader.selection == () and reader.selected_text == ""
+    reader.select(Position(0, 3), Position(1, 2))
+    assert reader.selected_text == "界cde"
+    term.resize(rows=3, cols=4)
+    assert reader.selected_text == "界cde"
+    assert reader.selection == (Span(0, 2, 4), Span(1, 0, 3))
+    term.feed(b"\x1b[?1049hALT")
+    assert reader.selected_text == "" and reader.selection == ()
+    term.feed(b"\x1b[?1049l")
+    assert reader.selected_text == "界cde"
+    term.feed(b"\r\n1\r\n2\r\n3\r\n4")
+    assert reader.selected_text == "" and reader.selection == ()
+
+
 def test_search_preserves_interior_gaps_and_literal_breaks() -> None:
     """A cursor movement and literal spaces put the next word in the same place."""
     from libvt.frame import Span

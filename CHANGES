@@ -61,6 +61,29 @@ assert_screen_box(term, box)
 assert_box(term.frame, box)
 ```
 
+#### Versioned frame snapshots and wrapped path scrubbing (#243)
+
+{fixture}`vt_snapshot` uses `libvt-frame 2` to distinguish typed spaces from
+unwritten gaps, and {func}`~libvt.testing.vt_screen` exposes the boxed
+terminal presentation with active buffer and mode state. Scrubbers and masks
+match across soft wraps, accepting path objects directly while deprecating
+{func}`~libvt.testing.path_mask`.
+
+```python
+# Before
+golden(frame, mask=[path_mask(path)])
+
+# After
+golden(frame, mask=[path])
+```
+
+#### Portable JSON checkpoints and recordings (#243)
+
+{meth}`~libvt.terminal.Terminal.checkpoint` and
+{meth}`~libvt.terminal.Terminal.record` emit version-two canonical JSON state
+documents documented in {doc}`topics/checkpoint-format`. Readers still accept
+version-one captures and preserve loaded bytes until resumed.
+
 ### What's new
 
 #### Retained frames, observers, and incremental deltas (#242)
@@ -92,6 +115,32 @@ guest capabilities and reply permissions, while
 placements. Source distributions ship runnable CLI and companion hosts under
 {doc}`topics/companions`.
 
+#### Packed viewport rows and multi-pane surface composition (#243)
+
+Viewport and archived rows store packed cell attributes with lazy materialization
+across {meth}`~libvt.frame.Region.find`, {class}`~libvt.observation.View` text
+selections, eviction, and resize reflow. {class}`~libvt.surface.Surface` and
+{func}`~libvt.surface.diff_vt` place clipped pane frames side by side and emit
+minimal VT updates across soft wraps and custom palettes.
+
+#### Bundled native C engine (#243)
+
+Precompiled platform wheels bundle the native engine directly inside `libvt`
+across supported CPython Linux (`manylinux` and `musllinux` on `x86_64` and
+`aarch64`), macOS (`arm64` and `x86_64`), and Windows (`AMD64` and `ARM64`)
+builds, while unsupported platforms and PyPy receive the pure-Python
+`py3-none-any` wheel. `LIBVT_IMPLEMENTATION` switches between `auto`, `python`,
+and `native`, with {func}`~libvt.contrib.accelerator.status` and
+{func}`~libvt.contrib.accelerator.select` reporting or overriding selection.
+
+#### Program fixtures, transport doubles, and failure replay (#243)
+
+{fixture}`vt_async_spawn`, {fixture}`vt_tmux`, {fixture}`vt_timeout`, and
+{class}`~libvt.testing.ScriptedTransport` test async programs, private tmux
+servers, scaled CI deadlines, and exit/EOF ordering. `--vt-replay-dir` and
+{exc}`~libvt.errors.WaitTimeout` retain failure frames across cleanup, while
+{class}`~libvt.config.Policy` gates clipboard read requests.
+
 ### Fixes
 
 #### Child process exit waiting and Windows console lifecycle (#242)
@@ -110,7 +159,20 @@ imports and retains source scopes across `PaneObserver` resynchronization.
 Hard terminal resets (`RIS`) clear stale imported pane fidelity before
 subsequent updates.
 
+#### macOS canonical input accounting and tmux cursor fidelity (#243)
+
+Canonical PTY sessions on macOS track guest input flushes accurately before
+replaying queued writes, while {mod}`libvt.contrib.tmux` pane followers confirm
+cursor-position fidelity on explicit cursor moves once origin mode is known.
+
 ### Documentation
+
+#### Packed rows, checkpoint format, and full-screen testing guides (#243)
+
+{doc}`topics/packed-cells`, {doc}`topics/checkpoint-format`,
+{doc}`topics/full-screen-programs`, and {doc}`topics/object-graph` document
+packed row guarantees, version-two JSON state schemas, interactive pytest
+recipes, and runtime ownership diagrams.
 
 #### Unified MyST site and layer-grouped navigation (#242)
 

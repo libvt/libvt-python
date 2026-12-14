@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import itertools
 
-from .config import RGB
+from .config import _DEFAULT_CONFIG, RGB
 from .frame import BLANK, Cell, Cursor, Frame, Row, Run, _display_glyph, _spacer_pair
 from .style import AnsiColor, Appearance, Hyperlink, Indexed, Style, wire
 from .unicode import joins, prop, width
@@ -202,8 +202,31 @@ def _cursor_controls(cursor: Cursor, previous: Cursor | None = None) -> str:
     return controls
 
 
+def pending_cursor_delta(previous: Frame, following: Frame) -> bytes | None:
+    """Keep the receiver's existing wrap state when only presentation changes."""
+    old, new = previous.cursor, following.cursor
+    if (
+        old is not None
+        and new is not None
+        and old.pending_wrap
+        and new.pending_wrap
+        and old.position == new.position
+        and previous.input_state == following.input_state
+        and previous.buffer_kind == following.buffer_kind
+        and previous.modes ^ following.modes <= {12, 25}
+    ):
+        return _cursor_controls(new, old).encode("ascii")
+    return None
+
+
 class _VtPainter:
-    def __init__(self, frame: Frame) -> None:
+    def __init__(
+        self,
+        frame: Frame,
+        *,
+        incremental: bool = False,
+        previous: Frame | None = None,
+    ) -> None:
         self.pen = Style()
         self.link: Hyperlink | None = None
         self.protected = False
@@ -223,6 +246,9 @@ class _VtPainter:
                 '\x1b[0m\x1b[0"q\x1b]8;;\x1b\\'
             )
         ]
+        if incremental:
+            self.out.append("\x1b[?2027" + ("h" if self.clustering else "l"))
+            return
         self.out.append("\x1b[2J")
         if frame.cols == 132 and 3 in frame.modes:
             self.out.append("\x1b[?40;3h")
@@ -249,7 +275,15 @@ class _VtPainter:
             (12, theme.cursor),
         ):
             self.out.append(f"\x1b]{code};#{bytes(rgb).hex()}\x1b\\")
-        colors = set()
+        # A later patch can use a palette entry for the first time. Include
+        # unused custom colors and restore entries reset since the last paint.
+        defaults = _DEFAULT_CONFIG.theme.palette
+        prior = previous.appearance.theme.palette if previous is not None else defaults
+        colors = {
+            i
+            for i, rgb in enumerate(theme.palette)
+            if rgb != defaults[i] or rgb != prior[i]
+        }
         for row in frame.grid:
             for run in row.runs:
                 for color in (run.style.fg, run.style.bg, run.style.underline_color):
@@ -719,9 +753,9 @@ def _paint_rows(painter: _VtPainter, rows: tuple[Row, ...], cols: int) -> None:
         painter.rejoin_spacer(rows[y - 1][-1], rows[y], y)
 
 
-def vt_frame(frame: Frame) -> bytes:
-    """Serialize painting alone, including captured palette entries in use."""
-    painter = _VtPainter(frame)
+def vt_frame(frame: Frame, *, previous: Frame | None = None) -> bytes:
+    """Serialize a full paint and the palette for subsequent patches."""
+    painter = _VtPainter(frame, previous=previous)
     rows = frame.grid
     if frame.cols == 1:
         # A receiver needs a second column to create a decorated half glyph.

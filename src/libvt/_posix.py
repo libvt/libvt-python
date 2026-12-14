@@ -24,6 +24,7 @@ import time
 import tty
 import typing as t
 
+from ._canonical import CanonicalInput
 from .backends import PosixPty
 from .errors import ClosedSession
 from .frame import CellPixels, Size
@@ -368,11 +369,40 @@ class Channel:
         return channel
 
     def _bind(self, fd: int) -> None:
+        self._input_lock = threading.Lock()
+        self._packets = False
+        if (
+            sys.platform in ("linux", "darwin")
+            and hasattr(termios, "TIOCPKT")
+            and hasattr(termios, "TIOCPKT_FLUSHREAD")
+            and hasattr(termios, "TIOCPKT_FLUSHWRITE")
+        ):
+            with contextlib.suppress(OSError):
+                fcntl.ioctl(fd, termios.TIOCPKT, struct.pack("i", 1))
+                self._packets = True
+        self._input = CanonicalInput(fd, packets=self._packets)
         self.fd = fd
         self.pid = self.process.pid
         self.stopping = False
         self._close_reads = 0
         self._read_progress = threading.Condition()
+
+    def _control(self, flags: int) -> None:
+        if flags & termios.TIOCPKT_FLUSHREAD:
+            self._input.flushed(output=bool(flags & termios.TIOCPKT_FLUSHWRITE))
+
+    def _pending_control(self) -> None:
+        if self._packets and self._poll(select.POLLPRI, 0) & select.POLLPRI:
+            # A one-byte read consumes only the header, never guest output.
+            with contextlib.suppress(BlockingIOError):
+                if packet := os.read(self.fd, 1):
+                    self._control(packet[0])
+
+    def admit_input(self, data: bytes, line: bool) -> None:
+        """Process an already pending flush before counting another submission."""
+        with self._input_lock:
+            self._pending_control()
+            self._input.admit(data, line)
 
     def _abort_launch(self) -> None:
         with contextlib.suppress(ProcessLookupError):
@@ -403,7 +433,17 @@ class Channel:
         if not self._poll(select.POLLIN, duration):
             return None
         try:
-            data = os.read(self.fd, 65536)
+            with self._input_lock:
+                while True:
+                    data = os.read(self.fd, 65537 if self._packets else 65536)
+                    if not self._packets or not data:
+                        break
+                    if data[0] == 0:
+                        data = data[1:]
+                        if data:
+                            break
+                    else:
+                        self._control(data[0])
         except BlockingIOError:
             return None
         except OSError as exc:
@@ -437,7 +477,11 @@ class Channel:
                 )
             data = data[:512]
         try:
-            return os.write(self.fd, data)
+            with self._input_lock:
+                self._pending_control()
+                written = os.write(self.fd, data)
+                self._input.written(written)
+                return written
         except BlockingIOError:
             return 0
         except OSError as exc:

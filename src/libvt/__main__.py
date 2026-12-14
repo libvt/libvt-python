@@ -6,12 +6,16 @@ import argparse
 import contextlib
 import pathlib
 import sys
+from typing import TYPE_CHECKING
 
 from .codec import _safe_text, format_explain
 from .config import _DEFAULT_CONFIG
 from .errors import VtError
 from .recording import Recording, _read_envelope, _read_up_to
 from .terminal import render, strip
+
+if TYPE_CHECKING:
+    from typing import TextIO
 
 
 def _positive(value: str) -> int:
@@ -23,6 +27,14 @@ def _positive(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError(msg)
     return number
+
+
+def _write_line(target: TextIO, output: str) -> None:
+    line = output if output.endswith("\n") else output + "\n"
+    if (stream := getattr(target, "buffer", None)) is None:
+        target.write(line)
+    else:
+        stream.write(line.encode("utf-8"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -68,9 +80,15 @@ def main(argv: list[str] | None = None) -> int:
                 header = source.readline(256)
                 limits = _DEFAULT_CONFIG.limits
                 if header.startswith(b"libvt "):
-                    raw = _read_envelope(source, "recording", limits, header=header)
-                    recording = Recording._from_payload(raw, limits)
-                    output, status = recording._replay_output(args.to, args.chunk_size)
+                    number, raw = _read_envelope(
+                        source, "recording", limits, header=header
+                    )
+                    recording = Recording._from_payload(number, raw, limits)
+                    output, status, diagnostic = recording._replay_output(
+                        args.to, args.chunk_size
+                    )
+                    if diagnostic:
+                        _write_line(sys.stderr, diagnostic)
                 else:
                     from ._failure_replay import replay_failure
 
@@ -98,11 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     except (VtError, ValueError, KeyError) as exc:
         cli.error(_safe_text(str(exc)))
     if output:
-        line = output if output.endswith("\n") else output + "\n"
-        if (stream := getattr(sys.stdout, "buffer", None)) is None:
-            sys.stdout.write(line)
-        else:
-            stream.write(line.encode("utf-8"))
+        _write_line(sys.stdout, output)
     return status
 
 

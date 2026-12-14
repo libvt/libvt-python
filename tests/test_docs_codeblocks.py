@@ -285,6 +285,21 @@ def test_tmux_recipe_with_a_long_temp_path(
     run_console_codeblock(block, _REPO_ROOT)
 
 
+@pytest.mark.parametrize("recipe", ["bench", "test-implementations", "engine-share"])
+def test_just_recipe_parameters_match_the_command(
+    recipe: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    """The two test runners accept arguments. The share report takes none."""
+    page = tmp_path / "command.md"
+    page.write_text(f"```console\n$ just {recipe}\n```\n", encoding="utf-8")
+    (block,) = parse_markdown_blocks(page, tmp_path)
+    wrong_args = " *args" if recipe == "engine-share" else ""
+    (tmp_path / "justfile").write_text(f"{recipe}{wrong_args}:\n", encoding="utf-8")
+    with pytest.raises(CodeBlockError, match="recipe missing"):
+        run_console_codeblock(block, tmp_path)
+
+
 @pytest.mark.slow  # Start the CLI for each console example.
 def test_console_blocks_are_classified_and_failures_surface(
     tmp_path: pathlib.Path,

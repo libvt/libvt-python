@@ -7,9 +7,11 @@ import contextlib
 import email.parser
 import importlib
 import importlib.metadata
+import importlib.util
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -43,6 +45,7 @@ def _hinted_exports(module: types.ModuleType) -> dict[str, str]:
 
 def test_lazy_exports_match_their_type_hints() -> None:
     """The root package loads each name on first use and hints the same names."""
+    assert libvt.__version__ == importlib.metadata.version("libvt")
     assert libvt.__version__.startswith("0.0.")
     assert _hinted_exports(libvt) == libvt._exports
     assert set(libvt.__all__) == {*libvt._exports, "__version__"}
@@ -172,7 +175,7 @@ def test_wheel_is_clean_and_sdist_keeps_examples(tmp_path: pathlib.Path) -> None
     """A wheel ships only ``libvt``; an sdist keeps examples and leaves out bytecode."""
     project = tmp_path / "project"
     project.mkdir()
-    for name in ("pyproject.toml", ".gitignore"):
+    for name in ("pyproject.toml", ".gitignore", "hatch_build.py"):
         (project / name).write_bytes((_ROOT / name).read_bytes())
     examples = {
         "examples/replay_prompt.py": "print('replay')\n",
@@ -259,6 +262,7 @@ def test_installed_readme_and_pytest_plugins(tmp_path: pathlib.Path) -> None:
         "docs/_ext/reference_examples/frames.md",
     ):
         assert (project / name).is_file()
+    assert list(project.rglob("LICENSE")) == [project / "LICENSE"]
     wheel = _build("wheel", project, tmp_path / "wheel")
     names = _clean_wheel_names(wheel)
     for name in ("LICENSE", "NOTICE"):
@@ -273,7 +277,7 @@ def test_installed_readme_and_pytest_plugins(tmp_path: pathlib.Path) -> None:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("PYTHON", "PYTEST", "COV_CORE", "COVERAGE_"))
+        if not key.startswith(("LIBVT_", "PYTHON", "PYTEST", "COV_CORE", "COVERAGE_"))
         and key not in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
     }
 
@@ -326,3 +330,83 @@ def test_installed_readme_and_pytest_plugins(tmp_path: pathlib.Path) -> None:
     assert "界" in mismatch and "語" in mismatch
     (recording,) = (consumer / "failures").glob("*.vtr")
     assert "語!" in run(python, "-I", "-m", "libvt", "replay", str(recording))
+
+    if sys.platform == "linux" and importlib.util.find_spec("libvt_native"):
+        run(*install, "--no-deps", str(project / "native" / "libvt-native"))
+        env["LIBVT_IMPLEMENTATION"] = "native"
+        run(
+            python,
+            "-I",
+            "-c",
+            "import sys\n"
+            "from importlib.metadata import distribution\n"
+            "from pathlib import Path\n"
+            "from libvt import Terminal\n"
+            "from libvt.contrib import accelerator\n"
+            "dist = distribution('libvt-native')\n"
+            "assert not dist.requires\n"
+            "text = dist.read_text('licenses/LICENSE')\n"
+            "assert text == Path(sys.argv[1]).read_text(encoding='utf-8')\n"
+            "term = Terminal()\n"
+            "term.feed(b'ready')\n"
+            "assert term.frame.text == 'ready' and accelerator.status().active\n",
+            str(project / "LICENSE"),
+        )
+    if (
+        sys.platform == "linux"
+        and sys.implementation.name == "cpython"
+        and shutil.which(os.environ.get("CC", "gcc")) is not None
+    ):
+        native_out = tmp_path / "native-wheel"
+        native_out.mkdir()
+        build_env = {**env, "LIBVT_BUILD_NATIVE": "1"}
+        subprocess.run(
+            ["uv", "build", "--wheel", "--out-dir", str(native_out)],
+            cwd=project,
+            env=build_env,
+            check=True,
+            timeout=90,
+        )
+        (native_wheel,) = native_out.glob("libvt-*.whl")
+        native_names = _clean_wheel_names(native_wheel)
+        assert any(
+            n.startswith("libvt/_vtengine") and n.endswith(".so") for n in native_names
+        ), native_names
+        native_venv = tmp_path / "native-venv"
+        run("uv", "venv", "--no-project", "--python", sys.executable, str(native_venv))
+        native_python = str(native_venv / "bin/python")
+        run(
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            native_python,
+            "--no-deps",
+            str(native_wheel),
+        )
+        bundled_check = subprocess.run(
+            [
+                native_python,
+                "-I",
+                "-c",
+                (
+                    "import sys, libvt\n"
+                    "from libvt.contrib import accelerator\n"
+                    "assert 'libvt._vtengine' not in sys.modules\n"
+                    "t = libvt.Terminal(rows=4, cols=20)\n"
+                    "t.feed('ok \\u754c'.encode())\n"
+                    "st = accelerator.status()\n"
+                    "assert st.active and '_vtengine' in (st.library or ''), st\n"
+                    "assert t.frame.lines[0] == 'ok \\u754c'\n"
+                ),
+            ],
+            cwd=consumer,
+            env={k: v for k, v in env.items() if k != "LIBVT_IMPLEMENTATION"},
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+            timeout=60,
+        )
+        assert bundled_check.returncode == 0, (
+            bundled_check.stdout + bundled_check.stderr
+        )

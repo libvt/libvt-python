@@ -108,7 +108,9 @@ class PtyOptions(t.TypedDict, total=False):
 
 def _payload_cost(value: object) -> int:
     if isinstance(value, ClipboardRead):
-        return _payload_cost(value.selection)
+        return _payload_cost(
+            value._mime if value._mime is not None else value.selection
+        )
     if isinstance(value, str):
         return len(value.encode("utf-8", "surrogatepass"))
     if isinstance(value, bytes):
@@ -321,7 +323,6 @@ class PtySession:
             msg = "master_fd must refer to a POSIX terminal"
             raise OSError(errno.ENOTTY, msg)
         native = _AdoptedChild(process)
-        channel = Channel.from_master(master_fd, native)
         info = probe(PosixPty())
         events = _Events(terminal._config.limits)
         with terminal._pubs.condition:
@@ -333,12 +334,14 @@ class PtySession:
                 raise ValueError(msg)
             initial_callback = terminal._on_event
             os.set_blocking(master_fd, False)
+            channel = Channel.from_master(master_fd, native)
             owner = session.Process(
                 terminal,
                 channel,
                 info,
                 session.Source("posix-master", info.name, None),
                 sync_timeout,
+                input_discipline=channel.admit_input,
             )
         owner._input_limit = maximum
         self._bind(owner, events, high, maximum)

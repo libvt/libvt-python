@@ -715,7 +715,7 @@ def test_restored_pane_reports_only_known_keyboard_modes(
     mode: int | str, value: int | None
 ) -> None:
     """A mode report resumes from the observed keyboard level."""
-    from libvt.contrib.tmux import _PaneTerminal
+    from libvt.contrib._tmux_client import _PaneTerminal
 
     pane = tmux.decode_capture(
         ["X"], rows=1, cols=2, metadata={"modify_other_keys": mode}

@@ -7,6 +7,7 @@ import typing as t
 from collections import abc
 from dataclasses import dataclass, field
 
+from ._clipboard import MimeAnswer, MimeRead
 from .config import ColorScheme
 from .frame import (
     Position,
@@ -171,15 +172,38 @@ class ClipboardRead(Event):
     ) -> None:
         self._selection = selection
         self._answer = answer
+        self._mime: MimeRead | None = None
+        self._reply_mime: abc.Callable[[ClipboardRead, MimeAnswer], None] | None = None
+
+    @property
+    def protocol(self) -> t.Literal[52, 5522]:
+        """The OSC selector that owns the response envelope."""
+        return 5522 if self._mime is not None else 52
+
+    @property
+    def mime_types(self) -> tuple[str, ...]:
+        """The requested formats, in guest order."""
+        return self._mime.mime_types if self._mime is not None else ("text/plain",)
+
+    @property
+    def request_id(self) -> str | None:
+        """The optional MIME request identifier echoed on each reply packet."""
+        return self._mime.request_id if self._mime is not None else None
 
     @property
     def selection(self) -> str:
         """The selection requested by the guest on this connection."""
         return self._selection
 
-    def reply(self, text: str) -> None:
-        """Answer the request with text, including an explicitly empty selection."""
-        self._answer(self, text)
+    def reply(self, text: str | bytes, *, mime: str = "text/plain") -> None:
+        """Approve one requested MIME type; OSC 52 accepts plain text only."""
+        if self._reply_mime is not None:
+            self._reply_mime(self, MimeAnswer(mime, text))
+        elif isinstance(text, str) and mime == "text/plain":
+            self._answer(self, text)
+        else:
+            msg = "OSC 52 accepts text/plain text"
+            raise TypeError(msg)
 
     def decline(self) -> None:
         """Resolve the request without disclosing clipboard text."""

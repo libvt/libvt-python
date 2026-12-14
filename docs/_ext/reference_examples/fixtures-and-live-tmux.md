@@ -185,15 +185,26 @@ can also be collected directly with pytest.
 
 % example-for: syrupy/vt-snapshot
 
-Install `libvt[syrupy]` and run the test with `pytest --snapshot-update` to
-create the Amber file. Run it again without the flag to verify the stored wide
-cell and style.
+(save-a-snapshot-with-pytest)=
+
+## Save and compare a snapshot
+
+Install `libvt[syrupy]` and download
+{download}`fixture_usage.py </_ext/reference_examples/fixture_usage.py>`.
+Run these commands from the download directory.
+
+```console
+$ python -m pytest fixture_usage.py::test_saved_snapshot --snapshot-update
+$ python -m pytest fixture_usage.py::test_saved_snapshot
+```
+
+The first command writes `__snapshots__/fixture_usage.ambr`.
+The second compares the styled wide cell with the stored frame.
 
 :::{container} libvt-pytest-example
 ```python
 from syrupy.assertion import SnapshotAssertion
 from libvt.contrib.pytest import TerminalFactory
-from libvt.testing import vt_screen
 ```
 
 ```{literalinclude} /_ext/reference_examples/fixture_usage.py
@@ -202,8 +213,91 @@ from libvt.testing import vt_screen
 ```
 :::
 
-The {download}`fixture example file </_ext/reference_examples/fixture_usage.py>`
-can also be collected directly with pytest.
+% example-for: pytest-plugin/asyncprocessfactory
+
+Use {py:class}`~libvt.contrib.pytest.AsyncProcessFactory` to type the fixture.
+The child starts when the test enters the context.
+
+:::{container} libvt-pytest-example
+```python
+import asyncio
+import sys
+from libvt.contrib.pytest import AsyncProcessFactory
+```
+
+```{literalinclude} /_ext/reference_examples/fixture_usage.py
+:language: python
+:pyobject: test_async_geometry
+```
+:::
+
+% example-for: pytest-plugin/vt-async-spawn
+
+Wait for a prompt before sending a line. The context closes the child even if
+the assertion fails.
+
+:::{container} libvt-pytest-example
+```python
+import asyncio
+import sys
+from libvt.contrib.pytest import AsyncProcessFactory
+```
+
+```{literalinclude} /_ext/reference_examples/fixture_usage.py
+:language: python
+:pyobject: test_async_reply
+```
+:::
+
+% example-for: pytest-plugin/tmuxserver
+
+Use the pane ID from {py:meth}`~libvt.contrib.pytest.TmuxServer.new_session` to
+query that pane.
+
+:::{container} libvt-pytest-example
+```python
+from libvt.contrib.pytest import TmuxServer
+```
+
+```{literalinclude} /_ext/reference_examples/fixture_usage.py
+:language: python
+:pyobject: test_pane_size
+```
+:::
+
+% example-for: pytest-plugin/vt-tmux
+
+Start a private server with the first session. Pytest stops it after the test
+and skips the test if tmux is missing.
+
+:::{container} libvt-pytest-example
+```python
+from libvt.contrib.pytest import TmuxServer
+```
+
+```{literalinclude} /_ext/reference_examples/fixture_usage.py
+:language: python
+:pyobject: test_private_session
+```
+:::
+
+% example-for: pytest-plugin/vt-timeout
+
+Pass the usual timeout in seconds. Set `LIBVT_TIMEOUT_SCALE=3` to allow fifteen
+seconds for this wait on a slow machine.
+
+:::{container} libvt-pytest-example
+```python
+import sys
+from collections.abc import Callable
+from libvt.contrib.pytest import ProcessFactory
+```
+
+```{literalinclude} /_ext/reference_examples/fixture_usage.py
+:language: python
+:pyobject: test_scaled_wait
+```
+:::
 
 % example-for: tmux/connect
 
@@ -306,3 +400,17 @@ from libvt.contrib import tmux
 The
 {download}`complete runnable demonstration </_ext/reference_examples/tmux_demo.py>`
 starts a private server and checks the child's reply in the pane and window.
+
+% example-for: syrupy/vtsnapshotextension
+
+```{doctest}
+>>> from libvt import Terminal
+>>> from libvt.contrib.syrupy import VtSnapshotExtension
+>>> terminal = Terminal(rows=1, cols=6)
+>>> terminal.feed(b"ready")
+>>> amber = VtSnapshotExtension()
+>>> amber.serialize(terminal).startswith("size=6x1 ")
+True
+>>> amber.serialize(terminal.frame).splitlines()[0]
+'libvt-frame 2 1x6'
+```

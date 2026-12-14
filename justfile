@@ -7,6 +7,9 @@ py_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]py$' 2> /dev/nul
 doc_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]rst$\\|.*[.]md$\\|.*[.]css$\\|.*[.]py$\\|CHANGES\\|.*conf\\.py' 2> /dev/null"
 all_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]py$\\|.*[.]rst$\\|.*[.]md$\\|.*[.]css$\\|CHANGES\\|.*conf\\.py' 2> /dev/null"
 
+# Interpreter for the repository scripts; point LIBVT_PYTHON at another environment to use it
+python := env("LIBVT_PYTHON", "uv run python")
+
 # List all available commands
 default:
     @just --list
@@ -15,6 +18,16 @@ default:
 [group: 'test']
 test *args:
     uv run pytest {{ args }}
+
+# Run the public suite under python, auto and native; list tests skipped for lack of the engine
+[group: 'test']
+test-implementations *args:
+    {{ python }} scripts/run_implementations.py {{ args }}
+
+# Print the share of each read schedule the native engine applies itself
+[group: 'test']
+engine-share:
+    {{ python }} -m tests.implementation_contract report
 
 # Run tests under branch coverage (traces before pytest11 imports libvt)
 [group: 'test']

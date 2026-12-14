@@ -13,99 +13,28 @@ from .. import parser
 from ..config import (
     _DEFAULT_CONFIG,
     Config,
-    Identity,
-    InputBehavior,
     Limits,
     Profile,
-    QueryBehavior,
-    ScreenBehavior,
-    UnicodeBehavior,
 )
 from ..errors import LimitExceeded
 from ..frame import Cursor, Fidelity, Frame, Position, PromptKind, PromptZone, Row
 from ..host import reported
+from ..modes import _WIRE_MODES
 from ..style import Style, sgr
 from ..terminal import _DEC, _MOUSE_ENCODING, _MOUSE_TRACKING, Terminal
 from ..unicode import joins, width as display_width
+from ._tmux_profile import PROFILE, parse_version, profile
 
-
-def parse_version(version: str | tuple[int, int]) -> tuple[int, int]:
-    """Read a native release, vendor development tag or numeric version pair."""
-    if isinstance(version, tuple):
-        if len(version) == 2 and all(type(v) is int and 0 <= v <= 999 for v in version):
-            return version
-    elif isinstance(version, str):
-        parsed = version.strip().removeprefix("tmux ").strip()
-        if parsed == "master":
-            return 3, 9
-        match = re.fullmatch(
-            r"(?:next-)?([0-9]{1,3})\.([0-9]{1,3})(?:[a-z]|-[\w.-]+)?", parsed, re.ASCII
-        )
-        if match:
-            return int(match[1]), int(match[2])
-    else:
-        msg = "tmux version must be a string or an integer pair"
-        raise TypeError(msg)
-    msg = "invalid tmux version"
-    raise ValueError(msg)
-
-
-def profile(
-    version: str | tuple[int, int] = "3.8a",
-    *,
-    sixel: bool = False,
-    clipboard: bool = False,
-) -> Profile:
-    """Select the inner-pane version, SIXEL build and clipboard advertisement."""
-    v = parse_version(version)
-    name = (
-        version.strip().removeprefix("tmux ").strip()
-        if isinstance(version, str)
-        else f"{v[0]}.{v[1]}"
-    )
-    attrs = "1;2" + (";4" if sixel else "") + (";52" if clipboard else "")
-    return Profile(
-        version="tmux/" + name,
-        identity=Identity(
-            name="tmux",
-            term="tmux-256color",
-            da1=f"\x1b[?{attrs}c".encode(),
-            da2=b"\x1b[>84;0;0c",
-            version_reply=("tmux " + name) if v >= (3, 2) else "",
-        ),
-        screen=ScreenBehavior(
-            pending_wrap_phantom_col=True,
-            erase_to_history=True,
-            top_margin_scrolls_to_history=True,
-            rep_wraps=v >= (3, 9),
-            sixel_erase_policy="cell_mask" if v >= (3, 9) else "whole_image",
-            dec_soft_reset=False,
-            left_right_margins=False,
-            reset_active_buffer=True,
-            clear_primary_history_on_alt=True,
-            relative_horizontal_vertical=False,
-            line_edits_home_column=False,
-            preserve_alternate_cursor=True,
-            column_change="clear",
-            xtsave_enabled=False,
-            separate_alt_save_cursor=True,
-            allow_esc_k_title=True,
-        ),
-        input=InputBehavior(kitty_keyboard=False),
-        unicode=UnicodeBehavior(vs15_narrows=False),
-        queries=QueryBehavior(
-            status_queries=v >= (3, 9),
-            rex_capabilities="?",
-            xtgettcap=False,
-            decrqss=v >= (3, 6),
-            sixel_registers=1024 if sixel else None,
-            sixel_geometry=False,
-            set_sixel_registers=False,
-        ),
-    )
-
-
-PROFILE = profile()
+__all__ = [
+    "PROFILE",
+    "CaptureData",
+    "Metadata",
+    "MetadataValue",
+    "PaneCapture",
+    "decode_capture",
+    "parse_version",
+    "profile",
+]
 
 type CaptureData = str | abc.Buffer | abc.Sequence[str | abc.Buffer]
 type MetadataValue = str | int | tuple[int, ...] | frozenset[int] | list[int] | None
@@ -143,6 +72,7 @@ _MODE_FLAGS = (
     ("keypad_cursor_flag", 1),
     ("origin_flag", 6),
     ("wrap_flag", 7),
+    ("cursor_visible", 25),
     ("keypad_flag", 66),
     ("mouse_standard_flag", 1000),
     ("mouse_button_flag", 1002),
@@ -192,7 +122,7 @@ def _meta(value: Metadata | None) -> dict[str, MetadataValue]:
         raw = entries.get("private_modes")
         if raw in ("0", "1"):
             entries["focus_events_flag"] = raw
-            entries["private_modes"] = ()
+            del entries["private_modes"]
         return entries
     return dict(value or {})
 
@@ -203,6 +133,29 @@ def _num(value: MetadataValue, default: int | None = None) -> int | None:
     if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value):
         return int(value)
     return default
+
+
+def _flag(value: MetadataValue) -> bool | None:
+    number = _num(value)
+    return bool(number) if number in (0, 1) else None
+
+
+def _private_modes(value: MetadataValue) -> frozenset[int] | None:
+    """Read a complete inventory, treating a blank native format as unknown."""
+    if isinstance(value, str):
+        if not re.fullmatch(r"\??[0-9]{1,5}(?:,\??[0-9]{1,5})*", value):
+            return None
+        codes = [int(item.removeprefix("?")) for item in value.split(",")]
+    elif isinstance(value, (list, tuple, frozenset)):
+        codes = value
+    else:
+        return None
+    if any(
+        not isinstance(code, int) or isinstance(code, bool) or not 0 <= code <= 65535
+        for code in codes
+    ):
+        return None
+    return frozenset(codes)
 
 
 def _numbers(value: MetadataValue) -> frozenset[int]:
@@ -315,7 +268,7 @@ def _paint(
                 msg = "invalid capture-pane line flags"
                 raise ValueError(msg)
             mask = frozenset(prefix.decode().strip("-"))
-        g.lines = [g.blank()]
+        g.lines[:] = [g.blank()]
         g.goto(0, 0)
         for a in term._parser.feed(raw):
             if isinstance(a, parser.Print):
@@ -616,22 +569,35 @@ def decode_capture(
         missing.add("modify_other_keys")
     if tabs is None:
         missing.add("pane_tabs")
-    private = _numbers(meta.get("private_modes"))
-    if _num(meta.get("bracketed_paste_flag")) is None and not private:
-        missing.add("bracketed_paste_flag")
+    private = _private_modes(meta.get("private_modes"))
+    if private is None:
+        missing.add("private_modes")
+    modes = set(private or ())
+    modes.difference_update(_WIRE_MODES[""].values())
+    for name, mode in _MODE_FLAGS:
+        raw = meta.get(name)
+        if name == "cursor_visible" and name not in meta:
+            raw = meta.get("cursor_flag")
+        flag = _flag(raw)
+        if flag is None:
+            if private is None or name == "insert_flag":
+                missing.add(name)
+        elif flag:
+            modes.add(mode)
+        else:
+            modes.discard(mode)
     shape = meta.get("cursor_shape")
     if shape == "default":
         shape = "block"
     elif not isinstance(shape, str) or shape not in ("block", "underline", "bar"):
         missing.add("cursor_shape")
         shape = "block"
-    modes = set(private)
-    for name, mode in _MODE_FLAGS:
-        value = _num(meta.get(name))
-        if value:
-            modes.add(mode)
-        elif value == 0:
-            modes.discard(mode)
+    blinking = _flag(meta.get("cursor_blinking"))
+    if blinking is None:
+        missing.add("cursor_blinking")
+    alternate = _flag(meta.get("alternate_on"))
+    if alternate is None:
+        missing.add("alternate_on")
 
     for group in (_MOUSE_TRACKING, _MOUSE_ENCODING):
         enabled = group & modes
@@ -649,17 +615,17 @@ def decode_capture(
             return None
         return Cursor(
             Position(max(0, min(rows - 1, row)), max(0, min(cols - 1, col))),
-            _num(meta.get("cursor_visible", meta.get("cursor_flag")), 1) != 0,
+            "cursor_visible" in missing or 25 in modes,
             shape,
-            _num(meta.get("cursor_blinking"), 1) != 0,
-            col >= cols and _num(meta.get("wrap_flag"), 1) != 0,
+            blinking is not False,
+            col >= cols and ("wrap_flag" in missing or 7 in modes),
         )
 
     cur = cursor(meta.get("cursor_y"), meta.get("cursor_x"))
     after = _meta(post_metadata)
     gen = _num(meta.get("output_generation"))
     agreed = gen is not None and gen == _num(after.get("output_generation"))
-    alt = bool(_num(meta.get("alternate_on")))
+    alt = alternate is True
     saved = None
     if saved_primary_capture is not None:
         saved, sw = _screen(
