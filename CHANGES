@@ -1,10 +1,23 @@
 # Changelog
 
-## libvt 0.0.1a9 (Yet to be released)
+## libvt 0.0.1a10 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a9 (2026-12-13)
+
+`libvt` 0.0.1a9 introduces immutable published frames
+({attr}`~libvt.terminal.Terminal.frame`), unified process sessions
+({func}`~libvt.session.spawn`, {func}`~libvt.session.run`), packed
+viewport rows, and multi-pane surface composition
+({class}`~libvt.surface.Surface`, {func}`~libvt.surface.diff_vt`). It
+bundles precompiled multi-platform native C engine wheels across Linux,
+macOS, and Windows with pure-Python fallback, version-two frame snapshots
+({fixture}`vt_snapshot`), portable JSON checkpoints and recordings, and a
+consolidated MyST documentation site with layer-grouped API navigation
+and Kitty/SIXEL graphics playback.
 
 ### Breaking changes
 
