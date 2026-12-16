@@ -577,7 +577,11 @@ def _wrap_cells_pair_up(frame: Frame) -> None:
             if cell.role == "wide":
                 assert cell.width == 2
                 assert c + 1 < frame.cols, f"orphan wide cell at ({r}, {c})"
-                assert row[c + 1].role == "continuation"
+                assert row[c + 1].role == "continuation" or (
+                    c + 1 == frame.cols - 1
+                    and row.wrapped
+                    and row[c + 1].role == "spacer"
+                )
             elif cell.role == "continuation":
                 assert c > 0, f"orphan continuation at ({r}, 0)"
                 assert row[c - 1].role == "wide"
@@ -958,6 +962,40 @@ _WIDE_CASES = {
         functools.partial(_check_padding_keeps_blue, extent=10, text=""),
         rows=2,
         held=_check_spacer_held,
+    ),
+    "decsed2-keeps-protected-wide-with-spacer": _WideCase(
+        ('\x1b[1"q界\x1b[0"q\x1b[2G日\x1b[?2J',),
+        _roles((0, 0, "wide"), (0, 1, "continuation")),
+        ("界", ""),
+        (False, False),
+        rows=2,
+        cols=2,
+    ),
+    "decsel0-keeps-protected-wide-with-spacer": _WideCase(
+        ('\x1b[1"q界\x1b[0"q\x1b[2G日\x1b[1;2H\x1b[?0K',),
+        _roles((0, 0, "wide"), (0, 1, "continuation")),
+        ("界", ""),
+        (False, False),
+        rows=2,
+        cols=2,
+    ),
+    "decsed2-keeps-both-protected-across-spacer": _WideCase(
+        ('\x1b[1"q界\x1b[0"q\x1b[2G\x1b[1"q日\x1b[0"q\x1b[?2J',),
+        _roles(
+            (0, 0, "wide"), (0, 1, "spacer"), (1, 0, "wide"), (1, 1, "continuation")
+        ),
+        ("界", "日"),
+        (True, False),
+        rows=2,
+        cols=2,
+    ),
+    "decsed2-keeps-protected-head-when-preceding-erased": _WideCase(
+        ('界\x1b[2G\x1b[1"q日\x1b[0"q\x1b[?2J',),
+        _roles((0, 0, "normal"), (1, 0, "wide"), (1, 1, "continuation")),
+        ("", "日"),
+        (True, False),
+        rows=2,
+        cols=2,
     ),
 }
 
