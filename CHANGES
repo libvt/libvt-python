@@ -1,10 +1,21 @@
 # Changelog
 
-## libvt 0.0.1a10 (Yet to be released)
+## libvt 0.0.1a11 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a10 (2026-12-16)
+
+`libvt` 0.0.1a10 hardens insert-mode width shifts, selective erase around
+protected wide characters, and two-column {meth}`~libvt.frame.Frame.to_vt`
+serialization. It adds {class}`~libvt.modes.ModeSet` for direct
+{class}`~libvt.modes.AnsiMode` checks on
+{attr}`Frame.modes <libvt.frame.Frame.modes>`, defaults tmux captures to
+`"3.4"` compatibility, raises the default checkpoint continuation budget,
+adjusts {func}`~libvt.testing.assert_screen` dedenting, and expands
+bundled-wheel, sanitizer, and free-threaded Python verification.
 
 ### Fixes
 
