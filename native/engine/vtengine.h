@@ -267,6 +267,7 @@ void *vtp_style_aux(const vtp_styles *styles, uint32_t id);
  * reference the host passes in. */
 void *vtp_style_aux_install(vtp_styles *styles, uint32_t id, void *aux);
 void vtp_styles_begin(vtp_engine *engine); /* start a new table that vtp_load will adopt */
+void vtp_styles_restore(vtp_engine *engine, vtp_styles *styles); /* restore an earlier table */
 vtp_styles *vtp_engine_styles(vtp_engine *engine);
 
 /* Apply a prefix of data; return the number of bytes consumed. With seal set, a read that is

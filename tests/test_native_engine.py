@@ -2272,3 +2272,243 @@ def test_a_load_refused_for_the_pen_style_releases_each_row_reference_once(
         },
     )
     assert done.returncode == 0, (done.returncode, done.stderr[-400:])
+
+
+def test_engine_load_validates_inputs_and_preserves_state_on_failure() -> None:
+    """Engine.load, load_history and baseline guard mutated inputs and retain styles."""
+    import importlib.util
+    import struct
+
+    from libvt.contrib import _native_engine
+
+    assert LIBRARY is not None
+    _native_engine.admit(LIBRARY, "cow", "strict")
+    spec = importlib.util.spec_from_file_location("_vtengine", LIBRARY)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class ShrinkingBuffer:
+        def __init__(self, owner: list[object]) -> None:
+            self.owner = owner
+
+        def __buffer__(self, flags: int) -> memoryview:
+            del flags
+            self.owner.clear()
+            return memoryview(b"\x00" * 32)
+
+    class DynamicLink:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        @property
+        def uri(self) -> str:
+            self.calls += 1
+            return f"https://example.test/{self.calls}/" + ("x" * 40)
+
+        @property
+        def id(self) -> str:
+            return f"id-{self.calls}-" + ("y" * 24)
+
+    eng = mod.Engine(2, 2)
+    rows: list[object] = []
+    rows.extend([ShrinkingBuffer(rows), b"\x00" * 32])
+    eng.load(
+        rows,
+        [False, False],
+        [1, 2],
+        [None, None],
+        (0, 0, False, 0, 0, -1, 0, 0, 0, 0, 0),
+        b"\x00\x00",
+        0,
+        0,
+        (1024, 1024, 1024, 1024, 10, 1024, 32, 0),
+        [None, None],
+        (0, 0, 0, 0),
+        [None, None],
+        [50, 50],
+    )
+    assert eng.feed(b"\x1b[31mhi") == 0
+
+    # Pin dynamic link strings while C copies them across load/saved_load/set_link.
+    link = DynamicLink()
+    link_row = bytearray(32)
+    struct.pack_into("<IIq", link_row, 0, 1 << 25, 0, 0)
+    uri_len = len(f"https://example.test/{link.calls + 1}/" + ("x" * 40))
+    id_len = len(f"id-{link.calls + 1}-" + ("y" * 24))
+    ext = [[(0, "a", 0, True, False, 1, (0, 0, 0, 0), None, link)], None]
+    eng.load(
+        [bytes(link_row), b"\x00" * 32],
+        [False, False],
+        [3, 4],
+        [None, None],
+        (0, 0, False, 0, 0, -1, 0, 0, 0, 0, 0),
+        b"\x00\x00",
+        0,
+        0,
+        (1024, 1024, 1024, 1024, 10, 1024, 32, 0),
+        [None, None],
+        (0, 0, 0, 0),
+        ext,
+        [48 + 1 + 1 + uri_len + id_len, 50],
+    )
+    eng.saved_load(True, 0, 0, False, False, (0, 0, 0, 0), DynamicLink())
+    eng.set_link(DynamicLink())
+    eng.set_link(None)
+
+    # Bad container shapes or failed validation preserve the loaded style table.
+    with pytest.raises(TypeError):
+        eng.load(
+            ("not", "a-list"),
+            [False, False],
+            [1, 2],
+            [None, None],
+            (0, 0, False, 0, 0, -1, 0, 0, 0, 0, 0),
+            b"\x00\x00",
+            0,
+            0,
+            (1024, 1024, 1024, 1024, 10, 1024, 32, 0),
+            [None, None],
+            (0, 0, 0, 0),
+            [None, None],
+            [50, 50],
+        )
+    with pytest.raises(ValueError, match="load failed"):
+        eng.load(
+            [b"\x00" * 32, b"\x00" * 32],
+            [False, False],
+            [1, 2],
+            [None, None],
+            (99, 0, False, 0, 0, -1, 0, 0, 0, 0, 0),
+            b"\x00\x00",
+            0,
+            0,
+            (1024, 1024, 1024, 1024, 10, 1024, 32, 0),
+            [None, None],
+            (0, 0, 0, 0),
+            [None, None],
+            [50, 50],
+        )
+    with pytest.raises(ValueError, match="row"):
+        eng.load(
+            [b"\x00" * 32, b"\x00" * 32],
+            [False, False],
+            [1, 2],
+            [None, None],
+            (0, 0, False, 0, 0, -1, 0, 0, 0, 0, 0),
+            b"\x00\x00",
+            0,
+            0,
+            (1024, 1024, 1024, 1024, 10, 1024, 32, 0),
+            [None, None],
+            (0, 0, 0, 0),
+            [None, None],
+            [999, 50],
+        )
+    assert eng.feed(b"\x1b[32mok") == 0
+    assert eng.drain()[0] >= 1
+
+    # Overflowing row index in baseline cannot wrap into row 0.
+    with pytest.raises(OverflowError):
+        eng.baseline(
+            [1 << 32],
+            [b"\x00" * 32],
+            [False],
+            [1],
+            [None],
+            [50],
+            [None],
+            (0, 0, False, 0),
+            True,
+            False,
+        )
+    with pytest.raises(TypeError):
+        eng.load_history(("bad",), [False], [1], [None], [None], [50], [None])
+    # Non-tuple pen_key raises TypeError cleanly (not SystemError).
+    with pytest.raises(TypeError):
+        eng.load(
+            [b"\x00" * 32, b"\x00" * 32],
+            [False, False],
+            [1, 2],
+            [None, None],
+            (0, 0, False, 0, 0, -1, 0, 0, 0, 0, 0),
+            b"\x00\x00",
+            0,
+            0,
+            (1024, 1024, 1024, 1024, 10, 1024, 32, 0),
+            [None, None],
+            123,
+            [None, None],
+            [50, 50],
+        )
+
+    # Clearing row extensions and re-entering the engine inside a __buffer__ callback
+    # neither causes use-after-free nor deadlocks on ENGINE_LOCK.
+    sentinel_cell = object()
+    dyn = DynamicLink()
+    ext_row_bytes = bytearray(32)
+    struct.pack_into("<IIq", ext_row_bytes, 0, 1 << 25, 0, 0)
+    ext_charge = 48 + 1 + 1 + uri_len + id_len
+    ext_rows: list[list[tuple[object, ...]] | None] = [
+        [(0, "a", 0, True, False, 1, (0, 0, 0, 0), sentinel_cell, dyn)],
+        None,
+    ]
+
+    class ClearingReentrantBuffer:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = bytearray(payload)
+
+        def __buffer__(self, flags: int) -> memoryview:
+            ext_rows.clear()
+            _ = eng.drain()
+            return memoryview(self._payload)
+
+    eng.load(
+        [bytes(ext_row_bytes), ClearingReentrantBuffer(b"\x00" * 32)],
+        [False, False],
+        [5, 6],
+        [None, None],
+        (0, 0, False, 0, 0, -1, 0, 0, 0, 0, 0),
+        b"\x00\x00",
+        0,
+        0,
+        (1024, 1024, 1024, 1024, 10, 1024, 32, 0),
+        [None, None],
+        (0, 0, 0, 0),
+        ext_rows,
+        [ext_charge, 50],
+    )
+    ext_rows_base: list[list[tuple[object, ...]] | None] = [
+        [(0, "b", 0, True, False, 1, (0, 0, 0, 0), object(), DynamicLink())],
+    ]
+
+    class ReentrantBaselineBuffer:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = bytearray(payload)
+
+        def __buffer__(self, flags: int) -> memoryview:
+            ext_rows_base.clear()
+            _ = eng.drain()
+            return memoryview(self._payload)
+
+    eng.baseline(
+        [0],
+        [ReentrantBaselineBuffer(bytes(ext_row_bytes))],
+        [False],
+        [7],
+        [None],
+        [ext_charge],
+        ext_rows_base,
+        (0, 0, False, 0),
+        True,
+        False,
+    )
+    eng.load_history(
+        [ReentrantBaselineBuffer(b"\x00" * 32)],
+        [False],
+        [8],
+        [None],
+        [None],
+        [50],
+        [None],
+    )

@@ -617,22 +617,162 @@ static int need_engine(EngineObject *self) {
     return 1;
 }
 
+/* Hold unpacked styles and object pins built before ENGINE_LOCK is acquired so zero Python
+ * callbacks run while an engine mutex is held. */
+typedef struct {
+    vtp_style *items;
+    Py_ssize_t len, cap;
+} StyleVec;
+
+static Py_ssize_t stylevec_push(StyleVec *vec, const vtp_style *s) {
+    if (vec->len == vec->cap) {
+        const Py_ssize_t next = vec->cap ? vec->cap * 2 : 16;
+        if (next <= vec->cap || (size_t)next > SIZE_MAX / sizeof *vec->items) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        vtp_style *grown = PyMem_Realloc(vec->items, (size_t)next * sizeof *vec->items);
+        if (grown == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        vec->items = grown;
+        vec->cap = next;
+    }
+    vec->items[vec->len] = *s;
+    return vec->len++;
+}
+
+static void stylevec_clear(StyleVec *vec) {
+    PyMem_Free(vec->items);
+    vec->items = NULL;
+    vec->len = vec->cap = 0;
+}
+
 /* A host style key is (foreground, background, underline color, attributes). */
-static int intern_key(EngineObject *self, PyObject *key, int32_t *id) {
-    vtp_style s;
-    if (!PyArg_ParseTuple(key, "IIII", &s.fg, &s.bg, &s.underline_color, &s.attrs))
+static int unpack_key(PyObject *key, vtp_style *s) {
+    if (!PyTuple_Check(key)) {
+        PyErr_Format(PyExc_TypeError, "expected tuple, got %.100s", Py_TYPE(key)->tp_name);
         return -1;
-    *id = vtp_style_intern(self->engine, &s);
-    if (*id < 0) {
-        PyErr_SetString(PyExc_ValueError, "style table is full");
-        return -1;
+    }
+    return PyArg_ParseTuple(key, "IIII", &s->fg, &s->bg, &s->underline_color, &s->attrs) ? 0 : -1;
+}
+
+static int intern_vec_slice(EngineObject *self, const StyleVec *vec, Py_ssize_t start,
+                            Py_ssize_t count, uint32_t *out) {
+    for (Py_ssize_t i = 0; i < count; i++) {
+        const int32_t id = vtp_style_intern(self->engine, &vec->items[start + i]);
+        if (id < 0)
+            return -1;
+        out[i] = (uint32_t)id;
     }
     return 0;
 }
 
-/* The engine's description of a Hyperlink: its object and the UTF-8 of its uri and id. The strings
- * belong to the Hyperlink, which the host's tuples keep alive while the engine copies them. */
-static int link_desc(PyObject *link, vtp_link_desc *out) {
+typedef struct {
+    PyObject **items;
+    Py_ssize_t len, cap;
+} PinList;
+
+static int pin_push(PinList *pins, PyObject *obj) {
+    if (obj == NULL)
+        return 0;
+    if (pins->len == pins->cap) {
+        const Py_ssize_t next = pins->cap ? pins->cap * 2 : 16;
+        if (next <= pins->cap || (size_t)next > SIZE_MAX / sizeof *pins->items) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        PyObject **grown = PyMem_Realloc(pins->items, (size_t)next * sizeof *pins->items);
+        if (grown == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        pins->items = grown;
+        pins->cap = next;
+    }
+    Py_INCREF(obj);
+    pins->items[pins->len++] = obj;
+    return 0;
+}
+
+static void pin_clear(PinList *pins) {
+    for (Py_ssize_t i = 0; i < pins->len; i++)
+        Py_DECREF(pins->items[i]);
+    PyMem_Free(pins->items);
+    pins->items = NULL;
+    pins->len = pins->cap = 0;
+}
+
+/* Snapshot every item reference of a type-checked list so concurrent threads or re-entrant
+ * Python callbacks cannot shrink or reallocate ob_item mid-loop. */
+static int snapshot_list(PyObject *obj, Py_ssize_t expected, Py_ssize_t *out_n, PyObject ***out,
+                         const char *msg) {
+    if (!PyList_Check(obj)) {
+        PyErr_Format(PyExc_TypeError, "expected list, got %.100s", Py_TYPE(obj)->tp_name);
+        return -1;
+    }
+    Py_ssize_t n = 0;
+    PyObject **items = NULL;
+    int bad_size = 0;
+    int nomem = 0;
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX >= 0x030d0000
+    Py_BEGIN_CRITICAL_SECTION(obj);
+#endif
+    n = PyList_GET_SIZE(obj);
+    if (expected >= 0 && n != expected) {
+        bad_size = 1;
+    } else {
+        items = PyMem_Calloc((size_t)n + 1, sizeof *items);
+        if (items == NULL) {
+            nomem = 1;
+        } else {
+            for (Py_ssize_t i = 0; i < n; i++) {
+                items[i] = PyList_GET_ITEM(obj, i);
+                Py_INCREF(items[i]);
+            }
+        }
+    }
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX >= 0x030d0000
+    Py_END_CRITICAL_SECTION();
+#endif
+    if (bad_size) {
+        PyErr_SetString(PyExc_ValueError, msg);
+        return -1;
+    }
+    if (nomem) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    if (out_n != NULL)
+        *out_n = n;
+    *out = items;
+    return 0;
+}
+
+static void free_snapshot(PyObject **items, Py_ssize_t n) {
+    if (items == NULL)
+        return;
+    for (Py_ssize_t i = 0; i < n; i++)
+        Py_XDECREF(items[i]);
+    PyMem_Free(items);
+}
+
+static int u32_from_ulong(PyObject *obj, uint32_t *out, const char *what) {
+    const unsigned long value = PyLong_AsUnsignedLong(obj);
+    if (value == (unsigned long)-1 && PyErr_Occurred())
+        return -1;
+    if (value > UINT32_MAX) {
+        PyErr_Format(PyExc_OverflowError, "%s exceeds 32-bit range", what);
+        return -1;
+    }
+    *out = (uint32_t)value;
+    return 0;
+}
+
+/* The engine's description of a Hyperlink: its object and the UTF-8 of its uri and id. The link
+ * and string objects stay pinned until the caller finishes copying them into C storage. */
+static int link_desc(PyObject *link, vtp_link_desc *out, PinList *pins) {
     PyObject *uri = PyObject_GetAttrString(link, "uri");
     PyObject *id = uri != NULL ? PyObject_GetAttrString(link, "id") : NULL;
     int status = -1;
@@ -641,12 +781,18 @@ static int link_desc(PyObject *link, vtp_link_desc *out) {
         const char *uri_utf8 = PyUnicode_AsUTF8AndSize(uri, &uri_len);
         const char *id_utf8 = id == Py_None ? NULL : PyUnicode_AsUTF8AndSize(id, &id_len);
         if (uri_utf8 != NULL && (id == Py_None || id_utf8 != NULL)) {
-            out->object = link;
-            out->uri = (const uint8_t *)uri_utf8;
-            out->uri_len = (uint32_t)uri_len;
-            out->id = (const uint8_t *)id_utf8;
-            out->id_len = (uint32_t)id_len;
-            status = 0;
+            if (uri_len < 0 || id_len < 0 || (uint64_t)uri_len > UINT32_MAX ||
+                (uint64_t)id_len > UINT32_MAX) {
+                PyErr_SetString(PyExc_OverflowError, "link string exceeds 32-bit length");
+            } else if (pin_push(pins, link) == 0 && pin_push(pins, uri) == 0 &&
+                       (id == Py_None || pin_push(pins, id) == 0)) {
+                out->object = link;
+                out->uri = (const uint8_t *)uri_utf8;
+                out->uri_len = (uint32_t)uri_len;
+                out->id = (const uint8_t *)id_utf8;
+                out->id_len = (uint32_t)id_len;
+                status = 0;
+            }
         }
     } else if (!PyErr_Occurred()) {
         PyErr_SetString(PyExc_TypeError, "a link needs a str uri and a str or None id");
@@ -656,61 +802,149 @@ static int link_desc(PyObject *link, vtp_link_desc *out) {
     return status;
 }
 
-/* One row's cells that live in the side table: a list of (col, text, role, written, protected,
- * origin, style[, cell[, link]]). */
-static int parse_ext_row(EngineObject *self, PyObject *item, vtp_ext_cell **cells, uint32_t *count) {
+/* Parse one extension list without touching the engine; out[i].pen temporarily holds the index in
+ * svec until the engine lock resolves it to a style id. */
+static int parse_ext_row(PyObject *item, vtp_ext_cell **cells, uint32_t *count, StyleVec *svec,
+                         PinList *pins) {
     *cells = NULL;
     *count = 0;
     if (item == Py_None)
         return 0;
-    const Py_ssize_t n = PyList_Size(item);
-    if (n < 0)
+    Py_ssize_t n = 0;
+    PyObject **entries = NULL;
+    if (snapshot_list(item, -1, &n, &entries, "invalid ext list") < 0)
         return -1;
-    if (n == 0)
+    if (n == 0) {
+        free_snapshot(entries, n);
         return 0;
+    }
+    if ((uint64_t)n > UINT32_MAX) {
+        free_snapshot(entries, n);
+        PyErr_SetString(PyExc_OverflowError, "extension row exceeds 32-bit count");
+        return -1;
+    }
     /* The cells, then one link description for each, in one block. */
     vtp_ext_cell *out = PyMem_Calloc((size_t)n, sizeof *out + sizeof(vtp_link_desc));
     if (out == NULL) {
+        free_snapshot(entries, n);
         PyErr_NoMemory();
         return -1;
     }
     vtp_link_desc *descs = (vtp_link_desc *)(void *)(out + n);
     for (Py_ssize_t i = 0; i < n; i++) {
-        PyObject *entry = PyList_GET_ITEM(item, i);
+        PyObject *entry = entries[i];
         unsigned int col, role;
         PyObject *text, *key, *cell_object = Py_None, *link_object = Py_None;
         int written, protected_;
         long long origin;
+        if (!PyTuple_Check(entry)) {
+            PyErr_Format(PyExc_TypeError, "expected tuple, got %.100s", Py_TYPE(entry)->tp_name);
+            PyMem_Free(out);
+            free_snapshot(entries, n);
+            return -1;
+        }
         if (!PyArg_ParseTuple(entry, "IUIppLO|OO", &col, &text, &role, &written, &protected_, &origin,
                               &key, &cell_object, &link_object)) {
             PyMem_Free(out);
+            free_snapshot(entries, n);
             return -1;
         }
         Py_ssize_t length;
         const char *utf8 = PyUnicode_AsUTF8AndSize(text, &length);
-        int32_t id;
-        if (utf8 == NULL || intern_key(self, key, &id) < 0) {
+        vtp_style style_key;
+        if (utf8 == NULL || unpack_key(key, &style_key) < 0) {
             PyMem_Free(out);
+            free_snapshot(entries, n);
+            return -1;
+        }
+        if (length < 0 || length > VTP_EXT_TEXT) {
+            PyErr_SetString(PyExc_ValueError, "row");
+            PyMem_Free(out);
+            free_snapshot(entries, n);
+            return -1;
+        }
+        const Py_ssize_t style_idx = stylevec_push(svec, &style_key);
+        if (style_idx < 0 || (uint64_t)style_idx > UINT32_MAX || pin_push(pins, text) < 0 ||
+            (cell_object != Py_None && pin_push(pins, cell_object) < 0)) {
+            if (style_idx >= 0 && (uint64_t)style_idx > UINT32_MAX)
+                PyErr_SetString(PyExc_OverflowError, "style count exceeds 32-bit range");
+            PyMem_Free(out);
+            free_snapshot(entries, n);
             return -1;
         }
         out[i].col = col;
         out[i].role = role;
         out[i].flags = (written ? 1u : 0u) | (protected_ ? 2u : 0u);
-        out[i].pen = (uint32_t)id;
+        out[i].pen = (uint32_t)style_idx;
         out[i].origin = origin;
         out[i].len = (uint32_t)length;
         out[i].text = (const uint8_t *)utf8;
         out[i].cell = cell_object == Py_None ? NULL : cell_object;
         if (link_object != Py_None) {
-            if (link_desc(link_object, &descs[i]) < 0) {
+            if (link_desc(link_object, &descs[i], pins) < 0) {
                 PyMem_Free(out);
+                free_snapshot(entries, n);
                 return -1;
             }
             out[i].link = &descs[i];
         }
     }
+    free_snapshot(entries, n);
     *cells = out;
     *count = (uint32_t)n;
+    return 0;
+}
+
+static int parse_palette_row(PyObject *palette, StyleVec *svec, uint32_t **out_remap,
+                             Py_ssize_t *out_start, uint32_t *out_len) {
+    *out_start = svec->len;
+    *out_remap = NULL;
+    *out_len = 0;
+    if (palette == Py_None)
+        return 0;
+    if (!PyTuple_Check(palette)) {
+        PyErr_Format(PyExc_TypeError, "expected tuple, got %.100s", Py_TYPE(palette)->tp_name);
+        return -1;
+    }
+    const Py_ssize_t count = PyTuple_GET_SIZE(palette);
+    if ((uint64_t)count > UINT32_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "palette exceeds 32-bit count");
+        return -1;
+    }
+    uint32_t *map = PyMem_Calloc((size_t)count + 1, sizeof(uint32_t));
+    if (map == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    for (Py_ssize_t k = 0; k < count; k++) {
+        vtp_style style_key;
+        if (unpack_key(PyTuple_GET_ITEM(palette, k), &style_key) < 0 ||
+            stylevec_push(svec, &style_key) < 0) {
+            PyMem_Free(map);
+            return -1;
+        }
+    }
+    *out_remap = map;
+    *out_len = (uint32_t)count;
+    return 0;
+}
+
+static int resolve_row_styles(EngineObject *self, Py_ssize_t n, uint32_t *const *remap,
+                              const Py_ssize_t *remap_start, const uint32_t *remap_len,
+                              vtp_ext_cell *const *exts, const uint32_t *ext_counts,
+                              const StyleVec *ext_svec, const StyleVec *pal_svec) {
+    for (Py_ssize_t y = 0; y < n; y++) {
+        if (remap[y] != NULL &&
+            intern_vec_slice(self, pal_svec, remap_start[y], (Py_ssize_t)remap_len[y], remap[y]) <
+                0)
+            return -1;
+        for (uint32_t i = 0; i < ext_counts[y]; i++) {
+            const int32_t id = vtp_style_intern(self->engine, &ext_svec->items[exts[y][i].pen]);
+            if (id < 0)
+                return -1;
+            exts[y][i].pen = (uint32_t)id;
+        }
+    }
     return 0;
 }
 
@@ -724,55 +958,31 @@ static PyObject *engine_load(EngineObject *self, PyObject *args) {
                           &state_tuple, &tabs, &options, &meta, &limits_tuple, &palette_list,
                           &pen_key, &ext_list, &charge_list))
         return NULL;
+    if (!need_engine(self)) {
+        PyBuffer_Release(&tabs);
+        return NULL;
+    }
     PyObject *result = NULL;
     const uint32_t n = self->rows;
-    const uint8_t **rows = NULL;
-    uint8_t *wrapped = NULL;
-    uint64_t *identity = NULL;
-    void **aux = NULL;
-    Py_buffer *views = NULL;
-    uint32_t **remap = NULL;
-    uint32_t *remap_len = NULL;
-    vtp_ext_cell **exts = NULL;
-    uint32_t *ext_counts = NULL;
-    uint32_t *charges = NULL;
-    uint32_t held = 0;
-    int engaged = 0;
-    ENGINE_LOCK(self);
-    if (!need_engine(self))
-        goto done;
-    if (PyList_Size(row_list) != (Py_ssize_t)n || PyList_Size(wrapped_list) != (Py_ssize_t)n ||
-        PyList_Size(identity_list) != (Py_ssize_t)n || PyList_Size(aux_list) != (Py_ssize_t)n ||
-        PyList_Size(palette_list) != (Py_ssize_t)n || tabs.len != (Py_ssize_t)self->cols) {
+    if (tabs.len != (Py_ssize_t)self->cols) {
         PyErr_SetString(PyExc_ValueError, "load needs one entry per row and one tab flag per column");
-        goto done;
-    }
-    rows = PyMem_Calloc(n, sizeof *rows);
-    wrapped = PyMem_Calloc(n, 1);
-    identity = PyMem_Calloc(n, sizeof *identity);
-    aux = PyMem_Calloc(n, sizeof *aux);
-    views = PyMem_Calloc(n, sizeof *views);
-    remap = PyMem_Calloc(n, sizeof *remap);
-    remap_len = PyMem_Calloc(n, sizeof *remap_len);
-    exts = PyMem_Calloc(n, sizeof *exts);
-    ext_counts = PyMem_Calloc(n, sizeof *ext_counts);
-    charges = PyMem_Calloc(n, sizeof *charges);
-    if (!rows || !wrapped || !identity || !aux || !views || !remap || !remap_len || !exts ||
-        !ext_counts || !charges) {
-        PyErr_NoMemory();
-        goto done;
-    }
-    if (PyList_Size(ext_list) != (Py_ssize_t)n || PyList_Size(charge_list) != (Py_ssize_t)n) {
-        PyErr_SetString(PyExc_ValueError, "load needs one extension list and charge per row");
-        goto done;
+        PyBuffer_Release(&tabs);
+        return NULL;
     }
     vtp_limits limits = {0};
     unsigned long long osc, dcs, apc, hist_rows, hist_bytes, max_grapheme;
     unsigned int repeat, uni;
     unsigned int style_cap = 0;
+    if (!PyTuple_Check(limits_tuple)) {
+        PyErr_Format(PyExc_TypeError, "expected tuple, got %.100s", Py_TYPE(limits_tuple)->tp_name);
+        PyBuffer_Release(&tabs);
+        return NULL;
+    }
     if (!PyArg_ParseTuple(limits_tuple, "KKKIKKKI|I", &osc, &dcs, &apc, &repeat, &hist_rows,
-                          &hist_bytes, &max_grapheme, &uni, &style_cap))
-        goto done;
+                          &hist_bytes, &max_grapheme, &uni, &style_cap)) {
+        PyBuffer_Release(&tabs);
+        return NULL;
+    }
     limits.hist_rows = hist_rows;
     limits.hist_bytes = hist_bytes;
     limits.max_grapheme = max_grapheme;
@@ -783,78 +993,158 @@ static PyObject *engine_load(EngineObject *self, PyObject *args) {
     limits.max_apc = apc;
     limits.max_repeat = repeat;
 
-    /* A fresh style table for this attach; the pen and every row palette intern into it. */
-    vtp_styles_begin(self->engine);
-    if (vtp_failed(self->engine)) {
-        PyErr_NoMemory();
-        goto done;
-    }
-    int32_t pen_id;
-    if (intern_key(self, pen_key, &pen_id) < 0)
-        goto done;
-    for (uint32_t y = 0; y < n; y++) {
-        if (PyObject_GetBuffer(PyList_GET_ITEM(row_list, y), &views[y], PyBUF_SIMPLE) < 0)
-            goto done;
-        held++;
-        if (views[y].len != (Py_ssize_t)self->cols * VTP_COLUMN) {
-            PyErr_SetString(PyExc_ValueError, "row has the wrong byte length");
-            goto done;
-        }
-        rows[y] = views[y].buf;
-        wrapped[y] = (uint8_t)PyObject_IsTrue(PyList_GET_ITEM(wrapped_list, y));
-        identity[y] = PyLong_AsUnsignedLongLong(PyList_GET_ITEM(identity_list, y));
-        if (identity[y] == (uint64_t)-1 && PyErr_Occurred())
-            goto done;
-        PyObject *item = PyList_GET_ITEM(aux_list, y);
-        aux[y] = item == Py_None ? NULL : item;
-        PyObject *palette = PyList_GET_ITEM(palette_list, y);
-        if (palette != Py_None) {
-            const Py_ssize_t count = PyTuple_Size(palette);
-            if (count < 0)
-                goto done;
-            remap[y] = PyMem_Calloc((size_t)count + 1, sizeof(uint32_t));
-            if (remap[y] == NULL) {
-                PyErr_NoMemory();
-                goto done;
-            }
-            remap_len[y] = (uint32_t)count;
-            for (Py_ssize_t k = 0; k < count; k++) {
-                int32_t id;
-                if (intern_key(self, PyTuple_GET_ITEM(palette, k), &id) < 0)
-                    goto done;
-                remap[y][k] = (uint32_t)id;
-            }
-        }
-        if (parse_ext_row(self, PyList_GET_ITEM(ext_list, y), &exts[y], &ext_counts[y]) < 0)
-            goto done;
-        const unsigned long c = PyLong_AsUnsignedLong(PyList_GET_ITEM(charge_list, y));
-        if (c == (unsigned long)-1 && PyErr_Occurred())
-            goto done;
-        charges[y] = (uint32_t)c;
-    }
     vtp_state st = {0};
     unsigned long long glyph, sequence, scrolled;
     int pending, last;
+    if (!PyTuple_Check(state_tuple)) {
+        PyErr_Format(PyExc_TypeError, "expected tuple, got %.100s", Py_TYPE(state_tuple)->tp_name);
+        PyBuffer_Release(&tabs);
+        return NULL;
+    }
     if (!PyArg_ParseTuple(state_tuple, "IIpIIiKKKII", &st.y, &st.x, &pending, &st.anchor_row,
-                          &st.anchor_col, &last, &glyph, &sequence, &scrolled, &st.top, &st.bottom))
-        goto done;
+                          &st.anchor_col, &last, &glyph, &sequence, &scrolled, &st.top, &st.bottom)) {
+        PyBuffer_Release(&tabs);
+        return NULL;
+    }
+    if (st.y >= self->rows || st.x >= self->cols || st.bottom >= self->rows || st.top > st.bottom) {
+        PyErr_SetString(PyExc_ValueError, "load failed (-2)");
+        PyBuffer_Release(&tabs);
+        return NULL;
+    }
+    vtp_style pen_style;
+    if (unpack_key(pen_key, &pen_style) < 0) {
+        PyBuffer_Release(&tabs);
+        return NULL;
+    }
     st.pending = (uint32_t)pending;
     st.last = last;
     st.glyph = glyph;
     st.sequence = sequence;
     st.scrolled = scrolled;
-    st.pen = (uint32_t)pen_id;
+
+    const char *size_msg = "load needs one entry per row and one tab flag per column";
+    PyObject **row_items = NULL, **wrapped_items = NULL, **identity_items = NULL;
+    PyObject **aux_items = NULL, **palette_items = NULL, **ext_items = NULL, **charge_items = NULL;
+    const uint8_t **rows = NULL;
+    uint8_t *wrapped = NULL;
+    uint64_t *identity = NULL;
+    void **aux = NULL;
+    Py_buffer *views = NULL;
+    uint32_t **remap = NULL;
+    Py_ssize_t *remap_start = NULL;
+    uint32_t *remap_len = NULL;
+    vtp_ext_cell **exts = NULL;
+    uint32_t *ext_counts = NULL;
+    uint32_t *charges = NULL;
+    Py_ssize_t held = 0;
+    PinList pins = {0};
+    StyleVec ext_svec = {0}, pal_svec = {0};
+
+    if (snapshot_list(row_list, n, NULL, &row_items, size_msg) < 0 ||
+        snapshot_list(wrapped_list, n, NULL, &wrapped_items, size_msg) < 0 ||
+        snapshot_list(identity_list, n, NULL, &identity_items, size_msg) < 0 ||
+        snapshot_list(aux_list, n, NULL, &aux_items, size_msg) < 0 ||
+        snapshot_list(palette_list, n, NULL, &palette_items, size_msg) < 0 ||
+        snapshot_list(ext_list, n, NULL, &ext_items, "load needs one extension list and charge per row") < 0 ||
+        snapshot_list(charge_list, n, NULL, &charge_items, "load needs one extension list and charge per row") < 0)
+        goto release_lists;
+
+    rows = PyMem_Calloc(n, sizeof *rows);
+    wrapped = PyMem_Calloc(n, 1);
+    identity = PyMem_Calloc(n, sizeof *identity);
+    aux = PyMem_Calloc(n, sizeof *aux);
+    views = PyMem_Calloc(n, sizeof *views);
+    remap = PyMem_Calloc(n, sizeof *remap);
+    remap_start = PyMem_Calloc(n, sizeof *remap_start);
+    remap_len = PyMem_Calloc(n, sizeof *remap_len);
+    exts = PyMem_Calloc(n, sizeof *exts);
+    ext_counts = PyMem_Calloc(n, sizeof *ext_counts);
+    charges = PyMem_Calloc(n, sizeof *charges);
+    if (!rows || !wrapped || !identity || !aux || !views || !remap || !remap_start || !remap_len ||
+        !exts || !ext_counts || !charges) {
+        PyErr_NoMemory();
+        goto release_lists;
+    }
+
+    for (uint32_t y = 0; y < n; y++) {
+        if (PyObject_GetBuffer(row_items[y], &views[y], PyBUF_SIMPLE) < 0)
+            goto release_lists;
+        held++;
+        if (views[y].len != (Py_ssize_t)self->cols * VTP_COLUMN) {
+            PyErr_SetString(PyExc_ValueError, "row has the wrong byte length");
+            goto release_lists;
+        }
+        rows[y] = views[y].buf;
+        const int is_wrapped = PyObject_IsTrue(wrapped_items[y]);
+        if (is_wrapped < 0)
+            goto release_lists;
+        wrapped[y] = (uint8_t)is_wrapped;
+        identity[y] = PyLong_AsUnsignedLongLong(identity_items[y]);
+        if (identity[y] == (uint64_t)-1 && PyErr_Occurred())
+            goto release_lists;
+        PyObject *item = aux_items[y];
+        aux[y] = item == Py_None ? NULL : item;
+        if (parse_palette_row(palette_items[y], &pal_svec, &remap[y], &remap_start[y], &remap_len[y]) < 0)
+            goto release_lists;
+        if (parse_ext_row(ext_items[y], &exts[y], &ext_counts[y], &ext_svec, &pins) < 0)
+            goto release_lists;
+        if (u32_from_ulong(charge_items[y], &charges[y], "charge") < 0)
+            goto release_lists;
+    }
     for (uint32_t y = 0; y < n; y++)
         if (aux[y] != NULL)
             Py_INCREF((PyObject *)aux[y]); /* the engine owns one reference per row */
-    engaged = 1;
-    const int status = vtp_load(self->engine, &st, rows, wrapped, identity, aux,
-                                (const uint32_t *const *)remap, remap_len,
-                                (const vtp_ext_cell *const *)exts, ext_counts, charges, tabs.buf,
-                                options, meta, &limits);
-    if (status != VTP_OK) {
-        /* vtp_load may already own some rows; only release what it did not take. */
-        if (status == VTP_ERR_ROW || status == VTP_ERR_ARGUMENT || status == VTP_ERR_STYLE) { /* vtp_load took nothing */
+
+    int status = VTP_OK;
+    int style_full = 0, nomem = 0, styles_swapped = 0;
+    ENGINE_LOCK(self);
+    vtp_styles *old_styles = vtp_engine_styles(self->engine);
+    if (old_styles != NULL)
+        vtp_styles_retain(old_styles);
+    vtp_styles_begin(self->engine);
+    if (vtp_failed(self->engine)) {
+        nomem = 1;
+    } else {
+        styles_swapped = 1;
+        const int32_t pen_id = vtp_style_intern(self->engine, &pen_style);
+        if (pen_id < 0 ||
+            resolve_row_styles(self, n, remap, remap_start, remap_len, exts, ext_counts, &ext_svec,
+                               &pal_svec) < 0) {
+            style_full = 1;
+        } else {
+            st.pen = (uint32_t)pen_id;
+            status = vtp_load(self->engine, &st, rows, wrapped, identity, aux,
+                              (const uint32_t *const *)remap, remap_len,
+                              (const vtp_ext_cell *const *)exts, ext_counts, charges, tabs.buf,
+                              options, meta, &limits);
+            if (status == VTP_OK) {
+                styles_swapped = 0;
+                self->drained = vtp_serial(self->engine);
+                self->busy = self->claimed = 0;
+            } else if (status != VTP_ERR_ROW && status != VTP_ERR_ARGUMENT &&
+                       status != VTP_ERR_STYLE) {
+                styles_swapped = 0;
+            }
+        }
+    }
+    if (styles_swapped && old_styles != NULL)
+        vtp_styles_restore(self->engine, old_styles);
+    if (old_styles != NULL)
+        vtp_styles_release(old_styles);
+    ENGINE_UNLOCK(self);
+
+    if (nomem) {
+        for (uint32_t y = 0; y < n; y++)
+            if (aux[y] != NULL)
+                Py_DECREF((PyObject *)aux[y]);
+        PyErr_NoMemory();
+    } else if (style_full) {
+        for (uint32_t y = 0; y < n; y++)
+            if (aux[y] != NULL)
+                Py_DECREF((PyObject *)aux[y]);
+        PyErr_SetString(PyExc_ValueError, "style table is full");
+    } else if (status != VTP_OK) {
+        if (status == VTP_ERR_ROW || status == VTP_ERR_ARGUMENT || status == VTP_ERR_STYLE) {
             for (uint32_t y = 0; y < n; y++)
                 if (aux[y] != NULL)
                     Py_DECREF((PyObject *)aux[y]);
@@ -865,15 +1155,15 @@ static PyObject *engine_load(EngineObject *self, PyObject *args) {
             PyErr_SetString(PyExc_ValueError, "style table is full");
         else
             PyErr_Format(PyExc_ValueError, "load failed (%d)", status);
-        goto done;
+    } else {
+        Py_INCREF(Py_None);
+        result = Py_None;
     }
-    self->drained = vtp_serial(self->engine);
-    self->busy = self->claimed = 0;
-    Py_INCREF(Py_None);
-    result = Py_None;
-done:
-    (void)engaged;
-    for (uint32_t y = 0; y < held; y++)
+release_lists:
+    pin_clear(&pins);
+    stylevec_clear(&ext_svec);
+    stylevec_clear(&pal_svec);
+    for (Py_ssize_t y = 0; y < held; y++)
         PyBuffer_Release(&views[y]);
     if (remap != NULL)
         for (uint32_t y = 0; y < n; y++)
@@ -884,7 +1174,6 @@ done:
     PyMem_Free(exts);
     PyMem_Free(ext_counts);
     PyMem_Free(charges);
-    ENGINE_UNLOCK(self);
     PyBuffer_Release(&tabs);
     PyMem_Free(rows);
     PyMem_Free(wrapped);
@@ -892,7 +1181,15 @@ done:
     PyMem_Free(aux);
     PyMem_Free(views);
     PyMem_Free(remap);
+    PyMem_Free(remap_start);
     PyMem_Free(remap_len);
+    free_snapshot(row_items, n);
+    free_snapshot(wrapped_items, n);
+    free_snapshot(identity_items, n);
+    free_snapshot(aux_items, n);
+    free_snapshot(palette_items, n);
+    free_snapshot(ext_items, n);
+    free_snapshot(charge_items, n);
     return result;
 }
 
@@ -1123,15 +1420,23 @@ static PyObject *engine_saved_load(EngineObject *self, PyObject *args) {
     if (!need_engine(self))
         return NULL;
     vtp_style s = {0};
-    if (valid && !PyArg_ParseTuple(key, "IIII", &s.fg, &s.bg, &s.underline_color, &s.attrs))
+    if (valid && (!PyTuple_Check(key) ||
+                  !PyArg_ParseTuple(key, "IIII", &s.fg, &s.bg, &s.underline_color, &s.attrs))) {
+        if (!PyErr_Occurred())
+            PyErr_Format(PyExc_TypeError, "expected tuple, got %.100s", Py_TYPE(key)->tp_name);
         return NULL;
+    }
     vtp_link_desc desc = {0};
-    if (valid && link != Py_None && link_desc(link, &desc) < 0)
+    PinList pins = {0};
+    if (valid && link != Py_None && link_desc(link, &desc, &pins) < 0) {
+        pin_clear(&pins);
         return NULL;
+    }
     ENGINE_LOCK(self);
     vtp_saved_load(self->engine, valid, y, x, pending, wrap, &s,
                    valid && link != Py_None ? &desc : NULL, protect, origin);
     ENGINE_UNLOCK(self);
+    pin_clear(&pins);
     Py_RETURN_NONE;
 }
 
@@ -1141,11 +1446,15 @@ static PyObject *engine_set_link(EngineObject *self, PyObject *args) {
     if (!PyArg_ParseTuple(args, "O", &link) || !need_engine(self))
         return NULL;
     vtp_link_desc desc = {0};
-    if (link != Py_None && link_desc(link, &desc) < 0)
+    PinList pins = {0};
+    if (link != Py_None && link_desc(link, &desc, &pins) < 0) {
+        pin_clear(&pins);
         return NULL;
+    }
     ENGINE_LOCK(self);
     const int status = vtp_link_set(self->engine, link != Py_None ? &desc : NULL);
     ENGINE_UNLOCK(self);
+    pin_clear(&pins);
     if (status < 0)
         return PyErr_NoMemory();
     Py_RETURN_NONE;
@@ -1404,100 +1713,121 @@ static PyObject *engine_baseline(EngineObject *self, PyObject *args) {
         return NULL;
     if (!need_engine(self))
         return NULL;
-    const Py_ssize_t n = PyList_Size(y_list);
-    if (n < 0 || PyList_Size(row_list) != n || PyList_Size(wrapped_list) != n ||
-        PyList_Size(identity_list) != n || PyList_Size(palette_list) != n || PyList_Size(charge_list) != n ||
-        PyList_Size(ext_list) != n) {
-        if (!PyErr_Occurred())
-            PyErr_SetString(PyExc_ValueError, "baseline needs one entry per changed row");
-        return NULL;
-    }
     vtp_state published = {0};
     int pending;
     unsigned long long scrolled;
+    if (!PyTuple_Check(state_tuple)) {
+        PyErr_Format(PyExc_TypeError, "expected tuple, got %.100s", Py_TYPE(state_tuple)->tp_name);
+        return NULL;
+    }
     if (!PyArg_ParseTuple(state_tuple, "IIpK", &published.y, &published.x, &pending, &scrolled))
         return NULL;
     published.pending = (uint32_t)pending;
     published.scrolled = scrolled;
+
+    const char *size_msg = "baseline needs one entry per changed row";
+    Py_ssize_t n = 0;
+    PyObject **y_items = NULL, **row_items = NULL, **wrapped_items = NULL, **identity_items = NULL;
+    PyObject **palette_items = NULL, **charge_items = NULL, **ext_items = NULL;
     PyObject *result = NULL;
-    uint32_t *ys = PyMem_Calloc((size_t)n + 1, sizeof *ys);
-    const uint8_t **rows = PyMem_Calloc((size_t)n + 1, sizeof *rows);
-    uint8_t *wrapped = PyMem_Calloc((size_t)n + 1, 1);
-    uint64_t *identity = PyMem_Calloc((size_t)n + 1, sizeof *identity);
-    Py_buffer *views = PyMem_Calloc((size_t)n + 1, sizeof *views);
-    uint32_t **remap = PyMem_Calloc((size_t)n + 1, sizeof *remap);
-    uint32_t *remap_len = PyMem_Calloc((size_t)n + 1, sizeof *remap_len);
-    uint32_t *charge = PyMem_Calloc((size_t)n + 1, sizeof *charge);
-    vtp_ext_cell **exts = PyMem_Calloc((size_t)n + 1, sizeof *exts);
-    uint32_t *ext_counts = PyMem_Calloc((size_t)n + 1, sizeof *ext_counts);
+    uint32_t *ys = NULL;
+    const uint8_t **rows = NULL;
+    uint8_t *wrapped = NULL;
+    uint64_t *identity = NULL;
+    Py_buffer *views = NULL;
+    uint32_t **remap = NULL;
+    Py_ssize_t *remap_start = NULL;
+    uint32_t *remap_len = NULL;
+    uint32_t *charge = NULL;
+    vtp_ext_cell **exts = NULL;
+    uint32_t *ext_counts = NULL;
     Py_ssize_t held = 0;
-    if (!ys || !rows || !wrapped || !identity || !views || !remap || !remap_len || !charge || !exts ||
-        !ext_counts) {
+    PinList pins = {0};
+    StyleVec ext_svec = {0}, pal_svec = {0};
+
+    if (snapshot_list(y_list, -1, &n, &y_items, size_msg) < 0 ||
+        snapshot_list(row_list, n, NULL, &row_items, size_msg) < 0 ||
+        snapshot_list(wrapped_list, n, NULL, &wrapped_items, size_msg) < 0 ||
+        snapshot_list(identity_list, n, NULL, &identity_items, size_msg) < 0 ||
+        snapshot_list(palette_list, n, NULL, &palette_items, size_msg) < 0 ||
+        snapshot_list(charge_list, n, NULL, &charge_items, size_msg) < 0 ||
+        snapshot_list(ext_list, n, NULL, &ext_items, size_msg) < 0)
+        goto done;
+    if ((uint64_t)n > UINT32_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "baseline row count exceeds 32-bit range");
+        goto done;
+    }
+
+    ys = PyMem_Calloc((size_t)n + 1, sizeof *ys);
+    rows = PyMem_Calloc((size_t)n + 1, sizeof *rows);
+    wrapped = PyMem_Calloc((size_t)n + 1, 1);
+    identity = PyMem_Calloc((size_t)n + 1, sizeof *identity);
+    views = PyMem_Calloc((size_t)n + 1, sizeof *views);
+    remap = PyMem_Calloc((size_t)n + 1, sizeof *remap);
+    remap_start = PyMem_Calloc((size_t)n + 1, sizeof *remap_start);
+    remap_len = PyMem_Calloc((size_t)n + 1, sizeof *remap_len);
+    charge = PyMem_Calloc((size_t)n + 1, sizeof *charge);
+    exts = PyMem_Calloc((size_t)n + 1, sizeof *exts);
+    ext_counts = PyMem_Calloc((size_t)n + 1, sizeof *ext_counts);
+    if (!ys || !rows || !wrapped || !identity || !views || !remap || !remap_start || !remap_len ||
+        !charge || !exts || !ext_counts) {
         PyErr_NoMemory();
         goto done;
     }
-    ENGINE_LOCK(self);
     for (Py_ssize_t i = 0; i < n; i++) {
-        const unsigned long y = PyLong_AsUnsignedLong(PyList_GET_ITEM(y_list, i));
-        if (y == (unsigned long)-1 && PyErr_Occurred())
-            goto unlock;
-        ys[i] = (uint32_t)y;
-        if (PyObject_GetBuffer(PyList_GET_ITEM(row_list, i), &views[i], PyBUF_SIMPLE) < 0)
-            goto unlock;
+        if (u32_from_ulong(y_items[i], &ys[i], "row index") < 0)
+            goto done;
+        if (PyObject_GetBuffer(row_items[i], &views[i], PyBUF_SIMPLE) < 0)
+            goto done;
         held++;
         if (views[i].len != (Py_ssize_t)self->cols * VTP_COLUMN) {
             PyErr_SetString(PyExc_ValueError, "row has the wrong byte length");
-            goto unlock;
+            goto done;
         }
         rows[i] = views[i].buf;
-        wrapped[i] = (uint8_t)PyObject_IsTrue(PyList_GET_ITEM(wrapped_list, i));
-        identity[i] = PyLong_AsUnsignedLongLong(PyList_GET_ITEM(identity_list, i));
+        const int is_wrapped = PyObject_IsTrue(wrapped_items[i]);
+        if (is_wrapped < 0)
+            goto done;
+        wrapped[i] = (uint8_t)is_wrapped;
+        identity[i] = PyLong_AsUnsignedLongLong(identity_items[i]);
         if (identity[i] == (uint64_t)-1 && PyErr_Occurred())
-            goto unlock;
-        const unsigned long c = PyLong_AsUnsignedLong(PyList_GET_ITEM(charge_list, i));
-        if (c == (unsigned long)-1 && PyErr_Occurred())
-            goto unlock;
-        charge[i] = (uint32_t)c;
-        if (parse_ext_row(self, PyList_GET_ITEM(ext_list, i), &exts[i], &ext_counts[i]) < 0)
-            goto unlock;
-        PyObject *palette = PyList_GET_ITEM(palette_list, i);
-        if (palette != Py_None) {
-            const Py_ssize_t count = PyTuple_Size(palette);
-            if (count < 0)
-                goto unlock;
-            remap[i] = PyMem_Calloc((size_t)count + 1, sizeof(uint32_t));
-            if (remap[i] == NULL) {
-                PyErr_NoMemory();
-                goto unlock;
-            }
-            remap_len[i] = (uint32_t)count;
-            for (Py_ssize_t k = 0; k < count; k++) {
-                int32_t id;
-                if (intern_key(self, PyTuple_GET_ITEM(palette, k), &id) < 0)
-                    goto unlock;
-                remap[i][k] = (uint32_t)id;
-            }
-        }
+            goto done;
+        if (u32_from_ulong(charge_items[i], &charge[i], "charge") < 0)
+            goto done;
+        if (parse_ext_row(ext_items[i], &exts[i], &ext_counts[i], &ext_svec, &pins) < 0)
+            goto done;
+        if (parse_palette_row(palette_items[i], &pal_svec, &remap[i], &remap_start[i], &remap_len[i]) < 0)
+            goto done;
     }
-    {
-        const int status = vtp_baseline(self->engine, (uint32_t)n, ys, rows, wrapped, identity,
-                                        (const uint32_t *const *)remap, remap_len,
-                                        (const vtp_ext_cell *const *)exts, ext_counts, charge,
-                                        &published, hist_same, meta_differs);
-        if (status == VTP_ERR_ROW)
-            PyErr_SetString(PyExc_ValueError, "row");
-        else if (status == VTP_ERR_STYLE)
-            PyErr_SetString(PyExc_ValueError, "style table is full");
-        else if (status != VTP_OK)
-            PyErr_Format(PyExc_ValueError, "baseline failed (%d)", status);
-        else {
-            Py_INCREF(Py_None);
-            result = Py_None;
-        }
+    int status = VTP_OK;
+    int style_full = 0;
+    ENGINE_LOCK(self);
+    if (resolve_row_styles(self, n, remap, remap_start, remap_len, exts, ext_counts, &ext_svec,
+                           &pal_svec) < 0) {
+        style_full = 1;
+    } else {
+        status = vtp_baseline(self->engine, (uint32_t)n, ys, rows, wrapped, identity,
+                              (const uint32_t *const *)remap, remap_len,
+                              (const vtp_ext_cell *const *)exts, ext_counts, charge, &published,
+                              hist_same, meta_differs);
     }
-unlock:
     ENGINE_UNLOCK(self);
+    if (style_full)
+        PyErr_SetString(PyExc_ValueError, "style table is full");
+    else if (status == VTP_ERR_ROW)
+        PyErr_SetString(PyExc_ValueError, "row");
+    else if (status == VTP_ERR_STYLE)
+        PyErr_SetString(PyExc_ValueError, "style table is full");
+    else if (status != VTP_OK)
+        PyErr_Format(PyExc_ValueError, "baseline failed (%d)", status);
+    else {
+        Py_INCREF(Py_None);
+        result = Py_None;
+    }
 done:
+    pin_clear(&pins);
+    stylevec_clear(&ext_svec);
+    stylevec_clear(&pal_svec);
     for (Py_ssize_t i = 0; i < held; i++)
         PyBuffer_Release(&views[i]);
     if (remap != NULL)
@@ -1512,10 +1842,18 @@ done:
     PyMem_Free(identity);
     PyMem_Free(views);
     PyMem_Free(remap);
+    PyMem_Free(remap_start);
     PyMem_Free(remap_len);
     PyMem_Free(charge);
     PyMem_Free(exts);
     PyMem_Free(ext_counts);
+    free_snapshot(y_items, n);
+    free_snapshot(row_items, n);
+    free_snapshot(wrapped_items, n);
+    free_snapshot(identity_items, n);
+    free_snapshot(palette_items, n);
+    free_snapshot(charge_items, n);
+    free_snapshot(ext_items, n);
     return result;
 }
 
@@ -1527,79 +1865,103 @@ static PyObject *engine_load_history(EngineObject *self, PyObject *args) {
         return NULL;
     if (!need_engine(self))
         return NULL;
-    const Py_ssize_t n = PyList_Size(row_list);
-    if (n < 0 || PyList_Size(wrapped_list) != n || PyList_Size(identity_list) != n ||
-        PyList_Size(aux_list) != n || PyList_Size(palette_list) != n ||
-        PyList_Size(charge_list) != n || PyList_Size(ext_list) != n) {
-        if (!PyErr_Occurred())
-            PyErr_SetString(PyExc_ValueError, "load_history needs one entry per row");
-        return NULL;
-    }
+    const char *size_msg = "load_history needs one entry per row";
+    Py_ssize_t n = 0;
+    PyObject **row_items = NULL, **wrapped_items = NULL, **identity_items = NULL;
+    PyObject **aux_items = NULL, **palette_items = NULL, **charge_items = NULL, **ext_items = NULL;
     PyObject *result = NULL;
-    const uint8_t **rows = PyMem_Calloc((size_t)n + 1, sizeof *rows);
-    uint8_t *wrapped = PyMem_Calloc((size_t)n + 1, 1);
-    uint64_t *identity = PyMem_Calloc((size_t)n + 1, sizeof *identity);
-    void **aux = PyMem_Calloc((size_t)n + 1, sizeof *aux);
-    Py_buffer *views = PyMem_Calloc((size_t)n + 1, sizeof *views);
-    uint32_t **remap = PyMem_Calloc((size_t)n + 1, sizeof *remap);
-    uint32_t *remap_len = PyMem_Calloc((size_t)n + 1, sizeof *remap_len);
-    uint32_t *charge = PyMem_Calloc((size_t)n + 1, sizeof *charge);
-    vtp_ext_cell **exts = PyMem_Calloc((size_t)n + 1, sizeof *exts);
-    uint32_t *ext_counts = PyMem_Calloc((size_t)n + 1, sizeof *ext_counts);
+    const uint8_t **rows = NULL;
+    uint8_t *wrapped = NULL;
+    uint64_t *identity = NULL;
+    void **aux = NULL;
+    Py_buffer *views = NULL;
+    uint32_t **remap = NULL;
+    Py_ssize_t *remap_start = NULL;
+    uint32_t *remap_len = NULL;
+    uint32_t *charge = NULL;
+    vtp_ext_cell **exts = NULL;
+    uint32_t *ext_counts = NULL;
     Py_ssize_t held = 0;
-    if (!rows || !wrapped || !identity || !aux || !views || !remap || !remap_len || !charge ||
-        !exts || !ext_counts) {
+    PinList pins = {0};
+    StyleVec ext_svec = {0}, pal_svec = {0};
+
+    if (snapshot_list(row_list, -1, &n, &row_items, size_msg) < 0 ||
+        snapshot_list(wrapped_list, n, NULL, &wrapped_items, size_msg) < 0 ||
+        snapshot_list(identity_list, n, NULL, &identity_items, size_msg) < 0 ||
+        snapshot_list(aux_list, n, NULL, &aux_items, size_msg) < 0 ||
+        snapshot_list(palette_list, n, NULL, &palette_items, size_msg) < 0 ||
+        snapshot_list(charge_list, n, NULL, &charge_items, size_msg) < 0 ||
+        snapshot_list(ext_list, n, NULL, &ext_items, size_msg) < 0)
+        goto done;
+    if ((uint64_t)n > UINT32_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "history row count exceeds 32-bit range");
+        goto done;
+    }
+
+    rows = PyMem_Calloc((size_t)n + 1, sizeof *rows);
+    wrapped = PyMem_Calloc((size_t)n + 1, 1);
+    identity = PyMem_Calloc((size_t)n + 1, sizeof *identity);
+    aux = PyMem_Calloc((size_t)n + 1, sizeof *aux);
+    views = PyMem_Calloc((size_t)n + 1, sizeof *views);
+    remap = PyMem_Calloc((size_t)n + 1, sizeof *remap);
+    remap_start = PyMem_Calloc((size_t)n + 1, sizeof *remap_start);
+    remap_len = PyMem_Calloc((size_t)n + 1, sizeof *remap_len);
+    charge = PyMem_Calloc((size_t)n + 1, sizeof *charge);
+    exts = PyMem_Calloc((size_t)n + 1, sizeof *exts);
+    ext_counts = PyMem_Calloc((size_t)n + 1, sizeof *ext_counts);
+    if (!rows || !wrapped || !identity || !aux || !views || !remap || !remap_start || !remap_len ||
+        !charge || !exts || !ext_counts) {
         PyErr_NoMemory();
         goto done;
     }
-    ENGINE_LOCK(self);
     for (Py_ssize_t y = 0; y < n; y++) {
-        if (PyObject_GetBuffer(PyList_GET_ITEM(row_list, y), &views[y], PyBUF_SIMPLE) < 0)
-            goto unlock;
+        if (PyObject_GetBuffer(row_items[y], &views[y], PyBUF_SIMPLE) < 0)
+            goto done;
         held++;
         if (views[y].len != (Py_ssize_t)self->cols * VTP_COLUMN) {
             PyErr_SetString(PyExc_ValueError, "row has the wrong byte length");
-            goto unlock;
+            goto done;
         }
         rows[y] = views[y].buf;
-        wrapped[y] = (uint8_t)PyObject_IsTrue(PyList_GET_ITEM(wrapped_list, y));
-        identity[y] = PyLong_AsUnsignedLongLong(PyList_GET_ITEM(identity_list, y));
+        const int is_wrapped = PyObject_IsTrue(wrapped_items[y]);
+        if (is_wrapped < 0)
+            goto done;
+        wrapped[y] = (uint8_t)is_wrapped;
+        identity[y] = PyLong_AsUnsignedLongLong(identity_items[y]);
         if (identity[y] == (uint64_t)-1 && PyErr_Occurred())
-            goto unlock;
-        PyObject *item = PyList_GET_ITEM(aux_list, y);
+            goto done;
+        PyObject *item = aux_items[y];
         aux[y] = item == Py_None ? NULL : item;
-        const unsigned long c = PyLong_AsUnsignedLong(PyList_GET_ITEM(charge_list, y));
-        if (c == (unsigned long)-1 && PyErr_Occurred())
-            goto unlock;
-        charge[y] = (uint32_t)c;
-        if (parse_ext_row(self, PyList_GET_ITEM(ext_list, y), &exts[y], &ext_counts[y]) < 0)
-            goto unlock;
-        PyObject *palette = PyList_GET_ITEM(palette_list, y);
-        if (palette != Py_None) {
-            const Py_ssize_t count = PyTuple_Size(palette);
-            if (count < 0)
-                goto unlock;
-            remap[y] = PyMem_Calloc((size_t)count + 1, sizeof(uint32_t));
-            if (remap[y] == NULL) {
-                PyErr_NoMemory();
-                goto unlock;
-            }
-            remap_len[y] = (uint32_t)count;
-            for (Py_ssize_t k = 0; k < count; k++) {
-                int32_t id;
-                if (intern_key(self, PyTuple_GET_ITEM(palette, k), &id) < 0)
-                    goto unlock;
-                remap[y][k] = (uint32_t)id;
-            }
-        }
+        if (u32_from_ulong(charge_items[y], &charge[y], "charge") < 0)
+            goto done;
+        if (parse_ext_row(ext_items[y], &exts[y], &ext_counts[y], &ext_svec, &pins) < 0)
+            goto done;
+        if (parse_palette_row(palette_items[y], &pal_svec, &remap[y], &remap_start[y], &remap_len[y]) < 0)
+            goto done;
     }
     for (Py_ssize_t y = 0; y < n; y++)
         if (aux[y] != NULL)
             Py_INCREF((PyObject *)aux[y]);
-    const int status = vtp_hist_load(self->engine, (uint32_t)n, rows, wrapped, identity, aux,
-                                     (const uint32_t *const *)remap, remap_len,
-                                     (const vtp_ext_cell *const *)exts, ext_counts, charge);
-    if (status != VTP_OK) {
+
+    int status = VTP_OK;
+    int style_full = 0;
+    ENGINE_LOCK(self);
+    if (resolve_row_styles(self, n, remap, remap_start, remap_len, exts, ext_counts, &ext_svec,
+                           &pal_svec) < 0) {
+        style_full = 1;
+    } else {
+        status = vtp_hist_load(self->engine, (uint32_t)n, rows, wrapped, identity, aux,
+                               (const uint32_t *const *)remap, remap_len,
+                               (const vtp_ext_cell *const *)exts, ext_counts, charge);
+    }
+    ENGINE_UNLOCK(self);
+
+    if (style_full) {
+        for (Py_ssize_t y = 0; y < n; y++)
+            if (aux[y] != NULL)
+                Py_DECREF((PyObject *)aux[y]);
+        PyErr_SetString(PyExc_ValueError, "style table is full");
+    } else if (status != VTP_OK) {
         if (status == VTP_ERR_ROW || status == VTP_ERR_ARGUMENT || status == VTP_ERR_STYLE)
             for (Py_ssize_t y = 0; y < n; y++)
                 if (aux[y] != NULL)
@@ -1610,13 +1972,14 @@ static PyObject *engine_load_history(EngineObject *self, PyObject *args) {
             PyErr_SetString(PyExc_ValueError, "style table is full");
         else
             PyErr_Format(PyExc_ValueError, "load_history failed (%d)", status);
-        goto unlock;
+    } else {
+        Py_INCREF(Py_None);
+        result = Py_None;
     }
-    Py_INCREF(Py_None);
-    result = Py_None;
-unlock:
-    ENGINE_UNLOCK(self);
 done:
+    pin_clear(&pins);
+    stylevec_clear(&ext_svec);
+    stylevec_clear(&pal_svec);
     for (Py_ssize_t y = 0; y < held; y++)
         PyBuffer_Release(&views[y]);
     if (remap != NULL)
@@ -1628,6 +1991,7 @@ done:
     PyMem_Free(aux);
     PyMem_Free(views);
     PyMem_Free(remap);
+    PyMem_Free(remap_start);
     PyMem_Free(remap_len);
     PyMem_Free(charge);
     if (exts != NULL)
@@ -1635,6 +1999,13 @@ done:
             PyMem_Free(exts[y]);
     PyMem_Free(exts);
     PyMem_Free(ext_counts);
+    free_snapshot(row_items, n);
+    free_snapshot(wrapped_items, n);
+    free_snapshot(identity_items, n);
+    free_snapshot(aux_items, n);
+    free_snapshot(palette_items, n);
+    free_snapshot(charge_items, n);
+    free_snapshot(ext_items, n);
     return result;
 }
 
