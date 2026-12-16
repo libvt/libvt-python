@@ -748,3 +748,71 @@ def test_vt_export_handles_two_column_retained_halves_bottom_wraps_and_phantom()
         ),
     ):
         assert isinstance(bad.to_vt(), bytes)
+
+
+def test_frame_modes_supports_ansi_mode_and_set_operations() -> None:
+    """AnsiMode checks work on Frame.modes without colliding with DEC modes."""
+    import dataclasses
+
+    from libvt.modes import AnsiMode, DecMode, ModeSet
+    from libvt.recording import Checkpoint
+
+    term = vt.Terminal(rows=2, cols=8)
+    term.feed(b"\x1b[4h\x1b[20h")
+    frame = term.frame
+
+    assert isinstance(frame.modes, frozenset)
+    assert isinstance(frame.modes, ModeSet)
+    assert isinstance(frame.modes.copy(), ModeSet)
+    assert AnsiMode.INSERT in frame.modes.copy()
+    assert AnsiMode.INSERT in frame.modes
+    assert AnsiMode.NEWLINE in frame.modes
+    assert DecMode.AUTOWRAP in frame.modes
+    assert 4 not in frame.modes
+    assert 20 not in frame.modes
+    assert 10004 in frame.modes
+    assert 10020 in frame.modes
+    assert frame.modes == frozenset(frame.modes)
+
+    added = frame.modes | {AnsiMode.INSERT, 6}
+    assert isinstance(added, ModeSet)
+    assert dataclasses.replace(frame, modes=added).modes == added
+    assert 6 in added and AnsiMode.INSERT in added
+    removed = frame.modes - {AnsiMode.INSERT}
+    assert isinstance(removed, ModeSet)
+    assert AnsiMode.INSERT not in removed and AnsiMode.NEWLINE in removed
+    common = frame.modes & {AnsiMode.INSERT, DecMode.AUTOWRAP, 4}
+    assert isinstance(common, ModeSet)
+    assert common == frozenset({10004, int(DecMode.AUTOWRAP)})
+    toggled = frame.modes ^ {AnsiMode.INSERT, 6}
+    assert isinstance(toggled, ModeSet)
+    assert AnsiMode.INSERT not in toggled and 6 in toggled
+    reflected_or = frozenset({AnsiMode.INSERT, 6}) | frame.modes
+    assert isinstance(reflected_or, ModeSet) and 4 not in reflected_or
+    reflected_and = frozenset({AnsiMode.INSERT, 4}) & frame.modes
+    assert isinstance(reflected_and, ModeSet)
+    assert reflected_and == frozenset({10004})
+    reflected_sub = frozenset({AnsiMode.INSERT, 6}) - frame.modes
+    assert isinstance(reflected_sub, ModeSet)
+    assert reflected_sub == frozenset({6})
+    reflected_xor = frozenset({AnsiMode.INSERT}) ^ frame.modes
+    assert isinstance(reflected_xor, ModeSet)
+    assert AnsiMode.INSERT not in reflected_xor
+    mixed_sub = frozenset({"x", 6, AnsiMode.INSERT}) - frame.modes
+    assert type(mixed_sub) is frozenset and mixed_sub == frozenset({"x", 6})
+    assert isinstance(frame.modes.union({AnsiMode.INSERT}), ModeSet)
+    assert isinstance(frame.modes.intersection({AnsiMode.INSERT}), ModeSet)
+    assert isinstance(frame.modes.difference({AnsiMode.INSERT}), ModeSet)
+    assert isinstance(frame.modes.symmetric_difference({AnsiMode.INSERT}), ModeSet)
+    assert frame.modes >= {AnsiMode.INSERT, DecMode.AUTOWRAP}
+    assert ModeSet([AnsiMode.INSERT, DecMode.AUTOWRAP]) <= frame.modes
+    assert ModeSet([AnsiMode.INSERT]).issubset(frame.modes)
+    assert not frame.modes.isdisjoint({AnsiMode.INSERT})
+    assert frame.modes.isdisjoint({4})
+
+    restored = Checkpoint.from_terminal(term).restore()
+    assert isinstance(restored.frame.modes, ModeSet)
+    assert AnsiMode.INSERT in restored.frame.modes
+    assert 4 not in restored.frame.modes
+    restored.feed(b"\x1b[4l")
+    assert AnsiMode.INSERT not in restored.frame.modes

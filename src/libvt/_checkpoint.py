@@ -31,6 +31,7 @@ from . import (
     graphics,
     host,
     input as keyboard,
+    modes,
     parser as vt_parser,
     status,
     style,
@@ -1601,7 +1602,10 @@ class _Reader:
             msg = "saved control payload exceeds recipient byte ceiling"
             raise CheckpointError(msg)
         if p.continuation_bytes > limits.max_continuation_bytes:
-            msg = "continuation exceeds recipient byte ceiling"
+            msg = (
+                f"continuation ({p.continuation_bytes} bytes) exceeds "
+                f"Limits.max_continuation_bytes ({limits.max_continuation_bytes})"
+            )
             raise CheckpointError(msg)
         return p
 
@@ -1694,7 +1698,7 @@ class _Reader:
             history=tuple(history),
             cell_pixels=None if pixels is None else _unpixels(pixels),
             buffer_kind=buffer,
-            modes=frozenset(
+            modes=modes.ModeSet(
                 _int(m, "mode", 0, _I31)
                 for m in _list(record["modes"], "modes", 1 << 12)
             ),

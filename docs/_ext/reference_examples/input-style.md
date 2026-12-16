@@ -181,6 +181,20 @@ characters to its right.
 (4, 'Zabc')
 ```
 
+% example-for: modes/modeset
+
+Check ANSI and DEC mode membership on a published frame without colliding with
+private mode 4.
+
+```{doctest}
+>>> from libvt import Terminal
+>>> from libvt.modes import AnsiMode, DecMode
+>>> term = Terminal(rows=1, cols=6)
+>>> term.feed(b"\x1b[4h")
+>>> AnsiMode.INSERT in term.frame.modes, 4 in term.frame.modes, DecMode.AUTOWRAP in term.frame.modes
+(True, False, True)
+```
+
 % example-for: modes/decmode
 
 Inspect the published mode set using {py:class}`DecMode`. Entering and leaving

@@ -47,6 +47,7 @@ from ..frame import (
     _Snapshot,
 )
 from ..grid import Grid, _same_origins, _same_row_objects
+from ..modes import ModeSet
 from ..observation import frame_bytes
 from ..parser import Print, _AbortedOsc
 from ..style import RGB, AnsiColor, Hyperlink, Indexed, Style, UnderlineStyle
@@ -1078,7 +1079,7 @@ class NativeBinding:
         template = dataclasses.replace(
             template,
             cursor=dataclasses.replace(template.cursor, visible=25 in modes),
-            modes=frozenset(modes),
+            modes=ModeSet(modes),
             input_state=term._input_state(d["_native_grid"]),
         )
         _set_metadata(term, eng, template)

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from . import _short_repr
 from .config import Theme, UnicodeBehavior
+from .modes import ModeSet
 from .status import ProgramStatus
 from .style import Appearance, Hyperlink, Style
 
@@ -778,6 +779,9 @@ class Region(_Backed):
         return tuple(out)
 
 
+_EMPTY_MODES = ModeSet()
+
+
 @dataclass(frozen=True, slots=True)
 class Frame(Region):
     """One immutable publication of a terminal viewport and its metadata."""
@@ -786,7 +790,7 @@ class Frame(Region):
     history: tuple[Row, ...] = ()
     cell_pixels: CellPixels | None = None
     buffer_kind: str = "primary"
-    modes: frozenset[int] = frozenset()
+    modes: ModeSet = _EMPTY_MODES
     input_state: InputState | None = None
     title: str = ""
     cwd: ReportedDirectory | None = None
@@ -804,6 +808,11 @@ class Frame(Region):
     prompt_zones: tuple[PromptZone, ...] = field(default=(), kw_only=True)
     window_name: str | None = field(default=None, kw_only=True)
     _byte_charge: int = field(default=-1, init=False, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Normalize mode sets constructed directly by callers or fixtures."""
+        if type(self.modes) is not ModeSet:
+            object.__setattr__(self, "modes", ModeSet(self.modes))
 
     @classmethod
     def _sealed(cls, snapshot: _Snapshot, template: Frame, revision: Revision) -> Frame:

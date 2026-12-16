@@ -349,8 +349,15 @@ def _encode(value: object) -> bytes:
         elif isinstance(o, dict):
             record = ["d", [[pack(k), pack(v)] for k, v in o.items()]]
         elif isinstance(o, (list, tuple, set, frozenset)):
+            tag_type = (
+                list
+                if isinstance(o, list)
+                else frozenset
+                if isinstance(o, frozenset)
+                else type(o)
+            )
             record = [
-                _COLLECTION_TAGS[list if isinstance(o, list) else type(o)],
+                _COLLECTION_TAGS[tag_type],
                 list(map(pack, o)),
             ]
         elif isinstance(o, (Grid, parser.Parser)):
@@ -645,7 +652,11 @@ def _decode_table(raw: bytes, limits: Limits) -> object:
                     msg = "saved control payload exceeds recipient byte ceiling"
                     raise CheckpointError(msg)
                 if v.continuation_bytes > limits.max_continuation_bytes:
-                    msg = "continuation exceeds recipient byte ceiling"
+                    msg = (
+                        f"continuation ({v.continuation_bytes} bytes) exceeds "
+                        f"Limits.max_continuation_bytes "
+                        f"({limits.max_continuation_bytes})"
+                    )
                     raise CheckpointError(msg)
         else:
             msg = "unsupported stored value"
@@ -1004,7 +1015,10 @@ class Checkpoint:
         term._quiesce_native()  # an optional engine hands the viewport back first
         lim = term._config.limits
         if term._parser.continuation_bytes > lim.max_continuation_bytes:
-            msg = "continuation exceeds configured budget"
+            msg = (
+                f"continuation ({term._parser.continuation_bytes} bytes) exceeds "
+                f"Limits.max_continuation_bytes ({lim.max_continuation_bytes})"
+            )
             raise CheckpointError(msg)
         if term._requests:
             msg = "resolve pending host requests before saving"

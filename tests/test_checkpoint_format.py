@@ -315,7 +315,7 @@ def test_an_erased_image_keeps_all_its_visibility_bits(cols: int) -> None:
     term.feed(f'\x1bPq"1;1;{cols * 8};{cols * 16}#1!24~-!24~\x1b\\\x1b[2;2HX'.encode())
     mask = term.frame.graphics[0].visible_mask
     assert mask is not None and mask.bit_length() == cols**2
-    resumed = restore(payload(term))
+    resumed = restore(payload(term), vt.Limits())
     assert resumed.frame.graphics == term.frame.graphics
     assert payload(resumed) == payload(term)
 

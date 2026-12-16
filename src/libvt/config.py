@@ -184,7 +184,7 @@ class Limits:
     max_placements: int = 1024
     max_keyboard_depth: int = 8
     max_checkpoint_bytes: int = 67_108_864
-    max_continuation_bytes: int = 0
+    max_continuation_bytes: int = 4096
     max_scrollback_bytes: int = 67_108_864
     max_transfer_bytes: int = 8_388_608
     max_active_transfer_bytes: int = 16_777_216

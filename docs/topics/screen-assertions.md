@@ -5,10 +5,10 @@
 markers. The {doc}`boxed assertion recipe </examples/testing/assert-screen-box>`
 shows the expected box beside the screen.
 
-For {py:func}`~libvt.testing.assert_screen`, a one-line string keeps
-its leading spaces. A multiline string drops common indentation and one
-framing newline at either end. An explicit empty row still checks a
-physical row.
+For {py:func}`~libvt.testing.assert_screen`, a string starting with a newline
+drops common indentation and one framing newline at either end. Other strings
+drop only a trailing newline and keep their leading spaces. An explicit empty
+row still checks a physical row.
 
 ## Assert a wrapped row
 

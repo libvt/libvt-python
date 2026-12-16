@@ -149,6 +149,37 @@ def test_capture_commands_select_version_and_reject_invalid_records(
         tmux.capture_pane("one\ntwo")
 
 
+def test_capture_defaults_to_tmux_3_4_compatible_flags() -> None:
+    """Default capture plans omit -F so tmux 3.4-3.6 servers do not reject them."""
+    from libvt.frame import Size
+    from libvt.surface import Rect
+
+    pane_default = tmux.capture_pane("%0", nonce="default_case")
+    assert "-F" not in pane_default.argv
+    assert "-T" in pane_default.argv
+    assert "-J" in pane_default.argv
+
+    layout = tmux.Layout(
+        window_id="@0",
+        size=Size(4, 10),
+        panes=(("%0", Rect(0, 0, 4, 10)),),
+    )
+    window_default = tmux.capture_window(layout, nonce="default_window")
+    default_capture_steps = [
+        argv for name, argv in window_default._steps if argv[0] == "capture-pane"
+    ]
+    assert default_capture_steps
+    assert all("-F" not in step_argv for step_argv in default_capture_steps)
+
+    pane_37 = tmux.capture_pane("%0", tmux_version="3.7", nonce="version_37")
+    assert "-F" in pane_37.argv
+    window_38 = tmux.capture_window(layout, tmux_version="3.8a", nonce="version_38")
+    v38_capture_steps = [
+        argv for name, argv in window_38._steps if argv[0] == "capture-pane"
+    ]
+    assert any("-F" in step_argv for step_argv in v38_capture_steps)
+
+
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")
 def test_addressed_window_keeps_native_styled_pane_border_formats(
     tmp_path: pathlib.Path,

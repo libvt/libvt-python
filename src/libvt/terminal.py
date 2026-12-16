@@ -66,7 +66,7 @@ from .graphics import (
 from .grid import Grid, _same_origins, _same_row_objects, geometry
 from .host import ReportedDirectory, _shell_bytes, reported
 from .input import InputEvent, InputState, encode
-from .modes import _WIRE_MODES, DecMode
+from .modes import _WIRE_MODES, DecMode, ModeSet
 from .observation import Observer, Publications, View
 from .status import ProgramStatus, StatusState, _report
 from .style import Hyperlink, Style, sgr, wire
@@ -507,7 +507,7 @@ class Terminal:
             g.history_snapshot,
             self._pixels,
             "primary" if g.primary else "alternate",
-            frozenset(self._modes),
+            ModeSet(self._modes),
             self._input_state(g),
             self._title,
             self._cwd,
