@@ -225,8 +225,8 @@ def assert_screen(
     if isinstance(expected, str):
         block = (
             textwrap.dedent(expected).removeprefix("\n").removesuffix("\n")
-            if "\n" in expected
-            else expected
+            if expected.startswith("\n")
+            else expected.removesuffix("\n")
         )
         lines = tuple(block.split("\n")) if block else ()
     else:

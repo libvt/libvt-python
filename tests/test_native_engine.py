@@ -2512,3 +2512,17 @@ def test_engine_load_validates_inputs_and_preserves_state_on_failure() -> None:
         [50],
         [None],
     )
+
+
+def test_native_and_python_frames_support_ansi_mode_membership() -> None:
+    """Native-backed and pure-Python frames both expose AnsiMode via ModeSet."""
+    from libvt.modes import AnsiMode, DecMode, ModeSet
+
+    pure, native = pair("cow")
+    for term in (pure, native):
+        term.feed(b"\x1b[4hhello")
+        assert isinstance(term.frame.modes, ModeSet)
+        assert AnsiMode.INSERT in term.frame.modes
+        assert 4 not in term.frame.modes
+        assert DecMode.AUTOWRAP in term.frame.modes
+    same(pure, native)

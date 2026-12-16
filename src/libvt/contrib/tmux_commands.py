@@ -283,13 +283,18 @@ def _pane_plan(
 def capture_pane(
     target: str | None = None,
     *,
-    tmux_version: str | tuple[int, int] = "3.8a",
+    tmux_version: str | tuple[int, int] = "3.4",
     history_lines: int | None = None,
     include_saved_primary: bool = True,
     nonce: str | None = None,
     limits: Limits = _DEFAULT_LIMITS,
 ) -> CaptureCommand[PaneCapture]:
-    """Collect a pane, its history and saved primary in a single invocation."""
+    """Collect a pane, its history and saved primary in a single invocation.
+
+    Defaults to tmux ``"3.4"`` so captures work on tmux 3.4-3.6 servers where
+    ``capture-pane -F`` is unavailable; pass a server version such as ``"3.7"``
+    or ``"3.8a"`` when querying newer servers to enable ``-F`` line flags.
+    """
     steps, decode = _pane_plan(
         target, tmux_version, history_lines, include_saved_primary, limits
     )
@@ -409,13 +414,17 @@ class WindowCapture:
 def capture_window(
     layout: Layout,
     *,
-    tmux_version: str | tuple[int, int] = "3.8a",
+    tmux_version: str | tuple[int, int] = "3.4",
     history_lines: int | None = 0,
     refresh_layout: bool = False,
     nonce: str | None = None,
     limits: Limits = _DEFAULT_LIMITS,
 ) -> CaptureCommand[WindowCapture]:
-    """Collect addressed panes in one queue and check focus and layout on both sides."""
+    """Collect addressed panes in one queue and check focus and layout on both sides.
+
+    Defaults to tmux ``"3.4"`` so captures omit ``capture-pane -F`` on tmux
+    3.4-3.6 servers; pass ``tmux_version`` from the live server when available.
+    """
     steps = list(_list_steps(layout.window_id, "before_"))
     decoders = {}
     for i, (name, _) in enumerate(layout.panes):

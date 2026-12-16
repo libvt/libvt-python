@@ -376,8 +376,8 @@ def test_saved_file_counts_body_bytes_and_continuation_is_a_save_limit(
     with pytest.raises(CheckpointError):
         Checkpoint.load(file, limits=vt.Limits(max_checkpoint_bytes=count - 1))
     received = loaded.restore()
-    received.feed(b"\x1b[")
-    with pytest.raises(CheckpointError, match="continuation"):
+    received.feed(b"\x1b[0000")
+    with pytest.raises(CheckpointError, match=r"Limits\.max_continuation_bytes"):
         received.checkpoint()
     received.feed(b"6n")
     assert received.take_replies() == b"\x1b[1;1R"
@@ -389,6 +389,32 @@ def test_saved_file_counts_body_bytes_and_continuation_is_a_save_limit(
     assert not pending.at_ground_state
     pending.feed(b"6n")
     assert pending.take_replies() == b"\x1b[1;1R"
+
+
+def test_default_limits_checkpoint_split_utf8_and_partial_controls() -> None:
+    """Default Limits allow typical partial sequences while small caps explain why."""
+    assert vt.Limits().max_continuation_bytes == 4096
+
+    for prefix, suffix, expected in (
+        (b"\xe6\xbc", b"\xa2", "漢"),
+        (b"\x1b[3", b"1mX", "X"),
+        (b"\x1b]0;tit", b"le\x07OK", "OK"),
+    ):
+        term = vt.Terminal(rows=1, cols=6)
+        term.feed(prefix)
+        resumed = term.checkpoint().restore()
+        resumed.feed(suffix)
+        assert resumed.frame.text == expected
+
+    tiny = vt.Terminal(
+        rows=1, cols=6, config=vt.Config(limits=vt.Limits(max_continuation_bytes=0))
+    )
+    tiny.feed(b"\x1b[")
+    with pytest.raises(
+        CheckpointError,
+        match=r"continuation \(2 bytes\) exceeds Limits\.max_continuation_bytes \(0\)",
+    ):
+        tiny.checkpoint()
 
 
 def test_host_decisions_and_event_queues_belong_to_their_live_sources() -> None:

@@ -119,7 +119,7 @@ MODULES = {
             ),
         },
     ),
-    "modes": Module("Modes", {"Interpret mode reports": "DecMode AnsiMode"}),
+    "modes": Module("Modes", {"Interpret mode reports": "DecMode AnsiMode ModeSet"}),
     "status": Module("Status", {"Read a task": "ProgramStatus StatusState BlockKind"}),
     "host": Module(
         "Host Directories",

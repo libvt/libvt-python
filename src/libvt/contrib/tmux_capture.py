@@ -19,7 +19,7 @@ from ..config import (
 from ..errors import LimitExceeded
 from ..frame import Cursor, Fidelity, Frame, Position, PromptKind, PromptZone, Row
 from ..host import reported
-from ..modes import _WIRE_MODES
+from ..modes import _WIRE_MODES, ModeSet
 from ..style import Style, sgr
 from ..terminal import _DEC, _MOUSE_ENCODING, _MOUSE_TRACKING, Terminal
 from ..unicode import joins, width as display_width
@@ -683,7 +683,7 @@ def decode_capture(
         if alt
         else zones(paint.flags[history_count : history_count + rows]),
         buffer_kind="alternate" if alt else "primary",
-        modes=frozenset(modes),
+        modes=ModeSet(modes),
         cwd=reported(cwd.encode(), "tmux") if isinstance(cwd, str) and cwd else None,
         title=title if isinstance(title, str) else "",
         icon_title=None,

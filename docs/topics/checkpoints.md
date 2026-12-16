@@ -47,8 +47,8 @@ Readers with the previous file open can finish reading it.
 stream. It rejects truncated, trailing or over-budget data and any file that
 does not follow {doc}`the checkpoint format <checkpoint-format>` with
 {py:exc}`~libvt.errors.CheckpointError`. The recipient's default continuation
-budget is zero. Resolve pending host decisions before saving. On POSIX a
-successful save installs an owner-only file.
+budget allows 4096 bytes of unfinished sequence input. Resolve pending host
+decisions before saving. On POSIX a successful save installs an owner-only file.
 
 New checkpoints use format 2. A recording that starts from a format 2 state
 uses journal version 2. Readers here also accept format 1. Update the reader

@@ -180,6 +180,31 @@ def test_screen_difference_uses_complete_glyphs_and_stored_columns(
     )
 
 
+def test_assert_screen_preserves_leading_spaces_on_single_and_multilines() -> None:
+    """Only triple-quoted blocks starting with a newline dedent common indentation."""
+    single = _term(2, 6, "  hi")
+    assert_screen(single, "  hi")
+    assert_screen(single, "  hi\n")
+    assert_screen(single, single.frame.text + "\n")
+
+    spaces = _term(2, 6, "  ")
+    assert_screen(spaces, "  ")
+    assert_screen(spaces, "  \n")
+
+    two_indented = _term(2, 10, "  hi\r\n  there")
+    assert_screen(two_indented, "  hi\n  there")
+    assert_screen(two_indented, two_indented.frame.text)
+
+    triple = _term(2, 10, "hello\r\n  world")
+    assert_screen(
+        triple,
+        """
+        hello
+          world
+        """,
+    )
+
+
 @pytest.mark.parametrize("scrollback", [2000, 0], ids=["kept", "dropped"])
 def test_scrubbing_ignores_history_rows_above_the_viewport(scrollback: int) -> None:
     """A match that needs a retained row never forms, kept or not."""

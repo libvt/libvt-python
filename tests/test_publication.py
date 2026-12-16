@@ -325,7 +325,13 @@ def test_observer_timeout_reports_the_live_parser_after_an_incomplete_csi() -> N
 
 def test_exact_continuation_and_fork(tmp_path: pathlib.Path) -> None:
     """Fork immediately or set an adequate budget for a portable partial sequence."""
-    term = vt.Terminal(rows=1, cols=5)
+    term = vt.Terminal(
+        rows=1,
+        cols=5,
+        config=vt.Config(
+            limits=dataclasses.replace(vt.Limits(), max_continuation_bytes=0)
+        ),
+    )
     term.feed(b"\xe7")
     with pytest.raises(CheckpointError):
         term.checkpoint()
