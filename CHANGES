@@ -19,6 +19,24 @@ their second column holds an unprotected wrap spacer. In addition,
 bottom-margin wraps, and non-blank `tmux` phantom cursor states without
 raising `ValueError`.
 
+#### Handle standard ANSI modes, continuation defaults, `assert_screen`, and `tmux` captures (#253)
+
+{attr}`Frame.modes <libvt.frame.Frame.modes>` now uses
+{class}`~libvt.modes.ModeSet` so checking {attr}`~libvt.modes.AnsiMode.INSERT`
+or {attr}`~libvt.modes.AnsiMode.NEWLINE` against a frame matches active standard
+ANSI modes without colliding with DEC private modes.
+
+{func}`~libvt.contrib.tmux.capture_pane` and
+{func}`~libvt.contrib.tmux.capture_window` now default `tmux_version` to
+`"3.4"`, omitting `-F` unless a tmux 3.7+ server version is passed.
+{attr}`~libvt.config.Limits.max_continuation_bytes` now defaults to `4096` so
+{meth}`~libvt.terminal.Terminal.checkpoint` can save across split UTF-8 and
+control sequences out of the box, reporting both actual and budgeted byte
+counts on {exc}`~libvt.errors.CheckpointError`. Finally,
+{func}`~libvt.testing.assert_screen` now dedents only expectations that begin
+with a newline, preserving leading indentation on strings such as `"  hi\n"` and
+`"  hi\n  there"`.
+
 ### Development
 
 #### Verify bundled native wheels, sanitizers, and free-threaded CPython (#252)
