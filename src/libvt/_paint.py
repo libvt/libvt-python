@@ -463,7 +463,7 @@ class _VtPainter:
         self.out.append("\x1b8")
         self.previous = ""
 
-    def _seed_pending(self, row: Row, y: int, col: int) -> None:
+    def _seed_pending(self, row: Row, y: int, col: int) -> bool:
         edge = (
             col
             if _can_seed_wrap(row, col)
@@ -482,8 +482,7 @@ class _VtPainter:
                 or row[1].written
                 or row[1].width != 1
             ):
-                msg = "VT painting cannot restore the pending-wrap cursor"
-                raise ValueError(msg)
+                return False
             if len(row) > 2:
                 self.out.append("\x1b[?69h\x1b[1;2s")
             self.move(y, 0)
@@ -500,7 +499,7 @@ class _VtPainter:
                 self.out.append(" ")
                 self.move(y, 0)
                 self.out.append("\x1b[X")
-            return
+            return True
 
         last = row[edge]
         limited = edge < len(row) - 1
@@ -519,15 +518,18 @@ class _VtPainter:
         if not last.written:
             self.move(y, edge)
             self.out.append("\x1b[X")
+        return True
 
-    def save_pending(self, frame: Frame, cursor: Cursor) -> None:
+    def save_pending(self, frame: Frame, cursor: Cursor, rows: tuple[Row, ...]) -> bool:
         y, col = cursor.position
         col = min(col, frame.cols - 1)
-        if self.saved is None or self.saved[0] != y:
-            self._seed_pending(frame.grid[y], y, col)
+        if (self.saved is None or self.saved[0] != y) and not self._seed_pending(
+            rows[y], y, col
+        ):
+            return False
         assert self.saved is not None
         if self.saved[1] == col:
-            return
+            return True
 
         # Tabulation can move a pending cursor without modifying cells or tab stops.
         limited = 0 < col < frame.cols - 1
@@ -538,13 +540,14 @@ class _VtPainter:
         self.save_wrap(y, col)
         if limited:
             self.out.append("\x1b[?69l")
+        return True
 
-    def _paint_phantom(self, frame: Frame, target: int) -> None:
+    def _paint_phantom(self, frame: Frame, target: int, rows: tuple[Row, ...]) -> None:
         # Restoring a saved cursor on a tmux pane cancels deferred wrapping.
         # Write the last glyph again, or erase a blank line with its own
         # background. Vertical positioning carries that wrap to the target.
         for y in itertools.chain((target,), range(frame.rows)):
-            row = frame.grid[y]
+            row = rows[y]
             last = row[-1]
             if last.written and last.role != "spacer":
                 col = frame.cols - 1 - int(last.role == "continuation")
@@ -559,20 +562,24 @@ class _VtPainter:
             if y != target:
                 self.out.append(f"\x1b[{target + 1}d")
             return
-        msg = "VT painting cannot restore the phantom column"
-        raise ValueError(msg)
+        # Non-blank rows with an unwritten right edge cannot use EL 2 for phantom wrap.
+        self.move(target, min(frame.cursor.col if frame.cursor else 0, frame.cols - 1))
 
-    def finish(self, frame: Frame) -> bytes:
+    def finish(self, frame: Frame, *, rows: tuple[Row, ...] | None = None) -> bytes:
+        painted = rows if rows is not None else frame.grid
         cursor = frame.cursor
         if cursor:
-            if cursor.pending_wrap and not frame._phantom_column:
-                self.save_pending(frame, cursor)
+            seeded = (
+                self.save_pending(frame, cursor, painted)
+                if cursor.pending_wrap and not frame._phantom_column
+                else True
+            )
             row, col = cursor.position
             col = min(col, frame.cols - 1)
             self.out.append(_cursor_controls(cursor))
             if cursor.pending_wrap and frame._phantom_column:
-                self._paint_phantom(frame, row)
-            elif cursor.pending_wrap:
+                self._paint_phantom(frame, row, painted)
+            elif cursor.pending_wrap and seeded:
                 self.restore_wrap()
             else:
                 self.move(row, col)
@@ -757,11 +764,23 @@ def vt_frame(frame: Frame, *, previous: Frame | None = None) -> bytes:
     """Serialize a full paint and the palette for subsequent patches."""
     painter = _VtPainter(frame, previous=previous)
     rows = frame.grid
+    if rows[-1].wrapped:
+        rows = (*rows[:-1], Row(rows[-1]._unwrapped_cells(), False))
     if frame.cols == 1:
         # A receiver needs a second column to create a decorated half glyph.
         rows = tuple(
             Row((erased(row[0]),), row.wrapped) if retained_half(row[0]) else row
             for row in rows
         )
+    elif frame.cols == 2:
+        rows = tuple(
+            Row((*row.cells[:-1], erased(row[-1])), row.wrapped)
+            if _all_retained_halves(row)
+            else row
+            for row in rows
+        )
+    elif all(_all_retained_halves(row) for row in rows):
+        last = rows[-1]
+        rows = (*rows[:-1], Row((*last.cells[:-1], erased(last[-1])), last.wrapped))
     _paint_rows(painter, rows, frame.cols)
-    return painter.finish(frame)
+    return painter.finish(frame, rows=rows)

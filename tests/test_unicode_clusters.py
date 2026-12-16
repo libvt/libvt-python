@@ -174,3 +174,57 @@ def test_combining_flood_is_capped_and_cup_ends_the_cluster() -> None:
     term.reset()
     term.feed(b"ab\x1b[1;1H" + "́".encode())
     assert (term.frame[0, 0].text, term.frame[0, 1].text) == ("a", "b")
+
+
+@pytest.mark.parametrize(
+    ("wire", "rows", "cols", "expected"),
+    [
+        pytest.param(
+            "ABCD\r\x1b[4h❤️".encode(),
+            2,
+            6,
+            ("❤️ABCD", ""),
+            id="vs16-widens",
+        ),
+        pytest.param(
+            "ABCD\r\x1b[4h1️⃣".encode(),
+            2,
+            8,
+            ("1️⃣ABCD", ""),
+            id="keycap-widens",
+        ),
+        pytest.param(
+            "ABCD\r\x1b[4h🇺🇸".encode(),
+            2,
+            8,
+            ("🇺🇸ABCD", ""),
+            id="regional-indicators",
+        ),
+        pytest.param(
+            "ABCD\r\x1b[4h⌛︎".encode(),
+            2,
+            8,
+            ("⌛︎ABCD", ""),
+            id="vs15-narrows",
+        ),
+        pytest.param(
+            "12345\r\x1b[6G\x1b[4h❤️".encode(),
+            2,
+            6,
+            ("12345", "❤️"),
+            id="vs16-wraps-at-margin",
+        ),
+    ],
+)
+def test_insert_mode_adjusts_shifts_when_grapheme_width_changes(
+    wire: bytes, rows: int, cols: int, expected: tuple[str, ...]
+) -> None:
+    """Extending or narrowing a cluster under IRM shifts existing suffix cells once."""
+    splits: list[tuple[bytes, ...]] = [(wire,)]
+    splits.extend((wire[:i], wire[i:]) for i in range(1, len(wire)))
+    splits.append(tuple(bytes([b]) for b in wire))
+    for chunks in splits:
+        term = vt.Terminal(rows=rows, cols=cols)
+        for chunk in chunks:
+            term.feed(chunk)
+        assert term.frame.lines == expected

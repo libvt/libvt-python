@@ -9,7 +9,17 @@ from collections import abc
 
 from ._packed import PackedRow, Viewport, as_packed, blank_columns, blank_metrics
 from .config import Config, _count
-from .frame import BLANK, Cell, Position, PromptZone, Rect, Row, Size
+from .frame import (
+    BLANK,
+    Cell,
+    Position,
+    PromptZone,
+    Rect,
+    Row,
+    Size,
+    _continuation,
+    _spacer_pair,
+)
 from .graphics import Placement, _anchored, _crop, _erase_sixel, _scroll_placement
 from .style import Hyperlink, Style
 from .unicode import joins, prop, width
@@ -495,7 +505,7 @@ class Grid:
         if not protect:
             self._erase_graphic_cells(y, start, stop)
         requested_start, requested_stop = start, stop
-        if row[start].role == "continuation":
+        if row[start].role == "continuation" or _spacer_pair(row.cells, start):
             start -= 1
         if row[stop - 1].width == 2:
             stop = min(stop + 1, self.size.cols)
@@ -527,16 +537,33 @@ class Grid:
             following[:2] = (blank, blank)
             self.set_row(y + 1, following)
         for i in range(start, stop):
-            if not (protect and cells[i].protected):
-                cells[i] = (
-                    dataclasses.replace(BLANK, style=Style(bg=row[i].style.bg))
-                    if i < requested_start or i >= requested_stop
-                    else blank
-                )
+            if protect and cells[i].protected:
+                continue
+            if (
+                protect
+                and i
+                and (cells[i].role == "continuation" or _spacer_pair(row.cells, i))
+                and cells[i - 1].width == 2
+                and cells[i - 1].protected
+            ):
+                # Keep a wrap spacer only when the next row keeps its protected head.
+                if i == self.size.cols - 1 and protected_head:
+                    continue
+                cells[i] = _continuation(cells[i - 1])
+                continue
+            cells[i] = (
+                dataclasses.replace(BLANK, style=Style(bg=row[i].style.bg))
+                if i < requested_start or i >= requested_stop
+                else blank
+            )
         sever = stop == self.size.cols and not (
             (protect and row[-1].protected) or protected_head
         )
-        if protect and any(c.protected for c in cells):
+        if (
+            protect
+            and any(c.protected for c in cells)
+            and not (stop == self.size.cols and next_wide and not protected_head)
+        ):
             sever = False
         self.set_row(y, cells, False if sever else None)
         self.anchor = None
@@ -639,6 +666,8 @@ class Grid:
     ) -> None:
         """Write or extend a grapheme at the current cursor."""
         origin = 0
+        replaced_width = 0
+        replaced_pos: tuple[int, int] | None = None
         clustering = 2027 in modes
         if self.leading:
             prefix, self.leading = self.leading, ""
@@ -678,6 +707,8 @@ class Grid:
                     if not self.config.profile.screen.rep_uses_last_graphic:
                         self.last = cluster
                     return
+                replaced_width = old.width
+                replaced_pos = (a.row, a.col)
                 self.erase(a.row, a.col, a.col + old.width, old.style)
                 self.goto(a.row, a.col)
                 origin = old._origin
@@ -720,7 +751,14 @@ class Grid:
             elif self.x + span - 1 > right:
                 return
         if 10004 in modes:
-            self.edit(span, True, style)
+            if replaced_pos is not None and (self.y, self.x) == replaced_pos:
+                delta = span - replaced_width
+                if delta > 0:
+                    self.edit(delta, True, style)
+                elif delta < 0:
+                    self.edit(-delta, False, style)
+            else:
+                self.edit(span, True, style)
         x, y = self.x, self.y
         self._erase_graphic_cells(y, x, x + span)
         if (

@@ -672,3 +672,79 @@ def test_vt_rejoins_wraps_around_protected_blanks(*, last: bool) -> None:
     receiver = vt.Terminal(rows=frame.rows, cols=frame.cols)
     receiver.feed(frame.to_vt())
     assert receiver.frame.grid == frame.grid
+
+
+def test_vt_export_handles_two_column_retained_halves_bottom_wraps_and_phantom() -> (
+    None
+):
+    """Serialize two-col retained halves, bottom wraps and phantom fallbacks."""
+    from libvt.contrib import tmux
+    from libvt.frame import Cell, Cursor, Position
+    from libvt.surface import diff_vt
+
+    # Resizing two retained halves into two columns leaves no spare column on row 0.
+    shrunk = vt.Terminal(rows=2, cols=3)
+    shrunk.feed(b"\x1b[1;44m\xe7\x95\x8c\x1b[1;1H\x1b[0;44ma\x1b[1;1H\x1b[P")
+    shrunk.feed(b"\x1b[1;2H\x1b[1;44m\xe7\x95\x8c\x1b[1;2H\x1b[0;44ma\x1b[1;2H\x1b[P")
+    shrunk.resize(rows=2, cols=2)
+    wire = shrunk.frame.to_vt()
+    assert isinstance(diff_vt(None, shrunk.frame), bytes)
+    replica = vt.Terminal(rows=2, cols=2)
+    replica.feed(wire)
+    assert (
+        replica.frame[0, 0].style.bold
+        and replica.frame[0, 1].style.bg is AnsiColor.BLUE
+    )
+
+    # Wrapping below a scrolling region can mark the last row wrapped with a blank edge.
+    wrapped_bottom = vt.Terminal(rows=3, cols=2)
+    wrapped_bottom.feed(b"\x1b[1;2r\x1b[3;1H\xe7\x95\x8ca")
+    bottom_wire = wrapped_bottom.frame.to_vt()
+    assert isinstance(diff_vt(None, wrapped_bottom.frame), bytes)
+    bottom_reply = vt.Terminal(rows=3, cols=2)
+    bottom_reply.feed(bottom_wire)
+    assert bottom_reply.frame.lines == wrapped_bottom.frame.lines
+
+    # Widening a tmux pane with reflow=False keeps phantom pending_wrap on col 0.
+    phantom = vt.Terminal(rows=1, cols=1, config=vt.Config(profile=tmux.profile()))
+    phantom.feed(b"b")
+    phantom.resize(rows=1, cols=2, reflow=False)
+    assert phantom.frame.cursor is not None and phantom.frame.cursor.pending_wrap
+    phantom_wire = phantom.frame.to_vt()
+    phantom_reply = vt.Terminal(
+        rows=1, cols=2, config=vt.Config(profile=tmux.profile())
+    )
+    phantom_reply.feed(phantom_wire)
+    assert phantom_reply.frame.lines == phantom.frame.lines
+
+    # Pending wrap on retained-half or unwrapped phantom rows never raises ValueError.
+    rh = Cell(style=vt.Style(bold=True))
+    wrapped_blank = Row((Cell(), Cell()), wrapped=True)
+    for bad in (
+        vt.Frame(
+            grid=(Row((rh,)), Row((Cell(),), wrapped=True), Row((Cell(),))),
+            cols=1,
+            cursor=Cursor(Position(0, 0), pending_wrap=True),
+        ),
+        vt.Frame(
+            grid=(wrapped_blank, Row((rh, rh))),
+            cols=2,
+            cursor=Cursor(Position(1, 1), pending_wrap=True),
+        ),
+        vt.Frame(
+            grid=(
+                Row((rh, rh, rh)),
+                Row((Cell("a", written=True), Cell(), Cell()), wrapped=True),
+                Row((Cell(), Cell(), Cell())),
+            ),
+            cols=3,
+            cursor=Cursor(Position(0, 2), pending_wrap=True),
+        ),
+        vt.Frame(
+            grid=(wrapped_blank,),
+            cols=2,
+            cursor=Cursor(Position(0, 1), pending_wrap=True),
+            _phantom_column=True,
+        ),
+    ):
+        assert isinstance(bad.to_vt(), bytes)
