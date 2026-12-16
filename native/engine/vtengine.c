@@ -1057,6 +1057,14 @@ void vtp_styles_begin(vtp_engine *e) {
     e->styles = fresh;
 }
 
+void vtp_styles_restore(vtp_engine *e, vtp_styles *s) {
+    if (e == NULL || s == NULL || e->styles == s)
+        return;
+    vtp_styles_retain(s);
+    styles_unref(e->styles);
+    e->styles = s;
+}
+
 vtp_styles *vtp_engine_styles(vtp_engine *e) { return e->styles; }
 
 int32_t vtp_style_intern(vtp_engine *e, const vtp_style *s) {
@@ -4242,7 +4250,10 @@ static int row_install(vtp_engine *e, vtp_row *r, const uint8_t *row, const uint
     memcpy(r->cells, row, (size_t)occ * VTP_COLUMN);
     if (remap != NULL)
         for (uint32_t c = 0; c < occ; c++) {
-            uint32_t pen;
+            uint32_t word, pen;
+            memcpy(&word, r->cells + (size_t)c * VTP_COLUMN, 4);
+            if (word & EXTRA)
+                continue;
             memcpy(&pen, r->cells + (size_t)c * VTP_COLUMN + 4, 4);
             pen = remap[pen];
             memcpy(r->cells + (size_t)c * VTP_COLUMN + 4, &pen, 4);
@@ -4328,6 +4339,16 @@ int vtp_load(vtp_engine *e, const vtp_state *st, const uint8_t *const *rows, con
     }
     if (st->pen >= e->styles->count)
         return VTP_ERR_STYLE;
+    {
+        const uint32_t full = VTP_STYLE_CHUNK * VTP_STYLE_CHUNKS;
+        const uint32_t cap =
+            limits->style_cap && limits->style_cap < full ? limits->style_cap : full;
+        e->styles->cap = cap > e->styles->count ? cap : e->styles->count;
+    }
+    vtp_style pen;
+    vtp_style_get(e->styles, st->pen, &pen);
+    if (pen_set(e, &pen) < 0)
+        return VTP_ERR_STYLE;
     e->loaded = 0;
     e->uni_seen = 0;
     e->lead_len = 0;
@@ -4379,10 +4400,6 @@ int vtp_load(vtp_engine *e, const vtp_state *st, const uint8_t *const *rows, con
     e->bottom = st->bottom;
     e->meta_charge = meta_charge;
     e->limits = *limits;
-    {
-        const uint32_t cap = style_cap_of(e);
-        e->styles->cap = cap > e->styles->count ? cap : e->styles->count;
-    }
     e->base = 0;
     e->y = st->y;
     e->x = st->x;
@@ -4393,20 +4410,6 @@ int vtp_load(vtp_engine *e, const vtp_state *st, const uint8_t *const *rows, con
     e->glyph = st->glyph;
     e->sequence = st->sequence;
     e->scrolled = st->scrolled;
-    {
-        vtp_style pen;
-        vtp_style_get(e->styles, st->pen, &pen);
-        if (pen_set(e, &pen) < 0) {
-            /* The rows are installed and own the host's aux references, but VTP_ERR_STYLE tells the
-             * host it still holds them: hand them back so nobody releases a reference twice. */
-            for (uint32_t y = 0; y < e->rows; y++) {
-                e->view[y]->aux = NULL;
-                if (e->sealed[y] != NULL)
-                    e->sealed[y]->aux = NULL;
-            }
-            return VTP_ERR_STYLE;
-        }
-    }
     if (tabs != NULL)
         memcpy(e->tabs, tabs, e->cols);
     seq_clear(&e->seq);
@@ -4427,12 +4430,12 @@ int vtp_load(vtp_engine *e, const vtp_state *st, const uint8_t *const *rows, con
     e->pscrolled = e->scrolled;
     e->phgen = e->hgen;
     e->stop = VTP_DONE;
-    e->loaded = 1;
     /* The loaded picture is the last one published: later seals compare against it. */
     e->retained = 0;
     e->latest = make_snap(e, 0);
     if (e->latest == NULL)
         return VTP_ERR_MEMORY;
+    e->loaded = 1;
     return VTP_OK;
 }
 

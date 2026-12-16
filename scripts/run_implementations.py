@@ -55,7 +55,10 @@ def leg(name: str, extra: list[str]) -> tuple[int, dict[str, int], dict[str, int
 
 def main(argv: list[str]) -> int:
     """Run the three legs and print one table; return 1 on any failure or gap."""
-    installed = importlib.util.find_spec("libvt_native") is not None
+    installed = (
+        importlib.util.find_spec("libvt._vtengine") is not None
+        or importlib.util.find_spec("libvt_native") is not None
+    )
     results: dict[str, tuple[int, dict[str, int], dict[str, int]]] = {}
     for name in ("python", "auto", "native"):
         if name == "native" and not installed:
@@ -77,7 +80,7 @@ def main(argv: list[str]) -> int:
             f"    {n:>5} skipped in {path}" for path, n in sorted(missing.items())
         )
     if not installed:
-        out.append("native: not run, the libvt-native distribution is not installed")
+        out.append("native: not run, no native engine is installed")
     sys.stdout.write("\n".join(out) + "\n")
     failed = any(code != 0 for code, _, _ in results.values())
     return 1 if failed or gaps or not installed else 0

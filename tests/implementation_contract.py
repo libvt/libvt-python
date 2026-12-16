@@ -43,8 +43,10 @@ from tests import contract_streams
 
 HERE = pathlib.Path(__file__).resolve().parent
 SKIP_PREFIX = "no native engine installed"
-NO_ENGINE = f"{SKIP_PREFIX} (install libvt-native or set LIBVT_NATIVE_ENGINE)"
-NO_PACKAGE = f"{SKIP_PREFIX} (install libvt-native)"
+NO_ENGINE = (
+    f"{SKIP_PREFIX} (install bundled libvt, libvt-native or set LIBVT_NATIVE_ENGINE)"
+)
+NO_PACKAGE = f"{SKIP_PREFIX} (install bundled libvt or libvt-native)"
 SCHEDULES = ("whole", "1", "2", "7", "64", "4096", "random:1")
 FIXTURE_SCHEDULE = "given"
 READERS = ("bare", "each", "recorded")
@@ -65,15 +67,23 @@ COUNTED = (
 def engine_library() -> str | None:
     """Find the engine file the way automatic activation does.
 
-    ``LIBVT_NATIVE_ENGINE`` overrides. Otherwise the file is the shim the
-    ``libvt-native`` distribution installs, found without loading it. CPython on
-    a supported CPU is the only interpreter that has one.
+    ``LIBVT_NATIVE_ENGINE`` overrides. Otherwise check the bundled
+    ``libvt._vtengine`` extension first, then ``libvt_native._vtengine``,
+    found without loading the extension. CPython on a supported host is the
+    only interpreter that has one.
     """
     override = os.environ.get("LIBVT_NATIVE_ENGINE")
     if override:
         return override
     if sys.implementation.name != "cpython":
         return None
+    bundled = importlib.util.find_spec("libvt._vtengine")
+    if bundled is not None and bundled.origin is not None:
+        from libvt._implementation import _cpu_supported
+
+        if not _cpu_supported():
+            return None
+        return str(pathlib.Path(bundled.origin).resolve())
     if importlib.util.find_spec("libvt_native") is None:
         return None
     if not importlib.import_module("libvt_native").cpu_supported():

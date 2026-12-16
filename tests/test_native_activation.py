@@ -253,7 +253,7 @@ def test_discovery_failure_obeys_the_requested_implementation(mode: str) -> None
 
             class Finder:
                 def find_spec(self, fullname, path, target=None):
-                    if fullname == "libvt_native":
+                    if fullname in {"libvt._vtengine", "libvt_native"}:
                         raise ModuleNotFoundError("native packages disabled")
                     return None
 
@@ -595,7 +595,10 @@ def test_concurrent_unicode_installations_agree_on_one_table() -> None:
             """
             import array, json, threading
             from concurrent.futures import ThreadPoolExecutor
-            from libvt_native import _vtengine
+            try:
+                from libvt import _vtengine
+            except ImportError:
+                from libvt_native import _vtengine
 
             # Use one block per page so both installations have time to start.
             index = array.array("H", range(0x1100))
