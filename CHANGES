@@ -6,6 +6,19 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Fixes
+
+#### Preserve insert-mode clusters, protected wide cells, and VT exports (#251)
+
+Insert mode (`CSI 4 h`) now shifts existing cells by the net column delta
+(`span - old.width`) when combining or selector sequences widen or narrow a
+grapheme cluster, instead of shifting by the full new width a second time.
+Selective erase (`DECSED` and `DECSEL`) preserves protected wide characters when
+their second column holds an unprotected wrap spacer. In addition,
+{meth}`~libvt.frame.Frame.to_vt` serializes two-column retained-half frames,
+bottom-margin wraps, and non-blank `tmux` phantom cursor states without
+raising `ValueError`.
+
 ## libvt 0.0.1a9 (2026-12-13)
 
 `libvt` 0.0.1a9 introduces immutable published frames
