@@ -44,6 +44,16 @@ accept compiled `str` regular expressions matched against
 `send_line()` submits `Text` followed by `Key("enter")` instead of bracketed
 `Paste`, allowing interactive CPython 3.13+ REPL prompts to execute immediately.
 
+#### Native admission for tmux profiles and short mixed reads (#264)
+
+The optional C engine (`_vtengine`, ABI `7008`) now runs under `tmux` host
+profiles instead of falling back to pure Python on every byte. Three native
+option bits hand back only the divergent primary erase-to-history, `HPR`/`VPR`,
+and non-wrapping `REP` cases to Python while running printable ASCII and
+ordinary CSI sequences natively. Repeated short mixed-control reads also enter a
+bounded pure-Python cooldown rather than re-attaching and detaching the C
+engine on every short chunk.
+
 ## libvt 0.0.1a10 (2026-12-16)
 
 `libvt` 0.0.1a10 hardens insert-mode width shifts, selective erase around
