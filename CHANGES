@@ -6,6 +6,30 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Features and breaking changes
+
+#### Unified `libvt.aio` async contracts and `libvt.contrib.tmux` lifecycle (#267)
+
+- Standardized {class}`~libvt.aio.AsyncProcess`,
+  {class}`~libvt.aio.AsyncWriteSession`, {class}`~libvt.aio.PtySession`, and
+  {class}`~libvt.aio.AsyncTerminalStream` on one async
+  {class}`~libvt.aio.AsyncSession` protocol (`frame`, `eof`, async
+  `send()`/`send_text()`/`send_event()`/`send_key()`/`paste()`/`send_line()`,
+  `resize()`, `drain(timeout=...)`, `wait_for()`, `aclose() -> None`, and
+  async context management).
+- Renamed {meth}`~libvt.aio.AsyncReadSession.resize` from `apply_geometry()`
+  with `reflow=`, added {attr}`~libvt.aio.PtySession.returncode`, required byte
+  buffers on `send()` with text hints, and removed `PtyTerminal.committed` and
+  `aio.ReplyWriter`.
+- Renamed `ControlClient.close()` to
+  {meth}`~libvt.contrib.tmux.ControlClient.aclose` with shielded teardown, added
+  {meth}`~libvt.contrib.tmux.PaneObserver.aclose` and async context management
+  with dead-pane eviction on `pane-died`/`pane-exited`, exported
+  {class}`~libvt.contrib.tmux.TmuxServer` and
+  {class}`~libvt.contrib.tmux.SavedPrimaryCapture` from
+  {mod}`libvt.contrib.tmux`, and replaced the five flat `saved_primary_*`
+  options on {func}`~libvt.contrib.tmux.decode_capture` with `saved_primary`.
+
 ## libvt 0.0.1a11 (2026-12-16)
 
 `libvt` 0.0.1a11 replaces polling loops in `libvt.aio` with event-driven
