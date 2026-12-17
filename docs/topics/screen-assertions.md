@@ -17,10 +17,10 @@ row still checks a physical row.
 >>> from libvt.testing import assert_box
 >>> term = Terminal(rows=2, cols=3)
 >>> term.feed(b"abcd")
->>> assert_box(term.frame, "┌───┐\n│abc│W\n│d  │\n└───┘", cursor=(1, 1))
+>>> assert_box(term.frame, "┌───┐\n│abc│↪\n│d  │\n└───┘", cursor=(1, 1))
 ```
 
-`W` marks a soft-wrapped row. A wide glyph in the interior occupies two
+`↪` marks a soft-wrapped row. A wide glyph in the interior occupies two
 columns. Borders drawn by the application remain ordinary interior cells.
 
 ## Compare two captured frames

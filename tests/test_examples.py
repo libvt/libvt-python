@@ -43,7 +43,7 @@ def test_bundled_beacon_replays_all_five_original_checkpoints(
         assert frame.size == (10, 45) and 1 in frame.modes
         assert serialize_vt_snapshot(frame) == exact[-1]["screen"]
         assert frame.cursor and frame.cursor.position == (9, 2)
-    exact[1]["screen"] = exact[1]["screen"].replace("bold fg=cyan", "bold fg=red", 1)
+    exact[1]["screen"] = exact[1]["screen"].replace("fg=ansi:cyan", "fg=ansi:red", 1)
     bad = tmp_path / "wrong.json"
     bad.write_text(json.dumps(exact), encoding="utf-8")
     with pytest.raises(ValueError, match="checkpoint 'key'"):
@@ -132,23 +132,29 @@ def test_tmux_example_reports_real_app_copy_mode_and_pointer(flag: str) -> None:
 
 
 def test_physical_boxes_keep_margin_styles_full_width_and_unknown_cursor() -> None:
-    """Captured boxes preserve private mode names, a visible wrap and wide styles."""
+    """Captured boxes preserve golden styling, a visible wrap and unknown cursor."""
     term = Terminal(rows=2, cols=4)
     term.feed("\x1b[?1h\x1b[1;31m界ab!".encode())
     original = term.frame
-    assert format_screen_box(original) == "┌────┐\n│界ab│W\n│!   │\n└────┘"
+    assert format_screen_box(original) == "┌────┐\n│界ab│↪\n│!   │\n└────┘"
     assert serialize_vt_snapshot(original, include_cursor_shape=True) == (
-        "size=4x2 cursor=(1,1,vis=True,shape=BLOCK) alt=False modes=[DECCKM]\n"
-        "┌────┐\n│界ab│W\n│!   │\n└────┘\nstyles:\n"
-        "  r0[0..4]: bold fg=red\n  r1[0..1]: bold fg=red"
+        "libvt-frame 2 2x4\n"
+        "┌────┐\n│界ab│↪\n│!   │\n└────┘\n"
+        "cell 0,0 width=2 role=wide\n"
+        "cell 0,1 width=0 role=continuation\n"
+        "row 0 used=4 written=4\n"
+        "style 0,0:4 fg=ansi:red bg=default bold\n"
+        "row 1 used=1 written=1\n"
+        "style 1,0:1 fg=ansi:red bg=default bold\n"
+        "cursor 1,1 block visible"
     )
     crop = original[:, :1]
-    assert serialize_vt_snapshot(crop).startswith("size=1x2 region=True\n┌─┐\n│ │")
-    assert "styles:" not in serialize_vt_snapshot(original, include_styles=False)
+    assert serialize_vt_snapshot(crop).startswith("libvt-frame 2 2x1\n┌─┐\n│ │")
+    assert "style " not in serialize_vt_snapshot(original, include_styles=False)
     imported = tmux.decode_capture(["app"], rows=1, cols=4).frame
     assert imported.cursor is None
     boxed = serialize_vt_snapshot(imported, include_cursor_shape=True)
-    assert "cursor=unknown" in boxed
+    assert "cursor unknown" in boxed
     term.feed(b"\x1b[2J")
     assert "界ab" in format_screen_box(original)
 

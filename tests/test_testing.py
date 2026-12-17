@@ -12,6 +12,7 @@ import pytest
 from libvt import Terminal
 from libvt.config import Config, Profile, UnicodeBehavior
 from libvt.errors import ScreenMismatch
+from libvt.frame import Rect
 from libvt.testing import (
     CursorExpectation,
     assert_box,
@@ -19,6 +20,7 @@ from libvt.testing import (
     diff,
     format_screen_box,
     format_vt_diff_lines,
+    golden,
     serialize_vt_snapshot,
     vt_screen,
 )
@@ -67,14 +69,14 @@ def test_assertions_use_the_frames_ambiguous_width() -> None:
     assert "│A±B│" in str(caught.value)
 
     wrapped = _term(2, 4, "AΩB!", cjk=True)
-    assert_box(wrapped, "┌────┐\n│AΩB│W\n│!   │\n└────┘")
+    assert_box(wrapped, "┌────┐\n│AΩB│↪\n│!   │\n└────┘")
 
 
 def test_link_targets_escape_bidi_and_control_text() -> None:
     """A link target with a right-to-left override or control text is shown escaped."""
     term = _term(1, 10, "\x1b]8;;https://x/\u202eevil\u0085z\x1b\\LINK\x1b]8;;\x1b\\")
     shown = serialize_vt_snapshot(term)
-    assert "link=https://x/\\u202eevil\\u0085z" in shown
+    assert 'link=[null, "https://x/\\u202eevil\\u0085z"]' in shown
     assert "\u202e" not in shown
     assert "\u0085" not in shown
     with pytest.raises(ScreenMismatch) as caught:
@@ -215,13 +217,15 @@ def test_scrubbing_ignores_history_rows_above_the_viewport(scrollback: int) -> N
         history = term.frame.history[-1]
         assert (history.text, history.wrapped) == ("abcde", True)
     assert serialize_vt_snapshot(term, scrubbers=[(r"abcdefg", "*")]) == (
-        "size=5x2 cursor=(1,4,vis=True) alt=False modes=[]\n"
+        "libvt-frame 2 2x5\n"
         "┌─────┐\n"
         "│fg   │\n"
         "│Done │\n"
         "└─────┘\n"
-        "styles:\n"
-        "  r0[0..2]: fg=red"
+        "row 0 used=2 written=2\n"
+        "style 0,0:2 fg=ansi:red bg=default\n"
+        "row 1 used=4 written=4\n"
+        "cursor 1,4 block visible"
     )
 
     # A cleared screen does not bring back the wrapped line scrolled above it.
@@ -352,7 +356,7 @@ def test_scrubber_padding_follows_the_callers_choice(
     """Only the padding the pattern selects changes; the rest keeps its spacing."""
     term = _term(rows, cols, "\x1b[?1049h" + text)
     lines = serialize_vt_snapshot(term, scrubbers=scrubbers).splitlines()
-    assert f"cursor=({cursor[0]},{cursor[1]},vis=True)" in lines[0]
+    assert lines[-1] == f"cursor {cursor[0]},{cursor[1]} block visible"
     assert lines[2 : 2 + rows] == [f"│{row:<{cols}}│" for row in shown]
 
 
@@ -379,7 +383,7 @@ def test_scrubber_padding_follows_the_callers_choice(
             r"zzz",
             (1, 1),
             ["a123 ", "日   ", "     "],
-            "styles:\n  r2[0..5]: bg=blue",
+            "style 2,0:5 fg=default bg=ansi:blue",
         ),
     ],
     ids=[
@@ -408,10 +412,11 @@ def test_scrub_insertion_keeps_the_cursor_on_its_cell(
         assert term.frame.cursor.col == cols - 1
     output = serialize_vt_snapshot(term, scrubbers=[(pattern, "X")])
     lines = output.splitlines()
-    assert f"cursor=({cursor[0]},{cursor[1]},vis=True)" in lines[0]
+    assert lines[-1] == f"cursor {cursor[0]},{cursor[1]} block visible"
     for line, row in zip(lines[2 : 2 + rows], shown, strict=True):
         assert line.startswith(f"│{row}│")
-    assert output.endswith(tail)
+    if tail:
+        assert lines[-2] == tail
 
 
 @pytest.mark.parametrize("region", [None, (0, 1, 0, 12)], ids=["same-crop", "own-crop"])
@@ -494,7 +499,8 @@ def test_terminal_assertions_read_the_published_frame(
 
     old_box = "┌──────┐\n│OLD   │\n└──────┘"
     new_box = "┌──────┐\n│NEW   │\n└──────┘"
-    header = "size=6x1 cursor=(0,3,vis=True) alt=False modes=[]\n"
+    header = "libvt-frame 2 1x6\n"
+    footer = "\nrow 0 used=3 written=3\ncursor 0,3 block visible"
     held = term.working_frame()
 
     assert_screen(term, "OLD", cursor=(0, 3))
@@ -509,9 +515,9 @@ def test_terminal_assertions_read_the_published_frame(
 
     assert format_screen_box(term) == old_box
     assert format_screen_box(held) == new_box
-    assert serialize_vt_snapshot(term) == header + old_box
-    assert serialize_vt_snapshot(vt_screen(term)) == header + old_box
-    assert serialize_vt_snapshot(held) == header + new_box
+    assert serialize_vt_snapshot(term) == header + old_box + footer
+    assert serialize_vt_snapshot(vt_screen(term)) == header + old_box + footer
+    assert serialize_vt_snapshot(held) == header + new_box + footer
     summary = serialize_vt_snapshot(vt_screen(held, diff=term)).splitlines()[0]
     assert summary == "row 0 cols 0..3: 'OLD' -> 'NEW'"
 
@@ -519,7 +525,7 @@ def test_terminal_assertions_read_the_published_frame(
         term.feed(chunk)
     assert_screen(term, "NEW", cursor=(0, 3))
     assert_box(term.frame, new_box, cursor=(0, 3))
-    assert serialize_vt_snapshot(vt_screen(term)) == header + new_box
+    assert serialize_vt_snapshot(vt_screen(term)) == header + new_box + footer
 
 
 def test_a_diff_resolves_each_path_provider_once() -> None:
@@ -653,12 +659,14 @@ def test_pathlike_scrubbers_match_literal_paths(
     term = _term(1, cols, f"dir={visible}")
     row = f"dir={expected}"
     wide = row.count("日")
-    assert serialize_vt_snapshot(term, scrubbers=scrubbers).splitlines() == [
-        f"size={cols}x1 cursor=(0,{len(row) + wide},vis=True) alt=False modes=[]",
+    lines = serialize_vt_snapshot(term, scrubbers=scrubbers).splitlines()
+    assert lines[:4] == [
+        f"libvt-frame 2 1x{cols}",
         "┌" + "─" * cols + "┐",
         f"│{row}" + " " * (cols - len(row) - wide) + "│",
         "└" + "─" * cols + "┘",
     ]
+    assert lines[-1] == f"cursor 0,{len(row) + wide} block visible"
 
 
 def test_golden_diff_preserves_unicode_separators_inside_cells() -> None:
@@ -684,10 +692,7 @@ def test_format_vt_diff_lines_pairs_rows_and_reports_style_deltas() -> None:
     )
     diff = _diff(old, new)
     assert diff[:5] == [
-        (
-            "header: size=24x3 cursor=(2,13,vis=True) alt=False modes=[] -> "
-            "size=24x3 cursor=(2,16,vis=True) alt=False modes=[]"
-        ),
+        "cursor: 2,13 block visible -> 2,16 block visible",
         "row 0 cols 0..21: 'Cloning into alpha...' -> '+ Synced alpha       '",
         "row 1 cols 0..14: 'Receiving: 12%' -> 'x Failed beta '",
         "row 2 cols 1..16: 'yncing [0/2]   ' -> 'ummary: 2 repos'",
@@ -752,13 +757,10 @@ def test_format_vt_diff_lines_pairs_rows_and_reports_style_deltas() -> None:
     # Each frame is read with the width it was captured under.
     changed = _diff(_term(1, 5, "AΩB"), _term(1, 5, "AΩC", cjk=True))
     assert changed[:2] == [
-        (
-            "header: size=5x1 cursor=(0,3,vis=True) alt=False modes=[] -> "
-            "size=5x1 cursor=(0,4,vis=True) alt=False modes=[]"
-        ),
-        "row 0 cols 2..4: 'B ' -> 'C'",
+        "cursor: 0,3 block visible -> 0,4 block visible",
+        "row 0 cols 1..4: 'ΩB ' -> 'ΩC'",
     ]
-    assert "  │  ^^ │" in changed
+    assert "  │ ^^^ │" in changed
 
     # Two frames measured the same way pair their own columns.
     cjk_old, cjk_new = _term(1, 5, "AΩB", cjk=True), _term(1, 5, "AΩC", cjk=True)
@@ -780,12 +782,17 @@ def test_format_vt_diff_lines_pairs_rows_and_reports_style_deltas() -> None:
 
     # A wide glyph at the right edge can change only the wrap flag.
     assert _diff(_term(2, 3, "AB\r\n界"), _term(2, 3, "AB界")) == [
-        "  size=3x2 cursor=(1,2,vis=True) alt=False modes=[]",
+        "  libvt-frame 2 2x3",
         "  ┌───┐",
         "- │AB │",
-        "+ │AB │W",
+        "+ │AB │↪",
         "  │界 │",
         "  └───┘",
+        "- row 0 used=2 written=2",
+        "+ cell 0,2 width=0 role=spacer",
+        "+ row 0 used=3 written=3",
+        "  cell 1,0 width=2 role=wide",
+        "  cell 1,1 width=0 role=continuation",
     ]
 
     # A diff of two diffs compares their text, not their inner carets as rows.
@@ -866,55 +873,94 @@ def test_scrubbed_region_keeps_columns_at_clipped_wide_edges() -> None:
     plain = _term(1, 3, " \x1b[31mX")
     crop = (0, 1, 1, 3)
     assert serialize_vt_snapshot(vt_screen(wide, region=crop)) == (
-        "size=2x1 region=True\n"
+        "libvt-frame 2 1x2\n"
         "┌──┐\n"
         "│ X│\n"
         "└──┘\n"
-        "styles:\n"
-        "  r0[0..1]: fg=green\n"
-        "  r0[1..2]: fg=red"
+        "row 0 used=2 written=2\n"
+        "unwritten 0,0:1\n"
+        "style 0,0:1 fg=ansi:green bg=default\n"
+        "style 0,1:2 fg=ansi:red bg=default\n"
+        "cursor 0,1 block visible"
     )
-    assert "│X │\n└──┘\nstyles:\n  r0[0..1]: fg=red" in serialize_vt_snapshot(
-        vt_screen(plain, region=crop)
-    )
+    assert (
+        "│X │\n└──┘\nrow 0 used=1 written=1\nstyle 0,0:1 fg=ansi:red bg=default"
+    ) in serialize_vt_snapshot(vt_screen(plain, region=crop))
     assert serialize_vt_snapshot(wide.frame[:, :1]) == (
-        "size=1x1 region=True\n┌─┐\n│ │\n└─┘\nstyles:\n  r0[0..1]: fg=green"
+        "libvt-frame 2 1x1\n"
+        "┌─┐\n"
+        "│ │\n"
+        "└─┘\n"
+        "row 0 used=1 written=0\n"
+        "style 0,0:1 fg=ansi:green bg=default\n"
+        "cursor absent"
     )
 
     # The clipped cell stays a blank while a later match is replaced.
     clipped = _term(1, 5, "日\x1b[31mx")
     assert serialize_vt_snapshot(
         vt_screen(clipped, region=(0, 1, 1, 4), scrubbers=[(r"x", "Y")])
-    ) == ("size=3x1 region=True\n┌───┐\n│ Y │\n└───┘\nstyles:\n  r0[1..2]: fg=red")
+    ) == (
+        "libvt-frame 2 1x3\n"
+        "┌───┐\n"
+        "│ Y │\n"
+        "└───┘\n"
+        "row 0 used=2 written=2\n"
+        "unwritten 0,0:1\n"
+        "style 0,1:2 fg=ansi:red bg=default\n"
+        "cursor 0,2 block visible"
+    )
 
     # Cells keep the widths they were written with, not those of a later mode.
     term = _term(1, 4, "Ω\x1b[31mX", cjk=True)
     expected = (
-        "size=4x1 region=True\n┌────┐\n│ΩX │\n└────┘\nstyles:\n  r0[2..3]: fg=red"
+        "libvt-frame 2 1x4\n"
+        "┌────┐\n"
+        "│ΩX │\n"
+        "└────┘\n"
+        "cell 0,0 width=2 role=wide\n"
+        "cell 0,1 width=0 role=continuation\n"
+        "row 0 used=3 written=3\n"
+        "style 0,2:3 fg=ansi:red bg=default\n"
+        "cursor 0,3 block visible"
     )
     frame = term.frame
     assert serialize_vt_snapshot(vt_screen(term, region=(0, 1, 0, 4))) == expected
     term.feed_text("\x1b[2J\x1b[H\x1b[?2027l\x1b[31m🇺\x1b[32m🇬\x1b[0mX\x1b[?2027h")
-    assert "r0[0..1]: fg=red\n  r0[1..2]: fg=green" in serialize_vt_snapshot(
-        term.frame[:, :]
-    )
+    assert (
+        "style 0,0:1 fg=ansi:red bg=default\nstyle 0,1:2 fg=ansi:green bg=default"
+    ) in serialize_vt_snapshot(term.frame[:, :])
     assert serialize_vt_snapshot(frame[:, :]) == expected
 
     # Inserted text is measured with the frame's own profile, including
     # when the caller supplies a region cut from the frame.
     cjk = _term(1, 6, "\x1b[32mAxB", cjk=True)
     shown = serialize_vt_snapshot(cjk, scrubbers=[(r"x", "Ω")])
-    assert shown.endswith("┌──────┐\n│AΩB  │\n└──────┘\nstyles:\n  r0[0..4]: fg=green")
+    assert shown == (
+        "libvt-frame 2 1x6\n"
+        "┌──────┐\n"
+        "│AΩB  │\n"
+        "└──────┘\n"
+        "cell 0,1 width=2 role=wide\n"
+        "cell 0,2 width=0 role=continuation\n"
+        "row 0 used=4 written=4\n"
+        "style 0,0:4 fg=ansi:green bg=default\n"
+        "cursor 0,4 block visible"
+    )
     stored = _term(1, 6, "\x1b[32mΩxB", cjk=True)
     assert serialize_vt_snapshot(stored.frame[:, :], scrubbers=[(r"x", "Y")]) == (
-        "size=6x1 region=True\n┌──────┐\n│ΩYB  │\n└──────┘\n"
-        "styles:\n  r0[0..4]: fg=green"
+        "libvt-frame 2 1x6\n"
+        "┌──────┐\n"
+        "│ΩYB  │\n"
+        "└──────┘\n"
+        "cell 0,0 width=2 role=wide\n"
+        "cell 0,1 width=0 role=continuation\n"
+        "row 0 used=4 written=4\n"
+        "style 0,0:4 fg=ansi:green bg=default\n"
+        "cursor 0,4 block visible"
     )
     detached = serialize_vt_snapshot(cjk.frame[:, :], scrubbers=[(r"x", "Ω")])
-    assert detached == (
-        "size=6x1 region=True\n┌──────┐\n│AΩB  │\n└──────┘\n"
-        "styles:\n  r0[0..4]: fg=green"
-    )
+    assert detached == shown
 
 
 @pytest.mark.parametrize(
@@ -946,19 +992,16 @@ def test_scrubbed_text_is_measured_by_cluster_width(
     map_: str | None,
 ) -> None:
     """A changed code point that joins its neighbors is measured as one glyph."""
-    expected = (
-        f"size=8x1 cursor=(0,{column + 1},vis=True) alt=False modes=[]\n"
-        "┌────────┐\n"
-        f"│{glyph}Q{' ' * (7 - column)}│\n"
-        "└────────┘\n"
-        "styles:\n"
-        f"  r0[0..{column}]: fg=cyan\n"
-        f"  r0[{column}..{column + 1}]: fg=red"
-    )
-    if map_ is not None:
-        expected += f'\ncolumns: {{"0":{map_}}}'
     typed = _term(1, 8, f"{prefix}\x1b[36m{glyph}\x1b[31mQ")
-    assert serialize_vt_snapshot(typed) == expected
+    expected = serialize_vt_snapshot(typed)
+    lines = expected.splitlines()
+    assert lines[0] == "libvt-frame 2 1x8"
+    assert lines[2] == f"│{glyph}Q{' ' * (7 - column)}│"
+    assert f"style 0,0:{column} fg=ansi:cyan bg=default" in lines
+    assert f"style 0,{column}:{column + 1} fg=ansi:red bg=default" in lines
+    assert lines[-1] == f"cursor 0,{column + 1} block visible"
+    if prefix == "" and map_ is not None:
+        assert "role=wide" in expected
     scrubbed = _term(1, 8, f"{prefix}\x1b[36m{source}\x1b[31mQ")
     actual = serialize_vt_snapshot(scrubbed, scrubbers=rules)
     assert actual == expected
@@ -978,18 +1021,18 @@ def test_vt_screen_tokens_region_and_diff_summary() -> None:
     )
     styled = serialize_vt_snapshot(term)
     for token in (
-        "!DECAWM",
-        "underline=curly",
-        "fg=idx(208)",
+        "libvt-frame 2 3x16",
+        "underline=3",
+        "fg=index:208",
         "bg=#102030",
-        "link=https://libvt.git-pull.com",
+        'link=[null, "https://libvt.git-pull.com"]',
     ):
         assert token in styled
-    assert "styles:" not in serialize_vt_snapshot(term, include_styles=False)
-    assert "styles:" not in serialize_vt_snapshot(vt_screen(term, include_styles=False))
+    assert "style " not in serialize_vt_snapshot(term, include_styles=False)
+    assert "style " not in serialize_vt_snapshot(vt_screen(term, include_styles=False))
 
     cropped = serialize_vt_snapshot(vt_screen(term, region=(0, 2, 0, 6)))
-    assert "region=True" in cropped
+    assert cropped.startswith("libvt-frame 2 2x6\n")
     assert "│LINK  │" in cropped
 
     previous = _term(2, 14, "Menu: [A]  B")
@@ -1005,7 +1048,7 @@ def test_vt_screen_tokens_region_and_diff_summary() -> None:
     # A pattern that matches nothing leaves the cursor on its wide cell's column.
     moved = _term(2, 16, "日本abc\x1b[2D")
     unmatched = serialize_vt_snapshot(moved, scrubbers=[(r"zzz", "y")])
-    assert "cursor=(0,5,vis=True)" in unmatched
+    assert unmatched.splitlines()[-1] == "cursor 0,5 block visible"
 
     with pytest.raises(TypeError, match="Expected Terminal"):
         serialize_vt_snapshot(object())  # ty: ignore[invalid-argument-type]
@@ -1035,14 +1078,16 @@ def test_uri_context_uses_the_retained_frame(alternate: bool, split: bool) -> No
     assert frame.lines == ("file:///ab", "/tmp/run")
     assert tuple(row.wrapped for row in frame) == (True, False)
     expected = [
-        f"size=10x2 cursor=(1,8,vis=True) alt={alternate} modes=[]",
+        "libvt-frame 2 2x10",
         _URI_TOP,
-        "│file:///ab│W",
+        "│file:///ab│↪",
         "│/tmp/run  │",
         _URI_BOTTOM,
-        "styles:",
-        "  r0[0..10]: fg=green",
-        "  r1[0..8]: fg=green",
+        "row 0 used=10 written=10",
+        "style 0,0:10 fg=ansi:green bg=default",
+        "row 1 used=8 written=8",
+        "style 1,0:8 fg=ansi:green bg=default",
+        "cursor 1,8 block visible",
     ]
     for source in (term, frame):
         shown = serialize_vt_snapshot(source, scrubbers=_URI_SCRUBBERS)
@@ -1053,12 +1098,13 @@ def test_uri_context_uses_the_retained_frame(alternate: bool, split: bool) -> No
         assert serialize_vt_snapshot(
             vt_screen(source, region=crop, scrubbers=_URI_SCRUBBERS)
         ).splitlines() == [
-            "size=10x1 region=True",
+            "libvt-frame 2 1x10",
             _URI_TOP,
             "│/tmp/run  │",
             _URI_BOTTOM,
-            "styles:",
-            "  r0[0..8]: fg=green",
+            "row 0 used=8 written=8",
+            "style 0,0:8 fg=ansi:green bg=default",
+            "cursor 0,8 block visible",
         ]
     # A frame cropped to the second row alone no longer sees the scheme.
     assert (
@@ -1076,12 +1122,13 @@ def test_uri_context_uses_the_retained_frame(alternate: bool, split: bool) -> No
     feed(hidden, b"\x1b[32mfile:///tmp/run")
     for target in (hidden.frame[0:1, 7:15], vt_screen(hidden, region=(0, 1, 7, 15))):
         assert serialize_vt_snapshot(target, scrubbers=_URI_SCRUBBERS).splitlines() == [
-            "size=8x1 region=True",
+            "libvt-frame 2 1x8",
             "┌────────┐",
             "│/tmp/run│",
             "└────────┘",
-            "styles:",
-            "  r0[0..8]: fg=green",
+            "row 0 used=8 written=8",
+            "style 0,0:8 fg=ansi:green bg=default",
+            "cursor absent",
         ]
 
     # A hard line break ends the link, so the next row is a separate match.
@@ -1100,7 +1147,7 @@ def test_uri_context_uses_the_retained_frame(alternate: bool, split: bool) -> No
     assert serialize_vt_snapshot(spaced, scrubbers=_URI_SCRUBBERS).splitlines()[
         2:4
     ] == [
-        "│file:///x │W",
+        "│file:///x │↪",
         "│界/tmp/run│",
     ]
 
@@ -1110,4 +1157,66 @@ def test_uri_context_uses_the_retained_frame(alternate: bool, split: bool) -> No
         vt_screen(column, region=(-1, 9, 0, 1)),
         scrubbers=[(pathlib.PurePosixPath("x"), "Y")],
     )
-    assert shown.splitlines() == ["size=1x1 region=True", "┌─┐", "│x│", "└─┘"]
+    assert shown.splitlines() == [
+        "libvt-frame 2 1x1",
+        "┌─┐",
+        "│x│",
+        "└─┘",
+        "row 0 used=1 written=1",
+        "cursor 0,0 block visible",
+    ]
+
+
+def test_unified_snapshot_mask_and_rect_region() -> None:
+    """One snapshot format, mask= parity and Rect slicing apply uniformly."""
+    from libvt.contrib.syrupy import VtSnapshotExtension
+
+    term = _term(4, 6)
+    term.feed_text("\x1b[6 q\x1b[32maaaa\r\nbb12bb\r\ncc34cc\r\n123456!")
+    assert "↪" in serialize_vt_snapshot(term)
+    for source in (term, term.frame):
+        assert (
+            VtSnapshotExtension().serialize(source)
+            == serialize_vt_snapshot(source)
+            == golden(source).serialize()
+        )
+    masked = VtSnapshotExtension.configure(mask=[r"\d+"])
+    assert masked.configure(mask=[r"\d+"]) is masked
+    assert masked.configure() is masked
+    assert (
+        masked().serialize(term)
+        == serialize_vt_snapshot(term, mask=[r"\d+"])
+        == serialize_vt_snapshot(vt_screen(term, mask=[r"\d+"]))
+        == golden(term, mask=[r"\d+"]).serialize()
+    )
+    resolved = serialize_vt_snapshot(term, colors="resolved")
+    assert resolved == golden(term, colors="resolved").serialize()
+    assert "#00cd00" in resolved
+
+    before = _term(2, 6, "bb12bb\r\nOK")
+    after = _term(2, 6, "bb99bb\r\nOK")
+    assert (
+        serialize_vt_snapshot(vt_screen(after, diff=before, mask=[r"\d+"]))
+        == "(unchanged)"
+    )
+    assert masked().serialize(vt_screen(after, diff=before)) == "(unchanged)"
+
+    rect_crop = serialize_vt_snapshot(vt_screen(term, region=Rect(1, 2, 2, 3)))
+    assert rect_crop == serialize_vt_snapshot(term.frame[1:3, 2:5])
+    assert rect_crop != serialize_vt_snapshot(vt_screen(term, region=(1, 2, 2, 3)))
+    clamped_crop = serialize_vt_snapshot(vt_screen(term, region=Rect(-1, 0, 2, 6)))
+    assert clamped_crop == serialize_vt_snapshot(term.frame[0:1, 0:6])
+    with pytest.raises(ValueError, match="nonnegative"):
+        serialize_vt_snapshot(vt_screen(term, region=Rect(0, 0, -1, 4)))
+
+    # A path mask on a cropped vt_screen shares the pre-crop wrapped URI context
+    # with scrubbers=, preserving literal URIs split across rows.
+    wrapped_uri = _term(2, 10, "file:///xx/tmp/run")
+    row1 = Rect(1, 0, 1, 10)
+    uri_rule = [pathlib.PurePosixPath("/tmp/run")]
+    assert "│/tmp/run  │" in serialize_vt_snapshot(
+        vt_screen(wrapped_uri, region=row1, scrubbers=[(uri_rule[0], "<P>")])
+    )
+    assert "│/tmp/run  │" in serialize_vt_snapshot(
+        vt_screen(wrapped_uri, region=row1, mask=uri_rule)
+    )

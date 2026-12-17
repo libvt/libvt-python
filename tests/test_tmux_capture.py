@@ -245,14 +245,16 @@ def test_decoded_tmux_capture_serializes_like_the_terminal_that_drew_it(
         },
         profile=tmux.profile(release),
     )
-    pure = serialize_vt_snapshot(drawn.frame)
-    assert serialize_vt_snapshot(captured.frame) == pure
-    assert "FOCUS_EVENT" in pure
+    pure = serialize_vt_snapshot(drawn.frame, include_cursor_shape=False)
+    assert serialize_vt_snapshot(captured.frame, include_cursor_shape=False) == pure
+    assert 1004 in drawn.frame.modes and 1004 in captured.frame.modes
     assert "\x1b" not in pure
-    assert "r0[0..9]: bold fg=green" in pure
+    assert "style 0,0:9 fg=ansi:green bg=default bold" in pure
 
-    assert "shape=BAR" in serialize_vt_snapshot(drawn.frame, include_cursor_shape=True)
-    assert "shape=" not in serialize_vt_snapshot(
+    assert "0,9 bar visible" in serialize_vt_snapshot(
+        drawn.frame, include_cursor_shape=True
+    )
+    assert "0,9 unknown-shape visible" in serialize_vt_snapshot(
         captured.frame, include_cursor_shape=True
     )
 

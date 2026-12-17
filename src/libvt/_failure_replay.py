@@ -10,7 +10,7 @@ from .config import Config
 from .errors import CheckpointError
 from .frame import Frame, Position, Region, Size
 from .terminal import Terminal
-from .testing import _EarlierGolden, _golden, _printable, serialize_vt_snapshot
+from .testing import _EarlierGolden, _golden, _printable, _serialize_legacy_box
 
 _MAX_CELLS = 100_000
 _MAX_INPUT = 1_048_576
@@ -150,7 +150,7 @@ def replay_failure(raw: bytes, chunk_size: int | None) -> tuple[str, int]:
         frame = terminal.working_frame()
         point = frame.cursor
         assert point is not None  # A standalone terminal owns its cursor.
-        box = serialize_vt_snapshot(frame, include_cursor_shape=True)
+        box = _serialize_legacy_box(frame, True, True)
         if (
             box == saved_box
             and frame.lines == lines
