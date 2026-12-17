@@ -101,7 +101,7 @@ ownership and testing. See the
 [migration notes](https://libvt.git-pull.com/migration/) when upgrading and the
 [changelog](https://libvt.git-pull.com/history/) for release history. Python and
 the independent Node port both read the
-[wire fixture](https://github.com/libvt/libvt-python/blob/v0.0.1a13/tests/styled-wide-cursor-reply-v1.json).
+[wire fixture](https://github.com/libvt/libvt-python/blob/v0.0.1a14/tests/styled-wide-cursor-reply-v1.json).
 The [project constitution](https://github.com/libvt/libvt-python/blob/master/CONSTITUTION.md)
 sets the design and review criteria.
 

@@ -1,10 +1,18 @@
 # Changelog
 
-## libvt 0.0.1a14 (Yet to be released)
+## libvt 0.0.1a15 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a14 (2026-12-17)
+
+`libvt` 0.0.1a14 finishes Wave 4 documentation and provenance freshness checks:
+it groups shipped `0.0.1a12` and `0.0.1a11` migration notes under dated headings,
+restores omitted pytest autoload prose in the integrations guide, aligns
+native-engine margin and platform-wheel wording, and verifies `NOTICE`
+inclusion in source distributions.
 
 ### Documentation
 
