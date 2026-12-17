@@ -483,7 +483,30 @@ class Session:
         timeout: float | None = 2,
         attach_note: bool = True,
     ) -> Frame:
-        """Wait for a committed match and retain bounded evidence on failure."""
+        """Wait for a committed match and retain bounded evidence on failure.
+
+        Parameters
+        ----------
+        condition
+            Literal substring, compiled regex matched against ``logical_text``,
+            or predicate receiving each published :class:`~libvt.frame.Frame`.
+        timeout
+            Maximum seconds to wait, or ``None`` to wait indefinitely.
+        attach_note
+            Attach a bounded flight-recorder note to timeout/EOF errors.
+
+        Returns
+        -------
+        Frame
+            First published frame matching ``condition``.
+
+        Raises
+        ------
+        WaitTimeout
+            If ``timeout`` expires before ``condition`` matches.
+        EndOfStream
+            If output ends before ``condition`` matches.
+        """
         self._guard()
         evaluate = self._wait_predicate(condition)
         with self._waiting_observer() as seen:
@@ -976,6 +999,16 @@ class Process(Session):
 
         You can release a supplied :class:`memoryview` on return, even
         while the transport is still writing the queued bytes.
+
+        Parameters
+        ----------
+        data
+            Bytes-like buffer to queue verbatim.
+
+        Raises
+        ------
+        ClosedSession
+            If the session has already closed.
         """
         self._submit(wire_bytes(data))
 
@@ -988,7 +1021,13 @@ class Process(Session):
         self.send_event(Key.parse(chord))
 
     def send_text(self, text: str) -> None:
-        """Encode committed text and admit it as one submission."""
+        """Encode committed text and admit it as one submission.
+
+        Parameters
+        ----------
+        text
+            Committed Unicode text to encode and queue.
+        """
         self.send_event(Text(text))
 
     def paste(
@@ -1003,7 +1042,15 @@ class Process(Session):
         self.send_event(Paste(text, sanitize, newlines, allow_unbracketed_newlines))
 
     def send_line(self, text: str, *, sanitize: bool = False) -> None:
-        """Queue a single logical line and Enter together."""
+        """Queue a single logical line and Enter together.
+
+        Parameters
+        ----------
+        text
+            Line payload submitted before an Enter key event.
+        sanitize
+            Strip disallowed control characters before encoding.
+        """
         self._submit(_line(text, sanitize))
 
     def _drain_timeout(self, timeout: float | None = None) -> WaitTimeout:
@@ -1161,6 +1208,18 @@ class Process(Session):
         publication fails after the host accepts it, ``host_size`` reports
         the new dimensions and :exc:`~libvt.errors.BackendError` carries
         the last consistent frame in its capture.
+
+        Parameters
+        ----------
+        rows
+            New viewport row count.
+        cols
+            New viewport column count.
+        cell_pixels
+            Optional updated cell pixel size, ``None`` to clear, or ``...``
+            to keep existing dimensions.
+        reflow
+            Override profile soft-wrap reflow behavior when not ``None``.
         """
         self._guard()
         self._on_reader(
@@ -1440,7 +1499,38 @@ def spawn(
     sync_timeout: float | None = 1.0,
     raw_limit: int = 65536,
 ) -> contextlib.AbstractContextManager[Process]:
-    """Open an owned native terminal process for the duration of a context."""
+    """Open an owned native terminal process for the duration of a context.
+
+    Parameters
+    ----------
+    argv
+        Command and arguments for the child process.
+    rows
+        Initial viewport row count.
+    cols
+        Initial viewport column count.
+    cell_pixels
+        Measured pixel size of one terminal cell, if known.
+    config
+        Initial terminal configuration, limits, and host policy.
+    backend
+        Explicit PTY/ConPTY backend selection, or ``None`` for auto-probe.
+    cwd
+        Working directory for the child process.
+    env
+        Environment mapping overriding the cleaned base environment.
+    on_event
+        Optional synchronous callback receiving terminal events.
+    sync_timeout
+        Maximum seconds before expiring an unclosed synchronized update.
+    raw_limit
+        Maximum unparsed tail bytes retained for failure diagnostics.
+
+    Returns
+    -------
+    contextlib.AbstractContextManager[Process]
+        Context manager yielding the live :class:`Process`.
+    """
     return _NativeContext(
         _spawn(
             argv,
@@ -1473,7 +1563,33 @@ def run(
     check: bool = False,
     **options: t.Unpack[SpawnOptions],
 ) -> Completed:
-    """Run one child to exit and return its final capture and direct status."""
+    """Run one child to exit and return its final capture and direct status.
+
+    Parameters
+    ----------
+    argv
+        Command and arguments for the child process.
+    input
+        Optional bytes or text written to child standard input on startup.
+    timeout
+        Overall timeout in seconds for execution and stream completion.
+    check
+        Raise :exc:`~libvt.errors.ProcessFailed` when the exit code is non-zero.
+    **options
+        Additional keyword options forwarded to :func:`spawn`.
+
+    Returns
+    -------
+    Completed
+        Final frame, capture snapshot, and process exit metadata.
+
+    Raises
+    ------
+    RunTimeout
+        If ``timeout`` expires before completion.
+    ProcessFailed
+        If ``check=True`` and the child exits non-zero.
+    """
     end = _deadline(timeout)
     value = _run_value(input)
 

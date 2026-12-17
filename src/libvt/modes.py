@@ -54,15 +54,20 @@ class AnsiMode(enum.IntEnum):
     NEWLINE = 20
 
 
+_ANSI_OFFSET = 10_000
+_ANSI_INSERT = _ANSI_OFFSET + int(AnsiMode.INSERT)
+_ANSI_NEWLINE = _ANSI_OFFSET + int(AnsiMode.NEWLINE)
+
+
 def _normalize_mode(item: int) -> int:
     if isinstance(item, AnsiMode):
-        return 10000 + int(item)
+        return _ANSI_OFFSET + int(item)
     return int(item)
 
 
 def _normalize_item[S](item: S) -> S | int:
     if isinstance(item, AnsiMode):
-        return 10000 + int(item)
+        return _ANSI_OFFSET + int(item)
     return item
 
 
@@ -104,7 +109,7 @@ class ModeSet(frozenset[int]):
     def __contains__(self, item: object) -> bool:
         """Return whether a DEC mode, wire code or ``AnsiMode`` is active."""
         if isinstance(item, AnsiMode):
-            return super().__contains__(10000 + int(item))
+            return super().__contains__(_ANSI_OFFSET + int(item))
         return super().__contains__(item)
 
     def issubset(self, other: abc.Iterable[object]) -> bool:
@@ -311,6 +316,6 @@ class ModeSet(frozenset[int]):
 
 # Frame.modes and checkpoints use 10000 + the standard mode number.
 _WIRE_MODES = {
-    "": {int(mode): 10000 + mode for mode in AnsiMode},
+    "": {int(mode): _ANSI_OFFSET + mode for mode in AnsiMode},
     "?": {int(mode): int(mode) for mode in DecMode},
 }

@@ -43,6 +43,7 @@ from .frame import (
     Run,
     _display_glyph,
 )
+from .modes import _ANSI_INSERT, _ANSI_NEWLINE, DecMode
 from .style import AnsiColor, Color, Indexed
 from .unicode import graphemes, joins, width
 
@@ -222,7 +223,7 @@ def assert_screen(
         want = lines[y] if y < len(lines) else ""
         if row.text != want:
             clustered = (
-                2027 in f.modes
+                DecMode.GRAPHEME_CLUSTERING in f.modes
                 if isinstance(f, Frame)
                 else f._width_model.grapheme_clustering
             )
@@ -274,7 +275,9 @@ def assert_box(
         raise ValueError(msg)
     cols = len(top[1])
     clustered = (
-        2027 in f.modes if isinstance(f, Frame) else f._width_model.grapheme_clustering
+        DecMode.GRAPHEME_CLUSTERING in f.modes
+        if isinstance(f, Frame)
+        else f._width_model.grapheme_clustering
     )
     rows: list[tuple[str, str, bool, int | None]] = []
     for i, line in enumerate(lines[1:-1]):
@@ -717,30 +720,30 @@ def format_screen_box(
 
 
 _MODE_LABELS = {
-    10004: "IRM",
-    10020: "LNM",
-    1: "DECCKM",
-    3: "DECCOLM",
-    5: "DECSCNM",
-    6: "DECOM",
-    9: "MOUSE_X10",
-    40: "ALLOW_80_132",
-    45: "REVERSE_WRAP",
-    66: "APPLICATION_KEYPAD",
-    67: "BACKARROW_IS_BS",
-    69: "DECLRMM",
-    80: "DECSDM",
-    95: "DECNCSM",
-    1000: "MOUSE_VT200",
-    1002: "MOUSE_BUTTON_EVENT",
-    1003: "MOUSE_ANY_EVENT",
-    1004: "FOCUS_EVENT",
-    1006: "MOUSE_SGR",
-    1016: "MOUSE_SGR_PIXELS",
-    1048: "DECSC_1048",
-    2004: "BRACKETED_PASTE",
-    2031: "COLOR_SCHEME_UPDATES",
-    2048: "IN_BAND_RESIZE",
+    _ANSI_INSERT: "IRM",
+    _ANSI_NEWLINE: "LNM",
+    DecMode.APPLICATION_CURSOR: "DECCKM",
+    DecMode.COLUMN: "DECCOLM",
+    DecMode.REVERSE_SCREEN: "DECSCNM",
+    DecMode.ORIGIN: "DECOM",
+    DecMode.X10_MOUSE: "MOUSE_X10",
+    DecMode.ALLOW_80_132: "ALLOW_80_132",
+    DecMode.REVERSE_WRAP: "REVERSE_WRAP",
+    DecMode.APPLICATION_KEYPAD: "APPLICATION_KEYPAD",
+    DecMode.BACKARROW: "BACKARROW_IS_BS",
+    DecMode.LEFT_RIGHT_MARGINS: "DECLRMM",
+    DecMode.SIXEL_DISPLAY: "DECSDM",
+    DecMode.PRESERVE_ON_COLUMN_CHANGE: "DECNCSM",
+    DecMode.MOUSE_BUTTON: "MOUSE_VT200",
+    DecMode.BUTTON_MOTION: "MOUSE_BUTTON_EVENT",
+    DecMode.ANY_MOTION: "MOUSE_ANY_EVENT",
+    DecMode.FOCUS: "FOCUS_EVENT",
+    DecMode.SGR_MOUSE: "MOUSE_SGR",
+    DecMode.PIXEL_MOUSE: "MOUSE_SGR_PIXELS",
+    DecMode.SAVE_CURSOR: "DECSC_1048",
+    DecMode.BRACKETED_PASTE: "BRACKETED_PASTE",
+    DecMode.COLOR_SCHEME_UPDATES: "COLOR_SCHEME_UPDATES",
+    DecMode.RESIZE_UPDATES: "IN_BAND_RESIZE",
 }
 _UNDERLINES = (
     "",
@@ -936,7 +939,9 @@ def _prepare_view(
         raise TypeError(msg)
     model = source._width_model
     clustered = (
-        2027 in source.modes if isinstance(source, Frame) else model.grapheme_clustering
+        DecMode.GRAPHEME_CLUSTERING in source.modes
+        if isinstance(source, Frame)
+        else model.grapheme_clustering
     )
     visible_rows = range(source._source_at.row, source._source_at.row + source.rows)
     if isinstance(bounds, Rect):
@@ -973,7 +978,7 @@ def _serialize_legacy_box(
         missing = view.fidelity.unavailable
         if "wrap_flag" in missing:
             labels.insert(0, "?DECAWM")
-        elif 7 not in view.modes:
+        elif DecMode.AUTOWRAP not in view.modes:
             labels.insert(0, "!DECAWM")
         cur = view.cursor
         if cur is None:

@@ -68,7 +68,7 @@ from .graphics import (
 from .grid import Grid, _same_origins, _same_row_objects, geometry
 from .host import ReportedDirectory, _shell_bytes, reported
 from .input import InputEvent, InputState, encode
-from .modes import _WIRE_MODES, DecMode, ModeSet
+from .modes import _ANSI_INSERT, _ANSI_NEWLINE, _WIRE_MODES, DecMode, ModeSet
 from .observation import Observer, Publications, View
 from .status import ProgramStatus, StatusState, _report
 from .style import Hyperlink, Style, sgr, wire
@@ -89,9 +89,23 @@ _TERMCAPS = {
     b"Setulc": b"\x1b[58:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%dm",
     b"Sync": b"\x1b[?2026%?%p1%{1}%-%tl%eh%;",
 }
-_MOUSE_TRACKING = frozenset((9, 1000, 1002, 1003))
-_MOUSE_ENCODING = frozenset((1005, 1006, 1015, 1016))
-_ALTERNATE_MODES = frozenset((47, 1047, 1049))
+_MOUSE_TRACKING = frozenset(
+    (
+        DecMode.X10_MOUSE,
+        DecMode.MOUSE_BUTTON,
+        DecMode.BUTTON_MOTION,
+        DecMode.ANY_MOTION,
+    )
+)
+_MOUSE_ENCODING = frozenset(
+    (
+        DecMode.UTF8_MOUSE,
+        DecMode.SGR_MOUSE,
+        DecMode.URXVT_MOUSE,
+        DecMode.PIXEL_MOUSE,
+    )
+)
+_ALTERNATE_MODES = frozenset((DecMode.ALT_SCREEN, DecMode.ALT_CLEAR, DecMode.ALT_SAVE))
 _SUPPORTED_MODES = frozenset(DecMode) | set(_WIRE_MODES[""].values())
 _DEC = dict(
     zip(
@@ -207,6 +221,17 @@ class _Restored:
         """Offer nothing: the adoption already offered every publication."""
 
 
+# State & publication overview:
+# - Primary and alternate Grids track live working state; working_frame() views
+#   them immediately, while self._frame freezes the latest complete publication.
+# - Synchronized output (DecMode.SYNC_OUTPUT / hold()) defers publication until
+#   reset or expiry so partial screen updates stay atomic to observers.
+# - When a native engine attaches (_native / _eng), mutations first quiesce any
+#   pending native work before reading or replacing Grid state in Python.
+# - self._modes stores active wire modes as plain ints: DEC private modes use
+#   DecMode values directly, and ECMA/ANSI modes add _ANSI_OFFSET (10000).
+
+
 class Terminal:
     """A clockless emulator with independent working and published buffers."""
 
@@ -231,6 +256,23 @@ class Terminal:
         on_event: abc.Callable[[events.Event], None] | None = None,
         recorder: TerminalRecorder | None = None,
     ) -> None:
+        """Create a clockless emulator with initial viewport and configuration.
+
+        Parameters
+        ----------
+        rows
+            Initial viewport height in rows.
+        cols
+            Initial viewport width in display columns.
+        cell_pixels
+            Optional pixel dimensions per cell for pixel mouse/geometry queries.
+        config
+            Terminal profile, host security policy, resource limits, and theme.
+        on_event
+            Optional callback receiving structured terminal events synchronously.
+        recorder
+            Optional raw wire recorder attached from initialization.
+        """
         if not Terminal._resolved:
             _implementation.resolve(Terminal)
         if not isinstance(config, Config):
@@ -281,9 +323,18 @@ class Terminal:
         self._using_utf8 = c.encoding == "utf-8"
         self._saved_docs_charset: tuple[tuple[str, ...], int, int | None] | None = None
         self._modes = (
-            {7, 8, 25, 1007}
-            | ({2027} if c.profile.unicode.grapheme_clustering else set())
-            | ({10020} if c.newline_mode else set())
+            {
+                int(DecMode.AUTOWRAP),
+                int(DecMode.AUTO_REPEAT),
+                int(DecMode.SHOW_CURSOR),
+                int(DecMode.ALTERNATE_SCROLL),
+            }
+            | (
+                {int(DecMode.GRAPHEME_CLUSTERING)}
+                if c.profile.unicode.grapheme_clustering
+                else set()
+            )
+            | ({_ANSI_NEWLINE} if c.newline_mode else set())
         )
         self._pen = Style()
         self._link: Hyperlink | None = None
@@ -427,15 +478,15 @@ class Terminal:
         return InputState(
             g.keys[-1],
             g.modify_other_keys,
-            1 in self._modes,
-            66 in self._modes,
+            DecMode.APPLICATION_CURSOR in self._modes,
+            DecMode.APPLICATION_KEYPAD in self._modes,
             self._tracking,
             self._mouse_encoding,
-            1004 in self._modes,
-            2004 in self._modes,
-            8 in self._modes,
-            67 in self._modes,
-            not g.primary and 1007 in self._modes,
+            DecMode.FOCUS in self._modes,
+            DecMode.BRACKETED_PASTE in self._modes,
+            DecMode.AUTO_REPEAT in self._modes,
+            DecMode.BACKARROW in self._modes,
+            not g.primary and DecMode.ALTERNATE_SCROLL in self._modes,
         )
 
     def working_frame(
@@ -499,13 +550,13 @@ class Terminal:
             g.size.cols,
             Cursor(
                 Position(g.y, g.x),
-                25 in self._modes,
+                DecMode.SHOW_CURSOR in self._modes,
                 self._shape,
                 self._blinking,
                 g.pending,
             ),
             revision,
-            Appearance(self._theme, 5 in self._modes),
+            Appearance(self._theme, DecMode.REVERSE_SCREEN in self._modes),
             g.history_snapshot,
             self._pixels,
             "primary" if g.primary else "alternate",
@@ -640,7 +691,13 @@ class Terminal:
             binding._detach(self)
 
     def feed_text(self, text: str, /) -> None:
-        """Encode the whole string with the wire codec active at entry, then feed it."""
+        """Encode the whole string with the wire codec active at entry, then feed it.
+
+        Parameters
+        ----------
+        text
+            Unicode text encoded under the terminal's currently active wire encoding.
+        """
         self.feed(text.encode(self._parser.encoding))
 
     def feed(self, data: abc.Buffer, /) -> None:
@@ -649,6 +706,18 @@ class Terminal:
         After the call you can release a supplied :class:`memoryview` and resize
         its underlying buffer. Partial controls and retained frames keep
         their own data.
+
+        Parameters
+        ----------
+        data
+            Bytes-like buffer containing VT wire bytes.
+
+        Raises
+        ------
+        TypeError
+            If ``data`` is not a bytes-like buffer.
+        ValueError
+            If the terminal has finished or failed and requires a hard reset.
         """
         engine = self._eng
         if engine is not None:
@@ -753,7 +822,22 @@ class Terminal:
         offset: int = 0,
         stop: Boundary = Boundary.SYNC_END,
     ) -> Step:
-        """Consume up to a requested semantic boundary or the end of the chunk."""
+        """Consume up to a requested semantic boundary or the end of the chunk.
+
+        Parameters
+        ----------
+        data
+            Bytes-like buffer to advance through.
+        offset
+            Starting byte offset inside ``data``.
+        stop
+            Bitmask of :class:`Boundary` flags that stop stepping early.
+
+        Returns
+        -------
+        Step
+            Consumed byte offset and matched boundary flags.
+        """
         raw = wire_bytes(data)
         if not 0 <= offset <= len(raw):
             msg = "offset outside buffer"
@@ -819,14 +903,25 @@ class Terminal:
             self._pen = Style()
             self._protected = False
             self._link = None
-            self._modes.difference_update({1, 6, 45, 66, 69, 10004})
+            self._modes.difference_update(
+                {
+                    DecMode.APPLICATION_CURSOR,
+                    DecMode.ORIGIN,
+                    DecMode.REVERSE_WRAP,
+                    DecMode.APPLICATION_KEYPAD,
+                    DecMode.LEFT_RIGHT_MARGINS,
+                    _ANSI_INSERT,
+                }
+            )
             self._shape, self._blinking = "block", True
             self._charsets, self._charset, self._single_shift = (
                 ["B", self._config.profile.screen.default_g1, "B", "B"],
                 0,
                 None,
             )
-            self._modes.update({7, 8, 25})
+            self._modes.update(
+                {DecMode.AUTOWRAP, DecMode.AUTO_REPEAT, DecMode.SHOW_CURSOR}
+            )
             g = self._g
             g.modify_other_keys = 0
             g.saved = (0, 0, False, Style(), None, False)
@@ -886,7 +981,19 @@ class Terminal:
         reflow: bool | None = None,
         cell_pixels: CellPixels | types.EllipsisType | None = ...,
     ) -> None:
-        """Reflow or crop both buffers and publish the accepted geometry."""
+        """Reflow or crop both buffers and publish the accepted geometry.
+
+        Parameters
+        ----------
+        rows
+            New viewport row count.
+        cols
+            New viewport column count.
+        reflow
+            Override profile soft-wrap reflow behavior when not ``None``.
+        cell_pixels
+            Updated cell pixel dimensions, ``None`` to clear, or ``...`` to keep.
+        """
         size = self.validate_size(rows, cols, cell_pixels)
         prepared = self._prepare_resize(size, reflow, cell_pixels)
         self._apply_resize(prepared, external=True)
@@ -901,7 +1008,7 @@ class Terminal:
         self._primary, self._alternate = prepared.primary, prepared.alternate
         self._pixels = pixels
         self._emit(events.Resized(*size))
-        if 2048 in self._modes:
+        if DecMode.RESIZE_UPDATES in self._modes:
             height = size.rows * pixels.height if pixels else 0
             width = size.cols * pixels.width if pixels else 0
             self._reply(f"\x1b[48;{size.rows};{size.cols};{height};{width}t".encode())
@@ -920,7 +1027,7 @@ class Terminal:
         self._host_theme = theme
         self._refresh_theme()
         self._publish()
-        if 2031 in self._modes:
+        if DecMode.COLOR_SCHEME_UPDATES in self._modes:
             self._report_scheme(queried=False)
 
     def _report_scheme(self, *, queried: bool) -> None:
@@ -934,6 +1041,8 @@ class Terminal:
     def encode(self, event: InputEvent) -> bytes:
         """Encode a logical input event using live negotiated modes."""
         return encode(event, self.input_state, self._parser.encoding, self._pixels)
+
+    # Reply queue: host replies respect Policy.emit_replies and Limits.max_reply_bytes.
 
     def _reply(self, raw: bytes) -> None:
         if not self._config.policy.emit_replies:
@@ -977,13 +1086,24 @@ class Terminal:
         if token is None:
             return
         self._hold = None
-        self._modes.discard(2026)
+        self._modes.discard(DecMode.SYNC_OUTPUT)
         self._flags |= Boundary.SYNC_END
         self._emit(events.HoldChanged(False, token, reason))
         self._publish(True)
 
     def expire_sync(self, token: HoldToken) -> bool:
-        """Publish the held update only if this token still identifies it."""
+        """Publish the held update only if this token still identifies it.
+
+        Parameters
+        ----------
+        token
+            Active :class:`HoldToken` previously emitted for synchronized output.
+
+        Returns
+        -------
+        bool
+            ``True`` if ``token`` ended an active hold, ``False`` otherwise.
+        """
         if self._eng is not None:
             self._quiesce_native()
         if self._hold != token or token is None:
@@ -993,7 +1113,18 @@ class Terminal:
         return True
 
     def changes_since(self, revision: Revision | None = None) -> Changes:
-        """Compare the current publication with a retained renderer revision."""
+        """Compare the current publication with a retained renderer revision.
+
+        Parameters
+        ----------
+        revision
+            Previous frame revision token, or ``None`` for a full initial paint.
+
+        Returns
+        -------
+        libvt.frame.Changes
+            Published frame and damage spans since ``revision``.
+        """
         hub: Publications = self.__dict__["_pubs"]
         with hub.condition:
             # The frame read settles every pending publication before baseline lookup.
@@ -1045,6 +1176,18 @@ class Terminal:
         scrollback rows. Shared scrollback counts once, so a full scrollback
         does not use up the budget. A publication that a failed wait gave
         back counts against neither limit.
+
+        Parameters
+        ----------
+        capacity
+            Maximum unread publications buffered by this observer.
+        max_bytes
+            Maximum incremental byte budget buffered before overflow.
+
+        Returns
+        -------
+        libvt.observation.Observer
+            Bounded subscription handle tracking publications from entry.
         """
         return self._observe(capacity=capacity, max_bytes=max_bytes)
 
@@ -1081,7 +1224,10 @@ class Terminal:
         g = self._g
         cursor = (g.y, g.x, g.pending, self._pen, self._link, self._protected)
         charset = (tuple(self._charsets), self._charset, self._single_shift)
-        modes = (6 in self._modes, 7 in self._modes)
+        modes = (
+            DecMode.ORIGIN in self._modes,
+            DecMode.AUTOWRAP in self._modes,
+        )
         if self._config.profile.screen.separate_alt_save_cursor and not switching:
             self._dec_save = cursor, charset, modes
         else:
@@ -1097,8 +1243,10 @@ class Terminal:
         y, x, p, self._pen, self._link, self._protected = cursor
         sets, self._charset, self._single_shift = charset
         self._charsets = list(sets)
-        for mode, enabled in zip((6, 7), modes, strict=True):
-            if mode == 6 and separate and switching:
+        for mode, enabled in zip(
+            (DecMode.ORIGIN, DecMode.AUTOWRAP), modes, strict=True
+        ):
+            if mode == DecMode.ORIGIN and separate and switching:
                 continue
             if enabled:
                 self._modes.add(mode)
@@ -1123,8 +1271,8 @@ class Terminal:
                 and a.text.isprintable()
                 and self._single_shift is None
                 and self._charsets[self._charset] == "B"
-                and 7 in self._modes
-                and 10004 not in self._modes
+                and DecMode.AUTOWRAP in self._modes
+                and _ANSI_INSERT not in self._modes
                 and not g.placements
             ):
                 g.put_ascii(
@@ -1162,7 +1310,7 @@ class Terminal:
             elif b in (10, 11, 12, 132, 133):
                 g.newline(
                     self._pen,
-                    b == 133 or 10020 in self._modes,
+                    b == 133 or _ANSI_NEWLINE in self._modes,
                     on_scroll=self._scroll_observer,
                 )
             elif b == 13:
@@ -1241,10 +1389,12 @@ class Terminal:
                     preserve = (
                         self._alt and self._config.profile.screen.reset_active_buffer
                     )
-                    entry_mode = next(iter(self._modes & _ALTERNATE_MODES), 1049)
+                    entry_mode = next(
+                        iter(self._modes & _ALTERNATE_MODES), int(DecMode.ALT_SAVE)
+                    )
                     prior_primary = self._primary
                     had_alt_save = self._has_alt_save
-                    if 3 in self._modes and self._g.size.cols != 80:
+                    if DecMode.COLUMN in self._modes and self._g.size.cols != 80:
                         size = geometry(self._g.size.rows, 80, self._config)
                         self._apply_resize(
                             self._prepare_resize(size, False, self._pixels),
@@ -1264,7 +1414,7 @@ class Terminal:
                         Rect(0, 0, *self._g.size), events.EraseCause.RESET
                     )
                 elif f in ("=", ">"):
-                    self._mode(66, f == "=")
+                    self._mode(DecMode.APPLICATION_KEYPAD, f == "=")
                 elif f in ("N", "O"):
                     self._single_shift = 2 if f == "N" else 3
                 elif f in ("n", "o"):
@@ -1318,8 +1468,9 @@ class Terminal:
 
     def _cursor_left(self, count: int, *, backspace: bool) -> None:
         g = self._g
-        reverse = 7 in self._modes and (
-            45 in self._modes or self._config.profile.screen.pending_wrap_phantom_col
+        reverse = DecMode.AUTOWRAP in self._modes and (
+            DecMode.REVERSE_WRAP in self._modes
+            or self._config.profile.screen.pending_wrap_phantom_col
         )
         if g.pending and reverse:
             count -= 1
@@ -1336,28 +1487,34 @@ class Terminal:
         else:
             g.goto(g.y, max(floor, g.x - count))
 
+    # Mode policy & storage: DECRQM status queries and DECSET/DECRST transitions.
+
     def _fixed_mode_status(self, n: int) -> int | None:
         screen = self._config.profile.screen
         behavior = self._config.profile.input
-        if n == 3 and screen.column_change == "clear":
+        if n == DecMode.COLUMN and screen.column_change == "clear":
             return 4
-        if n in (3, 40, 95) and screen.column_change in ("ignore", "clear"):
+        if n in (
+            DecMode.COLUMN,
+            DecMode.ALLOW_80_132,
+            DecMode.PRESERVE_ON_COLUMN_CHANGE,
+        ) and screen.column_change in ("ignore", "clear"):
             return 0
-        if n == 1048 and screen.separate_alt_save_cursor:
+        if n == DecMode.SAVE_CURSOR and screen.separate_alt_save_cursor:
             return 0
-        if n == 69 and not screen.left_right_margins:
+        if n == DecMode.LEFT_RIGHT_MARGINS and not screen.left_right_margins:
             return 0
-        if n == 2004 and not behavior.bracketed_paste:
+        if n == DecMode.BRACKETED_PASTE and not behavior.bracketed_paste:
             return 0
         protocol = {
-            9: "x10",
-            1000: "normal",
-            1002: "button",
-            1003: "any",
-            1005: "utf8",
-            1006: "sgr",
-            1015: "urxvt",
-            1016: "pixel",
+            DecMode.X10_MOUSE: "x10",
+            DecMode.MOUSE_BUTTON: "normal",
+            DecMode.BUTTON_MOTION: "button",
+            DecMode.ANY_MOTION: "any",
+            DecMode.UTF8_MOUSE: "utf8",
+            DecMode.SGR_MOUSE: "sgr",
+            DecMode.URXVT_MOUSE: "urxvt",
+            DecMode.PIXEL_MOUSE: "pixel",
         }.get(n)
         if protocol and protocol not in behavior.mouse_protocols:
             return 0
@@ -1369,19 +1526,20 @@ class Terminal:
         bulk = params.groups == ((None,),)
         saved = self._saved_modes
         if bulk and restore:
-            codes = [n for n in saved if n in DecMode and n != 2026]
+            codes = [n for n in saved if n in DecMode and n != DecMode.SYNC_OUTPUT]
         elif bulk:
-            entry = next(iter(self._modes & _ALTERNATE_MODES), 1049)
+            entry = next(iter(self._modes & _ALTERNATE_MODES), DecMode.ALT_SAVE)
             codes = [
                 int(n)
                 for n in DecMode
-                if n not in (1048, 2026) and (n not in _ALTERNATE_MODES or n == entry)
+                if n not in (DecMode.SAVE_CURSOR, DecMode.SYNC_OUTPUT)
+                and (n not in _ALTERNATE_MODES or n == entry)
             ]
         else:
             codes = [
                 n
                 for (n,) in params.groups
-                if n is not None and n in DecMode and n != 1048
+                if n is not None and n in DecMode and n != DecMode.SAVE_CURSOR
             ]
         if not restore:
             for n in codes:
@@ -1404,11 +1562,11 @@ class Terminal:
         # Set the preserve-content and permission bits before changing column count.
         def column_order(item: tuple[int, bool]) -> int:
             code, enabled = item
-            if code == 95:
+            if code == DecMode.PRESERVE_ON_COLUMN_CHANGE:
                 return 0
-            if code == 3:
+            if code == DecMode.COLUMN:
                 return 2
-            return 3 if code == 40 and not enabled else 1
+            return 3 if code == DecMode.ALLOW_80_132 and not enabled else 1
 
         for n, enabled in sorted(requested, key=column_order):
             current = self._alt if n in _ALTERNATE_MODES else n in self._modes
@@ -1416,15 +1574,15 @@ class Terminal:
                 self._mode(n, enabled)
 
     def _mode(self, n: int, enabled: bool) -> None:
-        if n == 3:
+        if n == DecMode.COLUMN:
             self._column_mode(enabled)
             return
         if self._fixed_mode_status(n) is not None:
             return
-        if n == 2027 and enabled != (n in self._modes):
+        if n == DecMode.GRAPHEME_CLUSTERING and enabled != (n in self._modes):
             self._g.anchor = None
             self._g.leading = ""
-        if n == 2026:
+        if n == DecMode.SYNC_OUTPUT:
             if enabled and not self._hold:
                 self._publish()
                 self._token_serial += 1
@@ -1439,7 +1597,7 @@ class Terminal:
             if enabled and not self._alt:
                 initial = Position(self._g.y, self._g.x)
                 pending = self._g.pending
-                if n == 1049:
+                if n == DecMode.ALT_SAVE:
                     self._save(switching=True)
                     self._has_alt_save = True
                 self._single_shift = None
@@ -1453,18 +1611,18 @@ class Terminal:
                     self._g.pending = pending
             elif (
                 enabled
-                and n == 1049
+                and n == DecMode.ALT_SAVE
                 and not self._config.profile.screen.separate_alt_save_cursor
             ):
                 self._save(switching=True)
             elif not enabled and self._alt:
-                if n in (1047, 1049):
+                if n in (DecMode.ALT_CLEAR, DecMode.ALT_SAVE):
                     self._alternate = Grid(
                         self._g.size, self._config, False, archive=self._alternate
                     )
                 self._alt = False
             if (
-                n == 1049
+                n == DecMode.ALT_SAVE
                 and not enabled
                 and (
                     self._has_alt_save
@@ -1475,7 +1633,7 @@ class Terminal:
             if not self._alt:
                 self._modes.difference_update(_ALTERNATE_MODES)
             return
-        if n == 1048:
+        if n == DecMode.SAVE_CURSOR:
             if enabled:
                 self._save()
             else:
@@ -1494,22 +1652,27 @@ class Terminal:
             self._modes.add(n)
         else:
             self._modes.discard(n)
-        if n == 69 and not enabled:
+        if n == DecMode.LEFT_RIGHT_MARGINS and not enabled:
             for buf in (self._primary, self._alternate):
                 buf.left, buf.right = 0, buf.size.cols - 1
-        if n == 6:
+        if n == DecMode.ORIGIN:
             self._g.goto(self._g.top if enabled else 0, self._g.left if enabled else 0)
 
     def _column_mode(self, enabled: bool) -> None:
         screen = self._config.profile.screen
         column = screen.column_change
-        if column == "ignore" or (column == "resize" and 40 not in self._modes):
+        if column == "ignore" or (
+            column == "resize" and DecMode.ALLOW_80_132 not in self._modes
+        ):
             return
         g = self._g
         if column == "clear":
             if g.primary and screen.erase_to_history:
                 g.archive_display()
-            g.goto(g.top if 6 in self._modes else 0, g.left if 6 in self._modes else 0)
+            g.goto(
+                g.top if DecMode.ORIGIN in self._modes else 0,
+                g.left if DecMode.ORIGIN in self._modes else 0,
+            )
         else:
             size = geometry(g.size.rows, 132 if enabled else 80, self._config)
             if size != g.size:
@@ -1518,13 +1681,13 @@ class Terminal:
                 )
                 g = self._g
             if enabled:
-                self._modes.add(3)
+                self._modes.add(DecMode.COLUMN)
             else:
-                self._modes.discard(3)
+                self._modes.discard(DecMode.COLUMN)
             g.top = g.left = 0
             g.bottom, g.right = size.rows - 1, size.cols - 1
             g.goto(0, 0)
-            if 95 in self._modes:
+            if DecMode.PRESERVE_ON_COLUMN_CHANGE in self._modes:
                 return
         if screen.erase_severs_history_wrap:
             g._end_incoming(0)
@@ -1605,6 +1768,151 @@ class Terminal:
         g.pending = phantom
         g.anchor = None
 
+    # CSI dispatch: route private/intermediate sequences first, then standard CSI.
+
+    def _csi_mode_query(self, pre: str, zero: int) -> None:
+        mode = _WIRE_MODES[pre].get(zero)
+        status = 0 if mode is None else self._fixed_mode_status(mode)
+        if status is None:
+            status = 1 if mode in self._modes else 2
+        self._reply(f"\x1b[{pre}{zero};{status}$y".encode())
+
+    def _csi_modify_other_keys(
+        self, g: Grid, pre: str, f: str, p: parser.Params, zero: int
+    ) -> None:
+        if not self._config.profile.input.modify_other_keys:
+            return
+        if pre == "?" and f == "m" and zero == 4:
+            self._reply(f"\x1b[>4;{g.modify_other_keys}m".encode())
+        elif pre == ">" and zero in (0, 4):
+            g.modify_other_keys = min(2, p.get(1, 0)) if f == "m" and zero else 0
+
+    def _csi_kitty_keyboard(
+        self, g: Grid, pre: str, p: parser.Params, n: int, zero: int
+    ) -> None:
+        if not self._config.profile.input.kitty_keyboard:
+            return
+        if pre == "?":
+            self._reply(f"\x1b[?{g.keys[-1]}u".encode())
+        elif pre == ">":
+            depth = self._config.limits.max_keyboard_depth
+            fits = self._config.limits._within("max_keyboard_depth", len(g.keys))
+            if depth:
+                if not fits:
+                    del g.keys[1]
+                g.keys.append(zero & 31)
+        elif pre == "<":
+            del g.keys[max(1, len(g.keys) - n) :]
+        elif pre == "=":
+            mode = p.get(1)
+            g.keys[-1] = (
+                zero
+                if mode == 1
+                else g.keys[-1] | zero
+                if mode == 2
+                else g.keys[-1] & ~zero
+            )
+
+    def _csi_dsr(self, g: Grid, pre: str, zero: int) -> None:
+        if zero == 6:
+            relative = DecMode.ORIGIN in self._modes
+            row = g.y + 1 - (g.top if relative else 0)
+            col = g.x + 1 + int(g._phantom) - (g.left if relative else 0)
+            self._reply(f"\x1b[{pre}{row};{col}R".encode())
+        elif zero == 5 and not pre:
+            self._reply(b"\x1b[0n")
+        elif zero == 996 and pre == "?" and self._allow_color_queries:
+            self._report_scheme(queried=True)
+
+    def _csi_window_op(self, g: Grid, p: parser.Params, zero: int) -> None:
+        if zero == 18:
+            self._reply(f"\x1b[8;{g.size.rows};{g.size.cols}t".encode())
+        elif zero in (14, 16):
+            pix = self._pixels or CellPixels(0, 0)
+            if zero == 14:
+                height, width = pix.height * g.size.rows, pix.width * g.size.cols
+                self._reply(f"\x1b[4;{height};{width}t".encode())
+            else:
+                self._reply(f"\x1b[6;{pix.height};{pix.width}t".encode())
+        elif zero == 8:
+            self._emit(
+                events.WindowResizeRequested(
+                    Size(p.get(1, g.size.rows), p.get(2, g.size.cols))
+                )
+            )
+        elif zero in (22, 23):
+            self._save_title(zero == 22, p.get(1, 0))
+        elif zero == 21 and self._config.policy.allow_title_report:
+            report = "".join(c for c in self._title if " " <= c <= "~" and c != "\\")
+            self._reply(b"\x1b]l" + report.encode("ascii") + b"\x1b\\")
+
+    def _csi_cursor_move(self, g: Grid, f: str, p: parser.Params, n: int) -> None:
+        origin = DecMode.ORIGIN in self._modes
+        if f in ("H", "f", "d", "G", "\x60"):
+            keep_wrap = f == "d" and g._phantom
+            y = n - 1 + (g.top if origin else 0)
+            x = (p.get(1) if f in ("H", "f") else n) - 1 + (g.left if origin else 0)
+            g.goto(
+                g.y if f in ("G", "\x60") else min(y, g.bottom) if origin else y,
+                g.x if f == "d" else min(x, g.right) if origin else x,
+            )
+            g.pending = keep_wrap
+            return
+        dy = {"A": -n, "B": n, "E": n, "F": -n, "e": n}.get(f, 0)
+        dx = {"C": n, "a": n}.get(f, 0)
+        y = g.y + dy
+        if g.top <= g.y <= g.bottom:
+            y = min(g.bottom, max(g.top, y))
+        floor = g.left if g.x >= g.left else 0
+        ceiling = g.right if g.x <= g.right else g.size.cols - 1
+        if f in "ae" and not self._config.profile.screen.relative_horizontal_vertical:
+            return
+        if f in "ae" and not origin:
+            g.goto(g.y + dy, g.x + dx)
+        else:
+            g.goto(y, floor if f in "EF" else min(ceiling, max(floor, g.x + dx)))
+
+    def _csi_margins(self, g: Grid, f: str, p: parser.Params, n: int) -> None:
+        origin = DecMode.ORIGIN in self._modes
+        if f == "r":
+            top = min(g.size.rows - 1, n - 1)
+            bottom = min(g.size.rows - 1, p.get(1, g.size.rows) - 1)
+            if 0 <= top < bottom < g.size.rows:
+                g.top, g.bottom = top, bottom
+                g.goto(top if origin else 0, g.left if origin else 0)
+            return
+        if DecMode.LEFT_RIGHT_MARGINS in self._modes and len(p.groups) <= 2:
+            left = min(g.size.cols - 1, n - 1)
+            right = min(g.size.cols - 1, p.get(1, g.size.cols) - 1)
+            if 0 <= left < right < g.size.cols:
+                g.left, g.right = left, right
+                g.goto(g.top if origin else 0, g.left if origin else 0)
+        elif (
+            p.groups == ((None,),) or not self._config.profile.screen.left_right_margins
+        ):
+            self._save()
+
+    def _csi_repeat(self, g: Grid, n: int) -> None:
+        if not g.last:
+            return
+        s = g.last
+        for repetitions in range(1, n + 1):
+            if not self._config.profile.screen.rep_wraps and (
+                g.pending
+                or g.x + glyph_width(s, self._config.profile.unicode) > g.right + 1
+            ):
+                break
+            if not self._config.limits._within("max_repeat", repetitions):
+                break
+            g.put(
+                s,
+                self._pen,
+                self._link,
+                self._protected,
+                self._modes,
+                on_scroll=self._scroll_observer,
+            )
+
     def _csi(self, a: parser.Csi) -> None:
         g = self._g
         p = a.params
@@ -1613,6 +1921,7 @@ class Terminal:
         mid = a.intermediates
         n = p.get()
         zero = p.get(default=0)
+        # Only plain CSI m accepts colon/semicolon SGR subparameters.
         if (f != "m" or mid or pre) and any(len(group) > 1 for group in p.groups):
             return
         if mid == "!" and f == "p":
@@ -1636,11 +1945,7 @@ class Terminal:
             and len(p.groups) == 1
             and self._config.profile.queries.mode_queries
         ):
-            mode = _WIRE_MODES[pre].get(zero)
-            status = 0 if mode is None else self._fixed_mode_status(mode)
-            if status is None:
-                status = 1 if mode in self._modes else 2
-            self._reply(f"\x1b[{pre}{zero};{status}$y".encode())
+            self._csi_mode_query(pre, zero)
             return
         if f in "hl" and not mid and pre in _WIRE_MODES:
             for group in p.groups:
@@ -1649,54 +1954,18 @@ class Terminal:
                     self._mode(mode, f == "h")
             return
         if pre in ("?", ">") and f in ("m", "n"):
-            if self._config.profile.input.modify_other_keys:
-                if pre == "?" and f == "m" and zero == 4:
-                    self._reply(f"\x1b[>4;{g.modify_other_keys}m".encode())
-                elif pre == ">" and zero in (0, 4):
-                    g.modify_other_keys = (
-                        min(2, p.get(1, 0)) if f == "m" and zero else 0
-                    )
+            self._csi_modify_other_keys(g, pre, f, p, zero)
             if f == "m" or pre == ">":
                 return
         if f == "m" and not pre:
             self._pen = sgr(self._pen, p.groups)
             return
         if f == "u" and pre:
-            if not self._config.profile.input.kitty_keyboard:
-                return
-            if pre == "?":
-                self._reply(f"\x1b[?{g.keys[-1]}u".encode())
-            elif pre == ">":
-                depth = self._config.limits.max_keyboard_depth
-                fits = self._config.limits._within("max_keyboard_depth", len(g.keys))
-                if depth:
-                    if not fits:
-                        del g.keys[1]
-                    g.keys.append(zero & 31)
-            elif pre == "<":
-                del g.keys[max(1, len(g.keys) - n) :]
-            elif pre == "=":
-                mode = p.get(1)
-                g.keys[-1] = (
-                    zero
-                    if mode == 1
-                    else g.keys[-1] | zero
-                    if mode == 2
-                    else g.keys[-1] & ~zero
-                )
+            self._csi_kitty_keyboard(g, pre, p, n, zero)
             return
         if f == "n":
-            if mid or pre not in ("", "?"):
-                return
-            if zero == 6:
-                relative = 6 in self._modes
-                row = g.y + 1 - (g.top if relative else 0)
-                col = g.x + 1 + int(g._phantom) - (g.left if relative else 0)
-                self._reply(f"\x1b[{pre}{row};{col}R".encode())
-            elif zero == 5 and not pre:
-                self._reply(b"\x1b[0n")
-            elif zero == 996 and pre == "?" and self._allow_color_queries:
-                self._report_scheme(queried=True)
+            if not mid and pre in ("", "?"):
+                self._csi_dsr(g, pre, zero)
             return
         if f == "c" and zero == 0:
             self._reply(
@@ -1713,28 +1982,7 @@ class Terminal:
             )
             return
         if f == "t":
-            if zero == 18:
-                self._reply(f"\x1b[8;{g.size.rows};{g.size.cols}t".encode())
-            elif zero in (14, 16):
-                pix = self._pixels or CellPixels(0, 0)
-                if zero == 14:
-                    height, width = pix.height * g.size.rows, pix.width * g.size.cols
-                    self._reply(f"\x1b[4;{height};{width}t".encode())
-                else:
-                    self._reply(f"\x1b[6;{pix.height};{pix.width}t".encode())
-            elif zero == 8:
-                self._emit(
-                    events.WindowResizeRequested(
-                        Size(p.get(1, g.size.rows), p.get(2, g.size.cols))
-                    )
-                )
-            elif zero in (22, 23):
-                self._save_title(zero == 22, p.get(1, 0))
-            elif zero == 21 and self._config.policy.allow_title_report:
-                report = "".join(
-                    c for c in self._title if " " <= c <= "~" and c != "\\"
-                )
-                self._reply(b"\x1b]l" + report.encode("ascii") + b"\x1b\\")
+            self._csi_window_op(g, p, zero)
             return
         if f in ("J", "K") and pre in ("", "?") and not mid:
             self._erase("ED" if f == "J" else "EL", zero, selective=pre == "?")
@@ -1743,46 +1991,14 @@ class Terminal:
             self._private_mode_store(p, restore=f == "r")
             return
         if pre or mid:
-            # A disabled mode or version query and DECRQCRA are known no-ops.
+            # Disabled mode/version queries and DECRQCRA are silent no-ops.
             if (mid, f) not in (("$", "p"), ("*", "y")) and (pre, f) != (">", "q"):
                 self._unhandled(f"CSI {pre}{mid}{f}")
             return
-        if f in ("H", "f", "d", "G", "\x60"):
-            keep_wrap = f == "d" and g._phantom
-            y = n - 1 + (g.top if 6 in self._modes else 0)
-            x = (
-                (p.get(1) if f in ("H", "f") else n)
-                - 1
-                + (g.left if 6 in self._modes else 0)
-            )
-            g.goto(
-                g.y
-                if f in ("G", "\x60")
-                else min(y, g.bottom)
-                if 6 in self._modes
-                else y,
-                g.x if f == "d" else min(x, g.right) if 6 in self._modes else x,
-            )
-            g.pending = keep_wrap
+        if f in ("H", "f", "d", "G", "\x60", "A", "B", "C", "E", "F", "a", "e"):
+            self._csi_cursor_move(g, f, p, n)
         elif f == "D":
             self._cursor_left(n, backspace=False)
-        elif f in "ABCEFae":
-            dy = {"A": -n, "B": n, "E": n, "F": -n, "e": n}.get(f, 0)
-            dx = {"C": n, "a": n}.get(f, 0)
-            y = g.y + dy
-            if g.top <= g.y <= g.bottom:
-                y = min(g.bottom, max(g.top, y))
-            floor = g.left if g.x >= g.left else 0
-            ceiling = g.right if g.x <= g.right else g.size.cols - 1
-            if (
-                f in "ae"
-                and not self._config.profile.screen.relative_horizontal_vertical
-            ):
-                return
-            if f in "ae" and 6 not in self._modes:
-                g.goto(g.y + dy, g.x + dx)
-            else:
-                g.goto(y, floor if f in "EF" else min(ceiling, max(floor, g.x + dx)))
         elif f in "IZ":
             self._tab(n if f == "I" else -n)
         elif f == "g":
@@ -1790,29 +2006,8 @@ class Terminal:
                 g.tabs.clear()
             if zero == 0:
                 g.tabs.discard(g.x)
-        elif f == "r":
-            top = min(g.size.rows - 1, n - 1)
-            bottom = min(g.size.rows - 1, p.get(1, g.size.rows) - 1)
-            if 0 <= top < bottom < g.size.rows:
-                g.top, g.bottom = top, bottom
-                g.goto(
-                    top if 6 in self._modes else 0, g.left if 6 in self._modes else 0
-                )
-        elif f == "s":
-            if 69 in self._modes and len(p.groups) <= 2:
-                left = min(g.size.cols - 1, n - 1)
-                right = min(g.size.cols - 1, p.get(1, g.size.cols) - 1)
-                if 0 <= left < right < g.size.cols:
-                    g.left, g.right = left, right
-                    g.goto(
-                        g.top if 6 in self._modes else 0,
-                        g.left if 6 in self._modes else 0,
-                    )
-            elif (
-                p.groups == ((None,),)
-                or not self._config.profile.screen.left_right_margins
-            ):
-                self._save()
+        elif f in ("r", "s"):
+            self._csi_margins(g, f, p, n)
         elif f == "u":
             self._restore()
         elif f in ("S", "T"):
@@ -1839,25 +2034,7 @@ class Terminal:
                 self._notify_erase(Rect(g.y, g.x, 1, count), events.EraseCause.ECH)
                 g.pending = False
         elif f == "b":
-            if not g.last:
-                return
-            s = g.last
-            for repetitions in range(1, n + 1):
-                if not self._config.profile.screen.rep_wraps and (
-                    g.pending
-                    or g.x + glyph_width(s, self._config.profile.unicode) > g.right + 1
-                ):
-                    break
-                if not self._config.limits._within("max_repeat", repetitions):
-                    break
-                g.put(
-                    s,
-                    self._pen,
-                    self._link,
-                    self._protected,
-                    self._modes,
-                    on_scroll=self._scroll_observer,
-                )
+            self._csi_repeat(g, n)
         elif f != "c":
             self._unhandled(f"CSI {f}")
 
@@ -2444,7 +2621,7 @@ class Terminal:
                 b"r": f"{self._g.top + 1};{self._g.bottom + 1}r".encode(),
                 b'"q': b'1"q' if self._protected else b'0"q',
             }
-            if 69 in self._modes:
+            if DecMode.LEFT_RIGHT_MARGINS in self._modes:
                 vals[b"s"] = f"{self._g.left + 1};{self._g.right + 1}s".encode()
             self._reply(
                 b"\x1bP"
@@ -2614,7 +2791,7 @@ class Terminal:
         clip_to_margin = False
         if parent is not None:
             row, col = parent.rect.row + offset.row, parent.rect.col + offset.col
-        elif proto == "sixel" and 80 in self._modes:
+        elif proto == "sixel" and DecMode.SIXEL_DISPLAY in self._modes:
             row, col = g.viewport_origin, 0
         elif not virtual and not _integer(attrs, "C"):
             sixel = proto == "sixel"
@@ -2861,7 +3038,26 @@ def render(
     config: Config = _DEFAULT_CONFIG,
     unwrap: bool = False,
 ) -> str:
-    """Decode a complete stream into a published frame at the requested size."""
+    """Decode a complete stream into a published frame at the requested size.
+
+    Parameters
+    ----------
+    data
+        Complete byte stream or string (encoded using ``config.encoding``).
+    rows
+        Target viewport row count.
+    cols
+        Target viewport column count.
+    config
+        Optional terminal configuration.
+    unwrap
+        Join soft-wrapped physical rows into logical lines in the output.
+
+    Returns
+    -------
+    str
+        Final viewport text after feeding ``data`` and closing the stream.
+    """
     term = Terminal(rows=rows, cols=cols, config=config)
     term.feed(data.encode(config.encoding) if isinstance(data, str) else data)
     term.finish()
@@ -2869,7 +3065,18 @@ def render(
 
 
 def strip(data: abc.Buffer | str, /) -> str:
-    """Return the visible text after interpreting a complete stream."""
+    """Return the visible text after interpreting a complete stream.
+
+    Parameters
+    ----------
+    data
+        Byte buffer or UTF-8 string containing VT sequences.
+
+    Returns
+    -------
+    str
+        Printable text plus horizontal tabs and newlines in arrival order.
+    """
     p = parser.Parser()
     actions = p.feed(data.encode() if isinstance(data, str) else data) + p.finish()
     return "".join(

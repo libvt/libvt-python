@@ -845,7 +845,36 @@ def attach(
     sync_timeout: float | None = 1.0,
     raw_limit: int = 65536,
 ) -> contextlib.AbstractAsyncContextManager[AsyncReadSession | AsyncWriteSession]:
-    """Attach an ordered emulator to a reader and optional writable connection."""
+    """Attach an ordered emulator to a reader and optional writable connection.
+
+    Parameters
+    ----------
+    reader
+        Asynchronous byte source yielding terminal output chunks.
+    writer
+        Optional asynchronous sink for replies and submitted input.
+    rows
+        Initial viewport row count.
+    cols
+        Initial viewport column count.
+    cell_pixels
+        Optional cell pixel dimensions reported to geometry queries.
+    config
+        Terminal configuration, resource limits, and host policy.
+    on_event
+        Optional callback invoked for parsed terminal events.
+    own_transport
+        Close ``reader`` and ``writer`` when the session context exits.
+    sync_timeout
+        Seconds before an active synchronized hold expires automatically.
+    raw_limit
+        Maximum raw wire bytes kept for timeout/failure diagnostics.
+
+    Returns
+    -------
+    contextlib.AbstractAsyncContextManager[AsyncReadSession | AsyncWriteSession]
+        Async context manager yielding a read or read/write session.
+    """
     return _attach(
         reader,
         writer,
@@ -926,7 +955,20 @@ async def _entered_process(
 async def spawn(
     argv: session.Argv, /, **options: t.Unpack[session.SpawnOptions]
 ) -> abc.AsyncGenerator[AsyncProcess]:
-    """Acquire a native child asynchronously and reap it at context exit."""
+    """Acquire a native child asynchronously and reap it at context exit.
+
+    Parameters
+    ----------
+    argv
+        Command and arguments for the child process.
+    **options
+        Session configuration options matching :func:`libvt.session.spawn`.
+
+    Yields
+    ------
+    AsyncProcess
+        Live async wrapper around the owned child process.
+    """
     async with _entered_process(session.spawn(argv, **options)) as child:
         yield AsyncProcess(child)
 
@@ -940,7 +982,33 @@ async def run(
     check: bool = False,
     **options: t.Unpack[session.SpawnOptions],
 ) -> session.Completed:
-    """Run one child to output completion and release it on cancellation."""
+    """Run one child to output completion and release it on cancellation.
+
+    Parameters
+    ----------
+    argv
+        Command and arguments for the child process.
+    input
+        Optional bytes or text written after startup and drained.
+    timeout
+        Overall execution timeout in seconds.
+    check
+        Raise :exc:`~libvt.errors.ProcessFailed` on a non-zero exit code.
+    **options
+        Additional keyword options forwarded to :func:`spawn`.
+
+    Returns
+    -------
+    libvt.session.Completed
+        Final frame, capture snapshot, and process status.
+
+    Raises
+    ------
+    libvt.errors.RunTimeout
+        If ``timeout`` expires before completion.
+    libvt.errors.ProcessFailed
+        If ``check=True`` and the child exits non-zero.
+    """
     end = _deadline(timeout)
     value = session._run_value(input)
 
