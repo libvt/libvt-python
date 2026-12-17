@@ -2,13 +2,7 @@
 
 ## Active Deprecations
 
-| Deprecated | Replacement | Since |
-| ---------- | ----------- | ----- |
-| {func}`libvt.testing.path_mask` | Pass the path to `golden(mask=[path])` or `scrubbers=[(path, "<TMP>")]` | Pre-0.1 |
-
-`path_mask` still returns the same pattern and now emits a
-`DeprecationWarning`. Both arguments take a `pathlib.PurePath` and match a
-path wrapped over rows, a Windows spelling and the macOS `/private` alias.
+There are currently no active deprecations.
 
 See [history](../history.md) for past changes and the
 [migration guide](../migration.md) for upgrading between versions.

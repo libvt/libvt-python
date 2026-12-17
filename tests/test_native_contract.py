@@ -179,7 +179,7 @@ def test_native_wide_rendition_and_strided_input() -> None:
         """,
         cursor=(0, 6),
     )
-    assert "bold fg=green" in serialize_vt_snapshot(result)
+    assert "fg=ansi:green bg=default bold" in serialize_vt_snapshot(result)
     assert [result.frame[0, col].width for col in range(6)] == [2, 0, 2, 0, 1, 1]
     data = bytearray(b"aXbYcZ\r!")
     with memoryview(data) as full, full[::2] as wire:

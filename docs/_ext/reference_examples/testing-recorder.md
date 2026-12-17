@@ -97,7 +97,7 @@ Use one assertion for both a saved viewport and an independently cropped
 
 % example-for: testing/assert-box
 
-Write the physical borders and the wrap marker explicitly. The rightmost W
+Write the physical borders and the wrap marker explicitly. The rightmost ↪
 distinguishes an automatic wrap from a line break.
 
 ```{doctest}
@@ -105,7 +105,7 @@ distinguishes an automatic wrap from a line break.
 >>> term = Terminal(rows=2, cols=3)
 >>> term.feed(b"abcd")
 >>> from libvt.testing import assert_box
->>> assert_box(term, "┌───┐\n│abc│W\n│d  │\n└───┘")
+>>> assert_box(term, "┌───┐\n│abc│↪\n│d  │\n└───┘")
 >>> term.frame.lines
 ('abc', 'd')
 ```
@@ -237,19 +237,6 @@ Save a presentation before the guest repaints. Serializing the
 (True, True)
 ```
 
-% example-for: testing/path-mask
-
-Deprecated: pass the path itself to `golden(mask=[path])` or
-`scrubbers=[(path, "<TMP>")]`. The pattern below matches only the selected
-filesystem spelling, and regex punctuation inside the path stays literal.
-
-```{doctest}
->>> from libvt.testing import path_mask
->>> rule = path_mask("/work/a.b")
->>> bool(rule.search("file=/work/a.b")), bool(rule.search("file=/work/axb"))
-(True, False)
-```
-
 % example-for: testing/serialize-vt-snapshot
 
 Capture a colored row for a text snapshot. Requesting the style-free
@@ -268,8 +255,8 @@ presentation still preserves the physical cell grid.
 
 % example-for: testing/vt-screen
 
-Select a half-open region for an assertion, then serialize only its two middle
-columns.
+Select a `Rect` or half-open tuple region for an assertion, then serialize
+only its two middle columns.
 
 ```{doctest}
 >>> from libvt import Terminal

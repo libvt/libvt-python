@@ -243,11 +243,11 @@ def test_a_wrap_spacer_paints_exactly_the_free_columns(
     assert clipped[0].width == 1 and clipped[0].style.bg == AnsiColor.BLUE
     if line == "A界":
         assert frame[0, 1:][1].role == "continuation"
-    box = f"┌───┐\n│{line}│W\n│日 │\n└───┘"
+    box = f"┌───┐\n│{line}│↪\n│日 │\n└───┘"
     assert_box(frame, box)
     assert format_screen_box(frame) == box
     assert golden(frame).serialize().split("\n")[2] == f"│{line}│↪"
-    assert serialize_vt_snapshot(frame).split("\n")[2] == f"│{line}│W"
+    assert serialize_vt_snapshot(frame).split("\n")[2] == f"│{line}│↪"
     assert "".join(ElementTree.fromstring(frame.to_html()).itertext()) == (
         line + "\n日 "
     )

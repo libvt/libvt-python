@@ -15,11 +15,10 @@ from collections import abc
 from syrupy.extensions.amber import AmberSnapshotExtension
 from syrupy.terminal import received_style, snapshot_style
 
-from .._presentation import ScrubberSpec, _Rule, compile_rules
+from .._presentation import MaskSpec, ScrubberSpec, _Rule, compile_masks, compile_rules
 from .._visual_diff import _canonical_golden_gaps, format_vt_diff_lines
 from ..frame import Region
-from ..terminal import Terminal
-from ..testing import Golden, VtScreenView, _golden, _prepared, _serialize_view
+from ..testing import Golden, VtScreenView, _serialize_view
 
 if t.TYPE_CHECKING:
     from syrupy.types import PropertyFilter, PropertyMatcher, PropertyPath
@@ -165,24 +164,28 @@ def _region(data: object) -> Region | None:
 
 
 class VtSnapshotExtension(AmberSnapshotExtension):
-    """Compare terminal publications and nested captures in display columns.
+    """Compare terminal publications, frames and nested captures in display columns.
 
-    A :class:`~libvt.terminal.Terminal` uses the
-    :func:`~libvt.testing.serialize_vt_snapshot` box of its published cells.
-    A :class:`~libvt.frame.Frame` uses the versioned golden.
+    :class:`~libvt.terminal.Terminal`, :class:`~libvt.frame.Frame`,
+    :class:`~libvt.frame.Region` and :class:`~libvt.testing.VtScreenView` all
+    use the same versioned format as
+    :func:`~libvt.testing.serialize_vt_snapshot` and
+    :func:`~libvt.testing.golden`.
 
     >>> from libvt import Terminal
     >>> from libvt.contrib.syrupy import VtSnapshotExtension
-    >>> from libvt.testing import serialize_vt_snapshot
+    >>> from libvt.testing import golden, serialize_vt_snapshot
     >>> term = Terminal(rows=1, cols=4)
     >>> term.feed(b"OK")
-    >>> VtSnapshotExtension().serialize(term) == serialize_vt_snapshot(term)
+    >>> ext = VtSnapshotExtension()
+    >>> ext.serialize(term) == serialize_vt_snapshot(term) == golden(term).serialize()
     True
-    >>> "│OK  │" in VtSnapshotExtension().serialize(term.frame)
+    >>> ext.serialize(term.frame) == serialize_vt_snapshot(term)
     True
     """
 
     _scrubbers: t.ClassVar[tuple[_Rule, ...]] = ()
+    _mask: t.ClassVar[tuple[_Rule, ...]] = ()
     _include_styles: t.ClassVar[bool | None] = None
     _include_cursor_shape: t.ClassVar[bool | None] = None
 
@@ -190,11 +193,12 @@ class VtSnapshotExtension(AmberSnapshotExtension):
     def configure(
         cls,
         *,
+        mask: abc.Iterable[MaskSpec] | None = None,
         scrubbers: abc.Sequence[ScrubberSpec] | None = None,
         include_styles: bool | None = None,
         include_cursor_shape: bool | None = None,
     ) -> type[VtSnapshotExtension]:
-        """Set default scrubbers, styles and cursor shape for a test module.
+        """Set default masks, scrubbers, styles and cursor shape for a test module.
 
         Omit an option to inherit it. Options on :func:`~libvt.testing.vt_screen`
         take precedence for that frame.
@@ -209,38 +213,37 @@ class VtSnapshotExtension(AmberSnapshotExtension):
         True
         """
         rules = cls._scrubbers if scrubbers is None else compile_rules(scrubbers)
+        masks = cls._mask if mask is None else compile_masks(mask)
         styles = cls._include_styles if include_styles is None else include_styles
         shape = (
             cls._include_cursor_shape
             if include_cursor_shape is None
             else include_cursor_shape
         )
-        if (rules, styles, shape) == (
+        if (rules, masks, styles, shape) == (
             cls._scrubbers,
+            cls._mask,
             cls._include_styles,
             cls._include_cursor_shape,
         ):
             return cls
-        return _configured(cls, rules, styles, shape)
+        return _configured(cls, rules, masks, styles, shape)
 
     def _picture(self, value: object) -> str | None:
         if isinstance(value, Golden):
             return value.serialize()
-        if isinstance(value, (Terminal, VtScreenView)):
-            return _serialize_view(
-                value,
-                self._scrubbers,
-                include_cursor_shape=self._include_cursor_shape is True,
-                include_styles=self._include_styles is not False,
-            )
-        source = _region(value)
+        source: Region | VtScreenView | None = (
+            value if isinstance(value, VtScreenView) else _region(value)
+        )
         if source is None:
             return None
-        return _golden(
-            _prepared(source, None, self._scrubbers),
+        return _serialize_view(
+            source,
+            self._scrubbers,
             include_cursor_shape=self._include_cursor_shape is not False,
             include_styles=self._include_styles is not False,
-        ).serialize()
+            mask_rules=self._mask,
+        )
 
     def serialize(
         self,
@@ -297,7 +300,7 @@ class VtSnapshotExtension(AmberSnapshotExtension):
         return shape
 
     def matches(self, *, serialized_data: object, snapshot_data: object) -> bool:
-        """Compare the cells recorded in version-one goldens."""
+        """Compare the cells recorded in versioned goldens."""
         if super().matches(
             serialized_data=serialized_data, snapshot_data=snapshot_data
         ):
@@ -388,6 +391,7 @@ class VtSnapshotExtension(AmberSnapshotExtension):
 def _configured(
     cls: type[VtSnapshotExtension],
     rules: tuple[_Rule, ...],
+    masks: tuple[_Rule, ...],
     styles: bool | None,
     shape: bool | None,
 ) -> type[VtSnapshotExtension]:
@@ -396,6 +400,7 @@ def _configured(
         (cls,),
         {
             "_scrubbers": rules,
+            "_mask": masks,
             "_include_styles": styles,
             "_include_cursor_shape": shape,
         },

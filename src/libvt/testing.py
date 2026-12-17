@@ -6,12 +6,10 @@ import dataclasses
 import difflib
 import itertools
 import json
-import pathlib
 import re
 import textwrap
 import types
 import unicodedata
-import warnings
 from collections import abc
 from dataclasses import dataclass
 from typing import Literal
@@ -34,7 +32,17 @@ from ._visual_diff import (
 )
 from .config import UnicodeBehavior
 from .errors import ScreenMismatch
-from .frame import Cell, Cursor, Frame, FrameSource, Region, Row, Run, _display_glyph
+from .frame import (
+    Cell,
+    Cursor,
+    Frame,
+    FrameSource,
+    Rect,
+    Region,
+    Row,
+    Run,
+    _display_glyph,
+)
 from .style import AnsiColor, Color, Indexed
 from .unicode import graphemes, joins, width
 
@@ -42,6 +50,7 @@ __all__ = [
     "Actual",
     "CursorExpectation",
     "Golden",
+    "MaskSpec",
     "ScriptedTransport",
     "ScrubberSpec",
     "VtScreenView",
@@ -52,7 +61,6 @@ __all__ = [
     "format_screen_box",
     "format_vt_diff_lines",
     "golden",
-    "path_mask",
     "serialize_vt_snapshot",
     "vt_screen",
 ]
@@ -97,32 +105,6 @@ def _box_parts(
         else:
             parts.append(_printable(raw))
     return parts
-
-
-def path_mask(value: str | pathlib.PurePath) -> re.Pattern[str]:
-    """Match a literal path in native or slash-normalized terminal output.
-
-    Deprecated: pass the path itself to ``golden(mask=[path])`` or use
-    ``scrubbers=[(path, "<TMP>")]``. Those also match the macOS ``/private``
-    spelling of a temporary directory, which this pattern does not.
-    """
-    warnings.warn(
-        "path_mask() is deprecated; pass the path to golden(mask=[...]) or "
-        "scrubbers=[(path, placeholder)]",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    s = str(value)
-    if not s:
-        msg = "empty path"
-        raise ValueError(msg)
-    if isinstance(value, pathlib.PureWindowsPath) or re.match(
-        r"^(?:[A-Za-z]:[\\/]|\\\\)", s
-    ):
-        return re.compile(
-            r"[\\/]".join(map(re.escape, re.split(r"[\\/]", s))), re.IGNORECASE
-        )
-    return re.compile(re.escape(s))
 
 
 def _assertion_point(actual: Actual) -> tuple[Region, dict[int, int | None]]:
@@ -727,7 +709,7 @@ def format_screen_box(
     for row in view.grid[:height]:
         part = row[:width_]
         lines.append(
-            "│" + "".join(_box_parts(part)) + "│" + ("W" if row.wrapped else "")
+            "│" + "".join(_box_parts(part)) + "│" + ("↪" if row.wrapped else "")
         )
     return "\n".join([*lines, "└" + border + "┘"])
 
@@ -806,14 +788,17 @@ class VtScreenView:
     target: Actual
     diff: Actual | VtScreenView | None = None
     scrubbers: tuple[ScrubberSpec, ...] = dataclasses.field(default=(), compare=False)
-    region: tuple[int, int, int, int] | None = None
+    region: Rect | tuple[int, int, int, int] | None = None
     include_styles: bool | None = None
     include_cursor_shape: bool | None = None
+    mask: tuple[MaskSpec, ...] = dataclasses.field(default=(), compare=False)
     _rules: tuple[_Rule, ...] = dataclasses.field(init=False, repr=False)
+    _mask_rules: tuple[_Rule, ...] = dataclasses.field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Freeze the matchers so later draws refer to the same path spelling."""
         object.__setattr__(self, "_rules", compile_rules(self.scrubbers))
+        object.__setattr__(self, "_mask_rules", compile_masks(self.mask))
 
 
 def vt_screen(
@@ -821,59 +806,109 @@ def vt_screen(
     *,
     diff: Actual | VtScreenView | None = None,
     scrubbers: abc.Sequence[ScrubberSpec] = (),
-    region: tuple[int, int, int, int] | None = None,
+    region: Rect | tuple[int, int, int, int] | None = None,
     include_styles: bool | None = None,
     include_cursor_shape: bool | None = None,
+    mask: abc.Iterable[MaskSpec] = (),
 ) -> VtScreenView:
-    """Select a half-open row/column rectangle, ordered substitutions and baseline."""
+    """Select a ``Rect`` or half-open tuple region, masks, scrubbers and baseline."""
     return VtScreenView(
-        target, diff, tuple(scrubbers), region, include_styles, include_cursor_shape
+        target,
+        diff,
+        tuple(scrubbers),
+        region,
+        include_styles,
+        include_cursor_shape,
+        tuple(mask),
     )
 
 
 def serialize_vt_snapshot(
     actual: Actual | VtScreenView,
     *,
+    mask: abc.Iterable[MaskSpec] = (),
     scrubbers: abc.Sequence[ScrubberSpec] = (),
-    include_cursor_shape: bool = False,
+    include_cursor_shape: bool = True,
     include_styles: bool = True,
+    colors: str = "tokens",
 ) -> str:
     """Serialize a publication, a prepared region or a cell-level transition."""
     return _serialize_view(
-        actual, compile_rules(scrubbers), include_cursor_shape, include_styles
+        actual,
+        compile_rules(scrubbers),
+        include_cursor_shape,
+        include_styles,
+        mask_rules=compile_masks(mask),
+        colors=colors,
     )
+
+
+def _render_golden(
+    prepared: Region,
+    visible: range,
+    masks: tuple[_Rule, ...],
+    *,
+    colors: str,
+    include_styles: bool,
+    include_cursor_shape: bool,
+) -> str:
+    return _golden(
+        prepared,
+        masked_cells(prepared, masks, visible) if masks else None,
+        colors=colors,
+        include_styles=include_styles,
+        include_cursor_shape=include_cursor_shape,
+    ).serialize()
 
 
 def _serialize_view(
     actual: Actual | VtScreenView,
     defaults: tuple[_Rule, ...],
-    include_cursor_shape: bool = False,
+    include_cursor_shape: bool = True,
     include_styles: bool = True,
+    *,
+    mask_rules: tuple[_Rule, ...] = (),
+    colors: str = "tokens",
 ) -> str:
     view = actual if isinstance(actual, VtScreenView) else VtScreenView(actual)
     rules = defaults + view._rules
+    masks = mask_rules + view._mask_rules
     styles = include_styles if view.include_styles is None else view.include_styles
     shape = (
         include_cursor_shape
         if view.include_cursor_shape is None
         else view.include_cursor_shape
     )
-    current = _serialize(_prepared(view.target, view.region, rules), shape, styles)
+    prepared, visible = _prepare_view(view.target, view.region, rules)
+    current = _render_golden(
+        prepared,
+        visible,
+        masks,
+        colors=colors,
+        include_styles=styles,
+        include_cursor_shape=shape,
+    )
     if view.diff is None:
         return current
     base = view.diff if isinstance(view.diff, VtScreenView) else VtScreenView(view.diff)
     if base.diff is not None:
         msg = "a transition baseline must be a single frame"
         raise ValueError(msg)
-    previous = _serialize(
-        _prepared(
-            base.target,
-            base.region if base.region is not None else view.region,
-            rules + base._rules,
-            context=" for diff",
-        ),
-        shape if base.include_cursor_shape is None else base.include_cursor_shape,
-        styles if base.include_styles is None else base.include_styles,
+    base_prepared, base_visible = _prepare_view(
+        base.target,
+        base.region if base.region is not None else view.region,
+        rules + base._rules,
+        context=" for diff",
+    )
+    previous = _render_golden(
+        base_prepared,
+        base_visible,
+        masks + base._mask_rules,
+        colors=colors,
+        include_styles=styles if base.include_styles is None else base.include_styles,
+        include_cursor_shape=shape
+        if base.include_cursor_shape is None
+        else base.include_cursor_shape,
     )
     return (
         "\n".join(format_vt_diff_lines(current, previous))
@@ -882,13 +917,13 @@ def _serialize_view(
     )
 
 
-def _prepared(
+def _prepare_view(
     target: Actual,
-    bounds: tuple[int, int, int, int] | None,
+    bounds: Rect | tuple[int, int, int, int] | None,
     rules: tuple[_Rule, ...],
     *,
     context: str = "",
-) -> Region:
+) -> tuple[Region, range]:
     try:
         source = _one(target)
     except AttributeError as exc:
@@ -902,13 +937,34 @@ def _prepared(
         2027 in source.modes if isinstance(source, Frame) else model.grapheme_clustering
     )
     visible_rows = range(source._source_at.row, source._source_at.row + source.rows)
-    if bounds is not None:
+    if isinstance(bounds, Rect):
+        if bounds.rows < 0 or bounds.cols < 0:
+            msg = "region rectangle extents must be nonnegative"
+            raise ValueError(msg)
+        top = max(0, bounds.row)
+        left = max(0, bounds.col)
+        bottom = max(top, bounds.row + bounds.rows)
+        right = max(left, bounds.col + bounds.cols)
+        source = source[top:bottom, left:right]
+    elif bounds is not None:
         top, bottom, left, right = bounds
         source = source[top:bottom, left:right]
-    return prepare(source, rules, model, clustered, visible_rows)
+    return prepare(source, rules, model, clustered, visible_rows), visible_rows
 
 
-def _serialize(view: Region, include_cursor_shape: bool, include_styles: bool) -> str:
+def _prepared(
+    target: Actual,
+    bounds: Rect | tuple[int, int, int, int] | None,
+    rules: tuple[_Rule, ...],
+    *,
+    context: str = "",
+) -> Region:
+    return _prepare_view(target, bounds, rules, context=context)[0]
+
+
+def _serialize_legacy_box(
+    view: Region, include_cursor_shape: bool, include_styles: bool
+) -> str:
     header = f"size={view.cols}x{view.rows}"
     if isinstance(view, Frame):
         labels = [label for mode, label in _MODE_LABELS.items() if mode in view.modes]

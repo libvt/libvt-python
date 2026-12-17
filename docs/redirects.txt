@@ -18,6 +18,7 @@
 "api/pytest_plugin" "api/pytest-plugin/index"
 "api/screen" "api/frames"
 "api/snapshot" "api/frames/frame"
+"api/testing/path-mask" "api/testing/golden"
 "api/views" "api/frames/region"
 "topics/architecture" "topics/object-graph"
 "topics/interactive-game" "topics/example-programs"

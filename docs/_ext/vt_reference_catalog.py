@@ -187,7 +187,7 @@ MODULES = {
             "Assert display cells": (
                 "assert_screen assert_box Actual CursorExpectation"
             ),
-            "Compare snapshots": "golden Golden diff path_mask",
+            "Compare snapshots": "golden Golden diff",
             "Drive a scripted guest": "ScriptedTransport",
             "Format a failure": (
                 "vt_screen VtScreenView serialize_vt_snapshot format_screen_box "
@@ -777,10 +777,11 @@ CLASS_HELP = {
         "attached session."
     ),
     "contrib.syrupy.VtSnapshotExtension": (
-        "Pass a {py:class}`~libvt.terminal.Terminal` to "
-        "{py:meth}`VtSnapshotExtension.serialize` for the "
-        "{py:func}`~libvt.testing.serialize_vt_snapshot` box of its published cells. "
-        "Pass {py:attr}`~libvt.terminal.Terminal.frame` to save the versioned "
+        "Serialize a {py:class}`~libvt.terminal.Terminal`, "
+        "{py:attr}`~libvt.terminal.Terminal.frame`, "
+        "{py:class}`~libvt.frame.Region` or "
+        "{py:class}`~libvt.testing.VtScreenView` in the single versioned "
+        "format shared by {py:func}`~libvt.testing.serialize_vt_snapshot` and "
         "{py:func}`~libvt.testing.golden`. See the "
         "{doc}`Syrupy guide </topics/visual-snapshots>`."
     ),

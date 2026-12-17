@@ -704,7 +704,7 @@ def test_imported_mode_distinguishes_unknown_off_and_on(field: str, mode: int) -
 
 
 def test_private_mode_inventory_and_imported_snapshot_header() -> None:
-    """The legacy header distinguishes reported autowrap from unknown autowrap."""
+    """Fidelity metadata distinguishes reported autowrap and cursor visibility."""
     from libvt.testing import serialize_vt_snapshot
 
     def capture(meta: dict[str, str | int | list[int] | tuple[int, ...]]) -> Frame:
@@ -719,32 +719,37 @@ def test_private_mode_inventory_and_imported_snapshot_header() -> None:
             "wrap_flag",
             "bracketed_paste_flag",
         } <= source.fidelity.unavailable
-        assert 7 not in source.modes and "!DECAWM" not in serialize_vt_snapshot(source)
+        assert 7 not in source.modes
     off = capture({"private_modes": ()})
     assert not {"wrap_flag", "bracketed_paste_flag"}.intersection(
         off.fidelity.unavailable
     )
     assert "insert_flag" in off.fidelity.unavailable
-    assert "!DECAWM" in serialize_vt_snapshot(off)
+    assert 7 not in off.modes
     sampled = capture({"private_modes": "?7,2004", "bracketed_paste_flag": False})
     assert 7 in sampled.modes and 2004 not in sampled.modes
     assert not {"wrap_flag", "bracketed_paste_flag"}.intersection(
         sampled.fidelity.unavailable
     )
-    unknown_header = serialize_vt_snapshot(capture({})).splitlines()[0]
-    assert (
-        "?DECAWM" in unknown_header
-        and "alt=unknown" in unknown_header
-        and "vis=unknown" in unknown_header
+    unknown = capture({})
+    assert {
+        "wrap_flag",
+        "alternate_on",
+        "cursor_visible",
+    } <= unknown.fidelity.unavailable
+    assert unknown.buffer_kind == "primary" and unknown.cursor is not None
+    assert "cursor 0,0 unknown-shape unknown-visibility" in serialize_vt_snapshot(
+        unknown
     )
-    known_header = serialize_vt_snapshot(
-        capture({"wrap_flag": 0, "cursor_flag": 0, "alternate_on": 0})
-    ).splitlines()[0]
-    assert (
-        "!DECAWM" in known_header
-        and "alt=False" in known_header
-        and "vis=False" in known_header
-    )
+    known = capture({"wrap_flag": 0, "cursor_flag": 0, "alternate_on": 0})
+    assert not {
+        "wrap_flag",
+        "alternate_on",
+        "cursor_visible",
+    }.intersection(known.fidelity.unavailable)
+    assert 7 not in known.modes and known.buffer_kind == "primary"
+    assert known.cursor is not None and not known.cursor.visible
+    assert "cursor 0,0 unknown-shape hidden" in serialize_vt_snapshot(known)
 
 
 def test_tmux_exports_and_pane_observer_aclose() -> None:

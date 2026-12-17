@@ -14,7 +14,6 @@ from libvt.testing import (
     assert_box,
     format_screen_box,
     golden,
-    path_mask,
     serialize_vt_snapshot,
     vt_screen,
 )
@@ -292,12 +291,3 @@ class TestMasks:
         masked = golden(term, mask=[pathlib.PurePosixPath("/tmp/界/x")]).serialize()
         assert "│aaaa" + "·" * 6 + "│↪" in masked
         assert "│" + "·" * 4 + " ok" in masked
-
-    def test_path_mask_still_works_and_warns(self) -> None:
-        """The old helper keeps its result and points to the replacement."""
-        with pytest.warns(DeprecationWarning, match="golden\\(mask="):
-            pattern = path_mask(pathlib.PurePosixPath("/tmp/a"))
-        term = screen("see /tmp/a/x")
-        assert golden(term, mask=[pattern]) == golden(
-            term, mask=[pathlib.PurePosixPath("/tmp/a")]
-        )

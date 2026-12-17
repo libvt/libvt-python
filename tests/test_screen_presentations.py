@@ -134,8 +134,10 @@ def test_syrupy_defaults_inherit_and_apply_to_nested_frames() -> None:
 
     per_capture = vt_screen(frame, include_styles=True, include_cursor_shape=True)
     override = extension.serialize(per_capture)
-    assert "│界A <dir>" in override and "shape=BAR" in override
-    assert "fg=red" in override
+    assert (
+        "│界A <dir>" in override and "cursor 0,9 bar visible" in override.splitlines()
+    )
+    assert "fg=ansi:red" in override
     explicit = golden(frame)
     assert extension.serialize(explicit) == explicit.serialize()
 
@@ -172,7 +174,7 @@ def test_prepared_baseline_and_syrupy_keep_a_styled_wide_transition() -> None:
         serialize_vt_snapshot(term.frame, scrubbers=rules),
         serialize_vt_snapshot(before, scrubbers=rules, include_styles=False),
     )
-    assert expected[0].startswith("header:") or expected[0].startswith("row ")
+    assert expected[0].startswith(("cursor:", "row "))
     assert "row 0 cols 2..3: 'A' -> 'B'" in expected
     assert "pid=<PID>" in "\n".join(expected)
     assert VtSnapshotExtension().serialize(step) == "\n".join(expected)
@@ -224,7 +226,10 @@ def test_variation_selectors_keep_the_stored_display_columns() -> None:
     first = serialize_vt_snapshot(term)
     term.feed(b"\bB")
     second = serialize_vt_snapshot(term)
-    assert 'columns: {"0":[2,0,1,1,1]}' in first
+    assert (
+        "cell 0,0 width=2 role=wide" in first
+        and "cell 0,1 width=0 role=continuation" in first
+    )
     assert "row 0 cols 2..3: 'A' -> 'B'" in format_vt_diff_lines(second, first)
 
 
@@ -237,10 +242,11 @@ def test_syrupy_keeps_one_row_format_for_direct_nested_and_scrubbed_frames() -> 
     frame = term.frame
     extension = VtSnapshotExtension()
     picture = golden(frame).serialize()
+    assert extension.serialize(term) == picture
     assert extension.serialize(frame) == picture
-    legacy = extension.serialize(vt_screen(frame))
-    assert legacy == serialize_vt_snapshot(frame)
-    assert legacy.startswith("size=4x2 ")
+    assert extension.serialize(vt_screen(frame)) == picture
+    assert serialize_vt_snapshot(term) == picture
+    assert serialize_vt_snapshot(frame) == picture
     nested = extension.serialize({"pane": frame})
     assert picture in nested
     scrub = VtSnapshotExtension.configure(scrubbers=[("Z", "X")])()
@@ -254,7 +260,7 @@ def test_syrupy_keeps_one_row_format_for_direct_nested_and_scrubbed_frames() -> 
     assert "│界X │" in cleaned
     box = format_screen_box(frame)
     assert_box(frame, box)
-    assert "│abc │W" in box and "│界Z │" in box
+    assert "│abc │↪" in box and "│界Z │" in box
     assert "│界Z │" in serialize_vt_snapshot(frame)
 
 
@@ -312,13 +318,13 @@ def test_box_requires_each_wrap_and_validates_the_expected_rectangle() -> None:
     term = libvt.Terminal(rows=2, cols=4)
     term.feed_text("abc界")
     for cols in (0, 2, 3):
-        assert format_screen_box(term.frame, cols=cols).splitlines()[1].endswith("│W")
+        assert format_screen_box(term.frame, cols=cols).splitlines()[1].endswith("│↪")
     original = format_screen_box(term.frame)
     assert_box(term.frame, original)
     with pytest.raises(ScreenMismatch, match="wrap"):
-        assert_box(term.frame, original.replace("│W", "│"))
+        assert_box(term.frame, original.replace("│↪", "│"))
     with pytest.raises(ScreenMismatch):
-        assert_box(term.frame, "┌──┐\n│ab│W\n└──┘")
+        assert_box(term.frame, "┌──┐\n│ab│↪\n└──┘")
     for invalid in ("┌──┐\n└──┘", "┌─x┐\n│ab│\n└──┘", "┌──┐\n│abc│\n└──┘"):
         with pytest.raises(ValueError, match="box"):
             assert_box(term.frame, invalid)
@@ -549,12 +555,12 @@ def test_versioned_goldens_keep_written_columns_after_substitution(
         if replacement is not None
         else []
     )
-    plain = VtSnapshotExtension()
     configured = VtSnapshotExtension.configure(scrubbers=rules)()
     previous, current = configured.serialize(old), configured.serialize(new)
     assert previous != current
-    legacy = serialize_vt_snapshot(old, scrubbers=rules)
-    assert plain.serialize(vt_screen(old, scrubbers=rules)) == legacy
+    assert VtSnapshotExtension().serialize(vt_screen(old, scrubbers=rules)) == previous
+    assert serialize_vt_snapshot(old, scrubbers=rules) == previous
+    assert serialize_vt_snapshot(new, scrubbers=rules) == current
     if replacement is None:
         assert (
             previous == golden(old).serialize() and current == golden(new).serialize()
@@ -575,8 +581,8 @@ def test_versioned_goldens_keep_written_columns_after_substitution(
         assert any(
             summary.endswith(line) for summary in configured.diff_lines(after, before)
         )
-    assert configured.serialize(vt_screen(old, include_styles=True)) == legacy
-    assert legacy == serialize_vt_snapshot(new, scrubbers=rules)
+    assert configured.serialize(vt_screen(old, include_styles=True)) == previous
+    assert previous != serialize_vt_snapshot(new, scrubbers=rules)
 
 
 def test_golden_records_each_unwritten_interval_in_one_format() -> None:

@@ -409,7 +409,7 @@ starts a private server and checks the child's reply in the pane and window.
 >>> terminal = Terminal(rows=1, cols=6)
 >>> terminal.feed(b"ready")
 >>> amber = VtSnapshotExtension()
->>> amber.serialize(terminal).startswith("size=6x1 ")
+>>> amber.serialize(terminal) == amber.serialize(terminal.frame)
 True
 >>> amber.serialize(terminal.frame).splitlines()[0]
 'libvt-frame 2 1x6'

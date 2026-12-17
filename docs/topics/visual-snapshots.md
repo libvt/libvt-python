@@ -7,29 +7,28 @@ Install `libvt[syrupy]` and request the
 {doc}`Syrupy recipe </examples/testing/syrupy-snapshots>` shows a saved terminal
 alongside the matching cells.
 
-Syrupy stores a bare frame in the versioned {py:func}`~libvt.testing.golden`
-format, including inside lists and mappings. Scrubbers replace selected
-text before formatting the rows, including text that a soft wrap split
-across rows.
+Syrupy stores terminals, bare frames, regions and
+{py:func}`~libvt.testing.vt_screen` views in the same versioned
+{py:func}`~libvt.testing.golden` format (`rows x cols`), including inside lists
+and mappings. Scrubbers replace selected text before formatting the rows,
+including text that a soft wrap split across rows.
 
-Use `assert term.frame == vt_snapshot` to compare styled cells,
-cursor shape and the positions of written spaces. Passing the terminal
-itself keeps the `size=` format, including its active buffer and
-selected modes such as bracketed paste. Check `term.frame.input_state`
-directly for keyboard protocol settings. The pytest plugin loads the
-Amber adapter on demand.
+Use `assert term.frame == vt_snapshot` or `assert term == vt_snapshot` to
+compare styled cells, cursor shape and the positions of written spaces. Check
+`term.frame.modes`, `term.frame.buffer_kind` and `term.frame.input_state`
+directly for active buffer, private modes and keyboard protocol settings. The
+pytest plugin loads the Amber adapter on demand.
 
 ```{doctest}
 >>> from libvt import Terminal
 >>> from libvt.contrib.syrupy import VtSnapshotExtension
+>>> from libvt.modes import DecMode
 >>> term = Terminal(rows=1, cols=6)
->>> term.feed(b"ready")
+>>> term.feed(b"ready\x1b[?2004h")
 >>> extension = VtSnapshotExtension()
->>> before = extension.serialize(term)
->>> term.feed(b"\x1b[?2004h")
->>> extension.serialize(term) == before
-False
->>> "BRACKETED_PASTE" in extension.serialize(term)
+>>> extension.serialize(term) == extension.serialize(term.frame)
+True
+>>> DecMode.BRACKETED_PASTE in term.frame.modes
 True
 >>> extension.serialize(term.frame).splitlines()[0]
 'libvt-frame 2 1x6'
@@ -71,9 +70,9 @@ the same path substitutions.
 >>> assert_box(term, box, scrubbers=rules)
 ```
 
-Wrap the frame in {py:func}`~libvt.testing.vt_screen` to keep an existing Amber
-snapshot with a `size=` header. Use the same wrapper to select a region
-or compare two frames.
+Wrap a terminal or frame in {py:func}`~libvt.testing.vt_screen` to select a
+`Rect` or half-open tuple region, add per-capture masks or scrubbers, override
+style or cursor-shape settings, or compare two frames.
 
 ```{doctest}
 >>> from pathlib import PureWindowsPath
@@ -84,8 +83,8 @@ or compare two frames.
 >>> term.feed_text("C:/Temp/run")
 >>> rules = [(PureWindowsPath("C:/Temp"), "<DIR>")]
 >>> extension = VtSnapshotExtension.configure(scrubbers=rules)()
->>> legacy = vt_screen(term.frame)
->>> extension.serialize(legacy) == serialize_vt_snapshot(term.frame, scrubbers=rules)
+>>> view = vt_screen(term.frame)
+>>> extension.serialize(view) == serialize_vt_snapshot(term.frame, scrubbers=rules)
 True
 >>> extension.serialize(term.frame).splitlines()[0]
 'libvt-frame 2 1x20'
@@ -148,8 +147,8 @@ it readable.
 ```
 
 Pass the path object, not `str(path)`. A string is a regular expression
-there. {py:func}`~libvt.testing.path_mask` still works and warns that it is
-deprecated; `scrubbers=[(path, ...)]` and `mask=[path]` replace it.
+there; `scrubbers=[(path, ...)]` and `mask=[path]` accept `pathlib.PurePath`
+values directly.
 
 The scrub reads only the rows you give it and the wrap flag the terminal
 stored for each. It does not guess which rows belong together. When the first
@@ -181,9 +180,8 @@ resulting picture.
 ```
 
 Review sparse rows when updating an extent-only golden. Syrupy accepts
-older spellings that explicitly describe the same gaps. Use
-{py:func}`~libvt.testing.golden` when a typed space and a cursor jump should
-compare differently. A `size=` box displays both as spaces.
+older spellings that explicitly describe the same gaps, and every snapshot
+helper compares typed spaces separately from cursor jumps.
 
 ## Set defaults for a test module
 

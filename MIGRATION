@@ -14,6 +14,25 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### Unified snapshot serialization and testing helpers
+
+- {class}`~libvt.contrib.syrupy.VtSnapshotExtension`,
+  {func}`~libvt.testing.serialize_vt_snapshot`, and
+  {func}`~libvt.testing.golden` now share the single versioned
+  `libvt-frame 2` (`rows x cols`) format; `Terminal` and `Frame` serialize
+  identically.
+- {func}`~libvt.testing.serialize_vt_snapshot` now defaults to
+  `include_cursor_shape=True` and accepts `mask=` and `colors=`.
+- {func}`~libvt.testing.vt_screen` now accepts `mask=` and a
+  {class}`~libvt.frame.Rect` in addition to half-open
+  `(top, bottom, left, right)` tuples, and
+  {meth}`~libvt.contrib.syrupy.VtSnapshotExtension.configure` accepts `mask=`.
+- {func}`~libvt.testing.format_screen_box` now marks soft-wrapped rows with `↪`
+  instead of `W`, matching {func}`~libvt.testing.golden`.
+- Removed the deprecated `libvt.testing.path_mask()` helper; pass
+  `pathlib.PurePath` instances directly to `mask=[path]` or
+  `scrubbers=[(path, placeholder)]`.
+
 ### Unified `libvt.aio` and `libvt.contrib.tmux` contracts
 
 All writable asynchronous session classes ({class}`~libvt.aio.AsyncProcess`,
