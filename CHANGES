@@ -85,6 +85,18 @@ _Notes on the upcoming release will go here._
   {mod}`libvt.contrib.tmux`, and replaced the five flat `saved_primary_*`
   options on {func}`~libvt.contrib.tmux.decode_capture` with `saved_primary`.
 
+### Development
+
+#### Terminal/parser readability and NumPy public docstrings (#275)
+
+- Extracted `_csi_*` helper methods from `Terminal._csi`, replaced bare DEC and
+  ANSI wire integers across `terminal`, `grid`, `testing`, `recorder`, and
+  `contrib._tmux_client` with {class}`~libvt.modes.DecMode` and named constants,
+  and added concise architecture notes to `parser.py` and `terminal.py`.
+- Added NumPy docstring sections (`Parameters`, `Returns`/`Yields`, `Raises`)
+  to key entry points across {mod}`libvt.session`, {mod}`libvt.aio`,
+  {mod}`libvt.terminal`, and {mod}`libvt.frame`.
+
 ## libvt 0.0.1a11 (2026-12-16)
 
 `libvt` 0.0.1a11 replaces polling loops in `libvt.aio` with event-driven
