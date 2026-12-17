@@ -42,6 +42,7 @@ conf = merge_sphinx_config(
         "sphinx_autodoc_pytest_fixtures",
         "docs._ext.vt_player",
         "docs._ext.vt_examples",
+        "docs._ext.vt_llms",
     ],
     html_favicon="_static/brand/favicon.ico",
     ogp_image="_static/brand/opengraph-light.png",
