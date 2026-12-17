@@ -8,6 +8,16 @@ _Notes on the upcoming release will go here._
 
 ### Documentation
 
+#### Resolved Markdown twins and `llms-full.txt` exports (#279)
+
+- Added `docs._ext.vt_llms` to overwrite generated `.md` twins and
+  `llms-full.txt` from rendered Sphinx HTML without unexpanded `eval-rst`,
+  `autodoc`, or `toctree` directives, adjusting relative links for `dirhtml`
+  and full-site URLs while preserving signatures, tables, admonitions, and
+  object-graph diagrams.
+- Added converter, resolved-export, and documentation freshness CI checks in
+  `tests/test_docs_llms.py` and `tests/test_docs_api_reference.py`.
+
 #### Stale claims, PyPI links, provenance ledger, and API pruning (#277)
 
 - Switched `README.md`, `docs/index.md`, `docs/quickstart.md`, and

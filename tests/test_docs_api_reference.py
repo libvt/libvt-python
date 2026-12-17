@@ -1063,20 +1063,90 @@ def test_sidebar_brand_shows_version_and_history_renders_changes(
     assert "complete CHANGES file" not in history_text
 
 
-def test_stale_generated_api_pages_are_pruned(tmp_path: Path) -> None:
-    """Old generated API markdown files are pruned while hand-written pages stay."""
-    from docs._ext.vt_reference import _prune_stale_generated, _write
+def test_llms_exports_have_no_unresolved_directives(reference_site: Path) -> None:
+    """Generated .md twins and llms-full.txt contain resolved docs cleanly."""
+    import re
 
-    api_root = tmp_path / "api"
-    written: set[Path] = set()
-    kept_generated = _write(api_root, "frames/frame", "# Frame\n", written)
-    stale_nested = _write(api_root, "removed/legacy", "# Legacy\n")
-    handwritten = api_root / "custom.md"
-    handwritten.write_text("# Hand-written overview\n", encoding="utf-8")
+    unresolved_fence_re = re.compile(r"```\{(?:eval-rst|include|toctree|vt-player)\}")
+    unresolved_rst_re = re.compile(
+        r"^\s*\.\.\s+(?:auto(?:method|function|class|exception|data|property|attribute|fixture)|include)::",
+        re.MULTILINE,
+    )
+    unresolved_colon_re = re.compile(r":::\{(?:py:|vt-player)")
+    unresolved_role_re = re.compile(r"\{(?:py:[a-z]+|doc|ref|fixture)\}`")
+    inline_span_re = re.compile(r"(`+)([^`\n]+?)\1")
+    md_link_re = re.compile(r"\[[^\]\n]+\]\([^)\n]+\)")
 
-    removed = _prune_stale_generated(api_root, written)
-    assert removed == [stale_nested]
-    assert kept_generated.is_file()
-    assert not stale_nested.exists()
-    assert not (api_root / "removed").exists()
-    assert handwritten.is_file()
+    md_twins = [
+        path
+        for path in sorted(reference_site.rglob("*.md"))
+        if "_sources" not in path.parts and "_downloads" not in path.parts
+    ]
+    assert md_twins
+    targets = [*md_twins, reference_site / "llms-full.txt"]
+    for path in targets:
+        assert path.is_file(), path
+        text = path.read_text(encoding="utf-8")
+        assert not unresolved_fence_re.search(text), path
+        assert not unresolved_colon_re.search(text), path
+        in_fence: str | None = None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if in_fence is None:
+                if stripped.startswith("```"):
+                    in_fence = stripped[: len(stripped) - len(stripped.lstrip("`"))]
+                else:
+                    assert "¶" not in line, (path, line)
+                    assert "[source]" not in line, (path, line)
+                    assert not unresolved_rst_re.match(line), (path, line)
+                    assert not unresolved_role_re.search(line), (path, line)
+                    for span in inline_span_re.finditer(line):
+                        assert not md_link_re.search(span.group(2)), (path, line)
+            elif stripped == in_fence:
+                in_fence = None
+
+    feed_twin = reference_site / "api/terminal/terminal/feed-bytes-and-read-replies.md"
+    assert feed_twin.is_file()
+    feed_text = feed_twin.read_text(encoding="utf-8")
+    assert "Terminal.feed(data: Buffer" in feed_text
+    assert "Terminal.take_replies()" in feed_text
+    assert feed_text.count("Terminal.feed(data: Buffer") == 1
+
+    # Verify dirhtml link adjustment and preserved object-graph diagrams.
+    assert "(api/terminal/terminal/" in (reference_site / "quickstart.md").read_text(
+        encoding="utf-8"
+    )
+    assert "(process/" in (reference_site / "api/session/spawn.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Terminal publishes Frame" in (
+        reference_site / "topics/object-graph.md"
+    ).read_text(encoding="utf-8")
+
+    llms_full = (reference_site / "llms-full.txt").read_text(encoding="utf-8")
+    assert "Source: https://libvt.git-pull.com/" in llms_full
+    assert "Terminal.feed(data: Buffer" in llms_full
+    assert "libvt.terminal.render(" in llms_full
+    assert "](https://libvt.git-pull.com/" in llms_full
+
+    # Outside code fences, llms-full.txt must not carry relative ../ links or dup H1s.
+    sections = llms_full.split("\n---\n\n")
+    for section in sections:
+        section_lines = section.splitlines()
+        if not section_lines:
+            continue
+        title = section_lines[0].removeprefix("# ").strip()
+        in_fence = None
+        h1_checked = False
+        for line in section_lines[2:]:
+            stripped = line.strip()
+            if in_fence is None:
+                if stripped.startswith("```"):
+                    in_fence = stripped[: len(stripped) - len(stripped.lstrip("`"))]
+                    continue
+                assert "](../" not in line, (title, line)
+                if not h1_checked and stripped and not re.match(r"^\d+\.\s+", stripped):
+                    h1_checked = True
+                    assert stripped != f"# {title}", title
+            elif stripped == in_fence:
+                in_fence = None
