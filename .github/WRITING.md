@@ -31,7 +31,7 @@ what actually happens rather than that something is "supported".
 | Instead of                       | Prefer                            |
 | --------------------------------- | ---------------------------------- |
 | "We added…"                      | "`Terminal.feed` now accepts…"    |
-| "New and improved"               | "`Screen.resize` now…"            |
+| "New and improved"               | "`Terminal.resize` now…"          |
 | "powerful", "seamless"           | state the capability              |
 | "easily", "simply", "just"       | omit                              |
 | "simple", "obvious", "intuitive" | omit                              |
@@ -83,13 +83,13 @@ Rules that follow:
   (`feed_until()`, `changes_since()`) → standalone `Parser`. Each step is
   for a smaller audience than the last.
 - **Lean on the data flow.** The reader thinks bytes → `Terminal.feed()`
-  → `Screen` (`RowView` / `Cell`) + `drain_replies()` / `drain_events()`,
-  with `Snapshot` capturing immutable point-in-time state; reinforce that
+  → `Frame` (`Row` / `Cell`) + `take_replies()` / `on_event`, with each
+  published `Frame` preserving immutable point-in-time state; reinforce that
   flow when explaining emulation, queries, or transports.
-- **Name the trade-off.** If a choice costs something — allocating an
-  immutable `Snapshot` vs reading live `Screen` views, retaining a
-  `FlightRecorder` buffer, disabling `reflow` on resize — say so, and say
-  what it buys. State it; don't sell it.
+- **Name the trade-off.** If a choice costs something — retaining a
+  published `Frame` or history offset, keeping a `FlightRecorder` buffer,
+  disabling `reflow` on resize — say so, and say what it buys. State it;
+  don't sell it.
 - **Frame by concept, not by mechanism.** Don't headline a feature solely
   by an escape code or mode number without stating what it conveys or
   changes for the caller. Name the behavior first; put exact `CSI` /
@@ -624,7 +624,7 @@ terminal(feat[resize]): Reflow wrapped lines on primary screen
 why: Preserve soft-wrapped logical lines when terminal width changes.
 
 what:
-- Add reflow parameter to Terminal.resize and Screen.resize
+- Add reflow parameter to Terminal.resize
 - Rewrap primary-screen history and viewport rows across width changes
 ```
 

@@ -3,8 +3,10 @@
 Migration and deprecation notes for `libvt` are recorded here; see
 {ref}`changelog` as well.
 
-`libvt` is in pre-alpha (`0.0.1a12`) and pre-1.0; pin `libvt>=0.0.1a12,<0.1` in
-downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
+`libvt` is in pre-alpha (`0.0.1a12`) and pre-1.0; specify a compatibility
+range such as `libvt>=0.0.1a12,<0.1` in downstream projects (and `>=0.x,<0.y`
+once `0.1.0` is released), or lock an exact release (`libvt==0.0.1a12`) in
+lockfiles.
 
 ---
 

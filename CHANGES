@@ -6,6 +6,27 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Documentation
+
+#### Stale claims, PyPI links, provenance ledger, and API pruning (#277)
+
+- Switched `README.md`, `docs/index.md`, `docs/quickstart.md`, and
+  `docs/topics/integrations.md` to PyPI package installs (`libvt`,
+  `libvt[pytest]`, `libvt[syrupy]`) with PyPI-safe URLs and narrowed
+  `frame.cursor` in the `README.md` example.
+- Added the clean-room provenance ledger (`docs/project/provenance.md`)
+  covering standards, versioned Unicode `17.0.0` links, Kitty protocol sourcing,
+  and quarantined projects, and added explicit Windows ConPTY caveats to
+  `docs/topics/native-child.md`.
+- Updated stale file paths, corpus/throughput numbers, and platform statements
+  across `.github/CONTRIBUTING.md`, `.github/WRITING.md`,
+  `docs/project/compatibility.md`, `docs/project/public-api.md`, `MIGRATION`,
+  `docs/migration.md`, ADR 0001/0005, topic guides,
+  `native/libvt-native/README.md`, and {func}`~libvt.terminal.render` /
+  {func}`~libvt.terminal.strip` docstrings.
+- Pruned stale generated `.md` pages under `docs/api/` automatically in
+  `docs/_ext/vt_reference.py`.
+
 ## libvt 0.0.1a12 (2026-12-16)
 
 `libvt` 0.0.1a12 standardizes the async {class}`~libvt.aio.AsyncSession` and

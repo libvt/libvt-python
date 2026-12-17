@@ -144,7 +144,7 @@ and methods use, are in [WRITING.md](WRITING.md#docstrings).
 ## Tests
 
 The core test suite runs in pure Python with no external binaries
-required. `libvt`'s own pytest plugin (`src/libvt/pytest_plugin.py`)
+required. `libvt`'s own pytest plugin (`src/libvt/contrib/pytest.py`)
 exposes `vt_`-prefixed fixtures (`vt_terminal`, `vt_factory`,
 `vt_parser`) with lazy imports inside fixture bodies so test collection
 stays free of startup overhead.
@@ -165,9 +165,11 @@ $ uv run ptw .
 
 When bundled platform wheels are installed, or when `./native/libvt-native` is
 built into the checkout environment, the engine tests run without further
-setup. They find the engine the way automatic activation does;
-`LIBVT_NATIVE_ENGINE`, set to a built `_vtengine` shared object, overrides it.
-Without an engine they skip, each with the reason `no native engine installed`.
+setup. Automatic activation loads `libvt._vtengine` (or standalone
+`libvt_native._vtengine`); in test runs, `LIBVT_NATIVE_ENGINE` is a
+test-suite-only override for pointing the test harness at a built `_vtengine`
+shared object. Without an engine they skip, each with the reason
+`no native engine installed`.
 
 `tests/test_implementation_contract.py` replays a stream corpus under
 `LIBVT_IMPLEMENTATION=python` and `native` in two fresh interpreters, once per
@@ -242,12 +244,14 @@ pushes, because a tag triggers the publish workflow. See
 
 `libvt` is pre-1.0 (currently in `0.0.x` pre-alpha): `0.0.x` updates and `0.x`
 minor version bumps may include breaking API changes, so downstream projects
-should pin `libvt>=0.0.1a12,<0.1` (and `>=0.x,<0.y` from `0.1.0` onward).
+should specify a compatibility range such as `libvt>=0.0.1a12,<0.1` (and
+`>=0.x,<0.y` from `0.1.0` onward) rather than leaving an unbounded range, or
+lock an exact version (`libvt==0.0.1a12`) in lockfiles.
 
 1. Add the release's entries to `CHANGES`, following
    [The changelog](WRITING.md#the-changelog).
-2. Bump the version in both `pyproject.toml` and
-   `src/libvt/__about__.py` — neither is derived from the other.
+2. Bump the version in `pyproject.toml`, `src/libvt/__init__.py`, and
+   `native/libvt-native/pyproject.toml` — none is derived from the others.
 3. Commit as `Tag v<version>` (see
    [Release commits](WRITING.md#release-commits)).
 4. The owner tags (`git tag v<version>`) and pushes the tag. CI then

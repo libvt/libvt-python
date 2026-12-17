@@ -1,4 +1,4 @@
-"""Pure-Python virtual terminal and process sessions."""
+"""Zero-dependency virtual terminal emulator, parser, and process sessions."""
 
 from __future__ import annotations
 

@@ -7,14 +7,12 @@ Use {py:class}`~libvt.terminal.Terminal` to emulate saved output. Use
 
 ## Install
 
-From a checkout or unpacked source distribution, install the
-package in a Python 3.12 or newer environment. The optional Syrupy extra
-also installs the fixtures in {py:mod}`libvt.contrib.pytest`. The
-{doc}`optional integrations guide <topics/integrations>` covers native tmux,
-explicit plugin loading and the C scanner.
+Install `libvt` in a Python 3.12 or newer environment. For pytest and Syrupy
+fixtures, install `'libvt[syrupy]'` (see the
+{doc}`optional integrations guide <topics/integrations>`).
 
 ```console
-$ python -m pip install '.[syrupy]'
+$ python -m pip install libvt
 ```
 
 ## Keep what the application displayed

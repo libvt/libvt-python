@@ -18,19 +18,25 @@ trace child output through the emulator to readers.
 
 ## Install
 
-Run either command from a checkout or an extracted source distribution.
+Install from PyPI into a Python 3.12 or newer environment.
 
 **uv**
 
 ```console
-$ uv pip install .
+$ uv pip install libvt
 ```
 
 **pip**
 
 ```console
-$ python -m pip install .
+$ python -m pip install libvt
 ```
+
+| Package | What it installs |
+| --- | --- |
+| `libvt` | Core terminal emulator, parser, sessions, and optional bundled `_vtengine` on CPython platform wheels (zero runtime dependencies) |
+| `libvt[pytest]` | Pytest fixtures (`vt_terminal`, `vt_factory`, `vt_spawn`, `vt_async_spawn`, `vt_tmux`, `vt_timeout`) |
+| `libvt[syrupy]` | Syrupy `vt_snapshot` Amber extension plus the pytest fixtures |
 
 ## Keep a cell after a redraw
 
@@ -84,10 +90,16 @@ Look up methods for terminal state, input, sessions, recordings and assertions.
 Build the wheel and documentation, run the checks or review architecture records.
 :::
 
-:::{grid-item-card} Changelog & Migration
+:::{grid-item-card} Changelog
+:link: history
+:link-type: doc
+Review release-by-release additions, fixes, and removed shims.
+:::
+
+:::{grid-item-card} Migration
 :link: migration
 :link-type: doc
-Upgrade an existing caller, migrate from `pyte`, or review release history.
+Upgrade an existing caller or migrate from `pyte`.
 :::
 
 ::::

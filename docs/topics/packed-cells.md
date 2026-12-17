@@ -200,7 +200,7 @@ loses nothing after it, so the same bytes in smaller reads leave less to Python.
 The frame, history, cursor, replies and checkpoint are the same for every split;
 only the share, and with it the speed, moves.
 
-The contract suite replays 60 streams, 40,065 bytes in all, under seven splits
+The contract suite replays 67 streams, 40,315 bytes in all, under seven splits
 and records the share of bytes the engine applied. On CPython 3.15 on aarch64:
 
 | Split of every stream | Share applied by the engine |

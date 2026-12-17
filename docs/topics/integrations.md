@@ -40,14 +40,13 @@ Build a local shared library and measure its printable-run scanner.
 
 ## Install or load the pytest plugins
 
-From the source distribution, install `.[pytest]` for
-{py:mod}`libvt.contrib.pytest`. Use `.[syrupy]` for both pytest and
-{py:mod}`libvt.contrib.syrupy`. Ordinary pytest discovery registers the
-fixtures automatically. A suite that disables discovery can select them
+Install `libvt[pytest]` for {py:mod}`libvt.contrib.pytest`, or
+`libvt[syrupy]` for both pytest and {py:mod}`libvt.contrib.syrupy`. Ordinary
+pytest discovery registers the fixtures automatically. A suite that disables
 explicitly.
 
 ```console
-$ python -m pip install '.[syrupy]'
+$ python -m pip install 'libvt[syrupy]'
 $ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p syrupy -p libvt.contrib.pytest -p libvt.contrib.syrupy
 ```
 

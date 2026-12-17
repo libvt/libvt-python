@@ -3038,7 +3038,7 @@ def render(
     config: Config = _DEFAULT_CONFIG,
     unwrap: bool = False,
 ) -> str:
-    """Decode a complete stream into a published frame at the requested size.
+    """Return the final viewport text after feeding a complete stream.
 
     Parameters
     ----------
@@ -3065,7 +3065,7 @@ def render(
 
 
 def strip(data: abc.Buffer | str, /) -> str:
-    """Return the visible text after interpreting a complete stream.
+    """Return printable text (plus tabs and newlines) in arrival order.
 
     Parameters
     ----------

@@ -32,10 +32,10 @@ framing hazards in terminal emulators:
    marks without a per-cell codepoint cap or scanning the growing cluster string
    on every mark causes quadratic CPU freeze (`10+ s` on 200 KB of `U+0301`)
    and multi-megabyte single-cell strings.
-4. **Unicode version drift across Python 3.12-3.15 and missing UAX #29 rules**:
+4. **Unicode version drift across Python 3.12-3.15 and missing [UAX #29](https://www.unicode.org/reports/tr29/tr29-47.html) rules**:
    Python's `unicodedata` module bundles Unicode 15.0 in 3.12, 15.1 in 3.13,
    16.0 in 3.14, and 17.0 in 3.15, and lacks `Extended_Pictographic`,
-   `Regional_Indicator` pair clustering (`🇯🇵`, `🇺🇸`), and UAX #29 `GB9c` Indic
+   `Regional_Indicator` pair clustering (`🇯🇵`, `🇺🇸`), and [UAX #29](https://www.unicode.org/reports/tr29/tr29-47.html) `GB9c` Indic
    `InCB` (`Linker` / `Consonant` / `Extend`) properties needed for DEC mode
    `?2027`.
 
@@ -74,7 +74,7 @@ framing hazards in terminal emulators:
      zero runtime dependencies), validated in `pytest` against all official
      `GraphemeBreakTest.txt` vectors.
    - Python 3.12, 3.13, 3.14, and 3.15 therefore compute identical cell widths
-     and UAX #29 `?2027` cluster boundaries (`GB9`, `GB9a`, `GB9c` Indic
+     and [UAX #29](https://www.unicode.org/reports/tr29/tr29-47.html) `?2027` cluster boundaries (`GB9`, `GB9a`, `GB9c` Indic
      conjuncts, `GB11` ZWJ pictographics, and `GB12`/`GB13` Regional Indicator
      pairs).
 
