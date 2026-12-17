@@ -10,7 +10,7 @@ import pytest
 
 from libvt import Config, Frame, Limits, Policy, Terminal, Theme
 from libvt.aio import AsyncObserver, AsyncSession, AsyncTerminalStream
-from libvt.errors import EndOfStream, UnsafePasteError, WaitTimeout
+from libvt.errors import ClosedSession, EndOfStream, UnsafePasteError, WaitTimeout
 from libvt.recording import Recording
 
 
@@ -131,7 +131,7 @@ def test_counted_byte_writer_commits_each_prefix_once(prepared: bool) -> None:
         if prepared:
             stream = AsyncTerminalStream(reader, Writer(), write_high_water=0)
             try:
-                stream.send(b"abcdef")
+                await stream.send(b"abcdef")
                 await asyncio.wait_for(stalled.wait(), 2)
                 reader.feed_data(b"\x1b[5nREADY")
                 assert "READY" in (await stream.wait_for("READY")).text
@@ -177,7 +177,7 @@ def test_only_the_current_writer_receives_terminal_replies(activate: str) -> Non
         term.set_theme(Theme(scheme="light"))
         term.enqueue_reply(b"-")
         await first.aclose()
-        following.send(b"|")
+        await following.send(b"|")
         await following.drain()
         await following.aclose()
         assert b"".join(new.writes) == b"\x1b[?997;2n-|"
@@ -201,7 +201,7 @@ def test_a_failed_prior_reply_blocks_later_input() -> None:
         await previous.aclose()
         term.enqueue_reply(b"reply")
         with pytest.raises(OSError, match="reply failed") as send_error:
-            following.send("input")
+            await following.send_text("input")
         with pytest.raises(OSError, match="reply failed") as drain_error:
             await following.drain()
         assert send_error.value is drain_error.value is failed
@@ -270,9 +270,9 @@ def test_stalled_writer_leaves_inbound_publications_observable(abandon: bool) ->
         reader = asyncio.StreamReader()
         async with AsyncTerminalStream(reader, writer, rows=2, cols=15) as stream:
             with pytest.raises(UnsafePasteError, match="newline"):
-                stream.paste("one\ntwo")
-            stream.send(b"one")
-            stream.send(bytearray(b"two"))
+                await stream.paste("one\ntwo")
+            await stream.send(b"one")
+            await stream.send(bytearray(b"two"))
             reader.feed_data(b"ALIVE\x1b[6n")
             assert (await stream.wait_for("ALIVE")).lines == ("ALIVE", "")
             assert writer.writes == [b"one"]
@@ -347,7 +347,7 @@ def test_network_peer_accepts_cursor_reply_and_acknowledges_input() -> None:
                 reader, writer, rows=3, cols=12, write_high_water=0
             ) as stream:
                 assert (await stream.wait_for("PEER", timeout=5)).lines[0] == "PEER"
-                stream.send_line("iris")
+                await stream.send_line("iris")
                 await stream.drain()
                 assert await asyncio.wait_for(acknowledged, 5) == (
                     b"\x1b[1;5R",
@@ -463,12 +463,16 @@ def test_write_high_water_backpressure_and_eof() -> None:
         async with AsyncTerminalStream(
             reader, writer, write_high_water=4, max_write_buffer=32
         ) as stream:
-            stream.send(b"ab")
+            await stream.resize(rows=4, cols=20)
+            assert stream.frame.size == (4, 20)
+            await stream.send(b"ab")
             assert stream.write_buffer_size == 2
             await asyncio.wait_for(stream.drain(), 0.2)
 
-            stream.send(b"cdef")
+            await stream.send(b"cdef")
             assert stream.write_buffer_size == 6
+            with pytest.raises(WaitTimeout):
+                await stream.drain(timeout=0)
             waiting = asyncio.create_task(stream.drain())
             await asyncio.sleep(0)
             assert not waiting.done()
@@ -478,7 +482,7 @@ def test_write_high_water_backpressure_and_eof() -> None:
             assert stream.write_buffer_size <= 4
 
             writer.accept.clear()
-            stream.send(b"gh")
+            await stream.send(b"gh")
             stream.write_eof()
             eof_drain = asyncio.create_task(stream.drain())
             await asyncio.sleep(0)
@@ -488,5 +492,32 @@ def test_write_high_water_backpressure_and_eof() -> None:
             await asyncio.wait_for(eof_drain, 1)
             assert stream.write_buffer_size == 0
             assert writer.half_closed
+
+    asyncio.run(exercise())
+
+
+def test_prepared_stream_resize_while_closing_raises_closed_session() -> None:
+    """Calling resize() while close is joining a writer raises ClosedSession."""
+
+    class _SlowCloseWriter(_Writer):
+        def __init__(self) -> None:
+            super().__init__()
+            self.closing = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def wait_closed(self) -> None:
+            self.closing.set()
+            await self.release.wait()
+
+    async def exercise() -> None:
+        writer = _SlowCloseWriter()
+        stream = AsyncTerminalStream(asyncio.StreamReader(), writer, rows=2, cols=8)
+        closer = asyncio.create_task(stream.aclose())
+        await writer.closing.wait()
+        with pytest.raises(ClosedSession):
+            await stream.resize(rows=4, cols=10)
+        assert stream.frame.size == (2, 8)
+        writer.release.set()
+        await closer
 
     asyncio.run(exercise())

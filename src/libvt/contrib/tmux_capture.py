@@ -31,6 +31,7 @@ __all__ = [
     "Metadata",
     "MetadataValue",
     "PaneCapture",
+    "SavedPrimaryCapture",
     "decode_capture",
     "parse_version",
     "profile",
@@ -39,6 +40,33 @@ __all__ = [
 type CaptureData = str | abc.Buffer | abc.Sequence[str | abc.Buffer]
 type MetadataValue = str | int | tuple[int, ...] | frozenset[int] | list[int] | None
 type Metadata = abc.Mapping[str, MetadataValue] | str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SavedPrimaryCapture:
+    """Captured saved primary screen and optional alternate formats for a pane.
+
+    Attributes
+    ----------
+    capture : CaptureData
+        Trimmed saved primary capture rows sampled alongside alternate screen.
+    untrimmed : CaptureData or None, optional
+        Companion trailing-space capture rows preserving background cells.
+    joined : CaptureData or None, optional
+        Companion wrapped-line capture used when soft-wrap inference applies.
+    flagged : bool or None, optional
+        Explicit flag-prefix override; falls back to :func:`decode_capture`
+        ``flagged``.
+    trim_trailing : bool or None, optional
+        Explicit right-trim override; falls back to ``trim_trailing``.
+    """
+
+    capture: CaptureData
+    untrimmed: CaptureData | None = None
+    joined: CaptureData | None = None
+    flagged: bool | None = None
+    trim_trailing: bool | None = None
+
 
 _CAPTURE = "capture"
 _FORMAT = [
@@ -504,11 +532,7 @@ def decode_capture(
     joined_capture: CaptureData | None = None,
     history_lines: int | None = None,
     scrollback: int | None = None,
-    saved_primary_capture: CaptureData | None = None,
-    saved_primary_untrimmed_capture: CaptureData | None = None,
-    saved_primary_joined_capture: CaptureData | None = None,
-    saved_primary_flagged: bool | None = None,
-    saved_primary_trim_trailing: bool | None = None,
+    saved_primary: SavedPrimaryCapture | None = None,
     post_metadata: Metadata | None = None,
     tmux_version: str | tuple[int, int] | None = None,
     limits: Limits = _DEFAULT_CONFIG.limits,
@@ -627,17 +651,19 @@ def decode_capture(
     agreed = gen is not None and gen == _num(after.get("output_generation"))
     alt = alternate is True
     saved = None
-    if saved_primary_capture is not None:
+    if saved_primary is not None:
         saved, sw = _screen(
-            saved_primary_capture,
+            saved_primary.capture,
             config=config,
             cols=cols,
-            flagged=flagged if saved_primary_flagged is None else saved_primary_flagged,
-            trim=trim_trailing
-            if saved_primary_trim_trailing is None
-            else saved_primary_trim_trailing,
-            untrimmed=saved_primary_untrimmed_capture,
-            joined=saved_primary_joined_capture,
+            flagged=flagged if saved_primary.flagged is None else saved_primary.flagged,
+            trim=(
+                trim_trailing
+                if saved_primary.trim_trailing is None
+                else saved_primary.trim_trailing
+            ),
+            untrimmed=saved_primary.untrimmed,
+            joined=saved_primary.joined,
             tabs=tabs,
             old_widths=old_widths,
         )

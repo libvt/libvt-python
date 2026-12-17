@@ -150,7 +150,7 @@ MODULES = {
             "Drive a POSIX PTY": (
                 "open_pty PtySession PtyTerminal PtyOptions TtyMode AsyncSession"
             ),
-            "Pump an existing stream": "AsyncTerminalStream ReplyWriter",
+            "Pump an existing stream": "AsyncTerminalStream",
             "Supply a transport or observe output": "Reader Writer AsyncObserver",
         },
     ),
@@ -166,7 +166,10 @@ MODULES = {
     "contrib.tmux": Module(
         "tmux",
         {
-            "Capture a pane": "capture_pane decode_capture PaneCapture CaptureCommand",
+            "Capture a pane": (
+                "capture_pane decode_capture PaneCapture "
+                "SavedPrimaryCapture CaptureCommand"
+            ),
             "Compose a window": (
                 "list_window capture_window WindowCapture parse_layout compose "
                 "Layout PaneBorder"
@@ -314,9 +317,10 @@ TASKS = {
         ),
     },
     "AsyncTerminalStream": {
-        "Read a prepared stream": "start pump_once wait_for frame eof aclose",
+        "Read a prepared stream": "start pump_once wait_for frame eof resize aclose",
         "Send input and replies": (
-            "send send_key send_event paste send_line drain write_eof write_buffer_size"
+            "send send_text send_key send_event paste send_line drain write_eof "
+            "write_buffer_size"
         ),
     },
     "AsyncProcess": {

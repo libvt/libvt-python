@@ -79,7 +79,7 @@ def test_prompt(vt_pty: PtyFactory) -> None:
         argv = [sys.executable, "-u", "-c", "print('ready'); print(input())"]
         async with vt_pty(argv, rows=3, cols=12) as child:
             await child.wait_for("ready")
-            child.send_line("hello")
+            await child.send_line("hello")
             assert await child.process.wait() == 0
 
     asyncio.run(interact())

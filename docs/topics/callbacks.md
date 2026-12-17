@@ -68,7 +68,7 @@ Session writes and blocking waits raise `RuntimeError` throughout the outer
 handler. A handler that raises while resolving a deferred reply ends the
 session with {py:exc}`~libvt.errors.BackendError` and the original cause.
 The same failure contract applies to a host theme update and
-{py:meth}`~libvt.aio.AsyncReadSession.apply_geometry` on an attached stream.
+{py:meth}`~libvt.aio.AsyncReadSession.resize` on an attached stream.
 
 ## Decide a MIME clipboard read
 

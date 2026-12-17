@@ -1102,7 +1102,7 @@ def test_tmux_capture_uses_the_native_absolute_history_origin() -> None:
         history_lines=2,
         flagged=True,
         metadata={"history_size": 50, "alternate_on": True},
-        saved_primary_capture=["- kept", "- "],
+        saved_primary=tmux.SavedPrimaryCapture(capture=["- kept", "- "]),
     )
     assert alternate.frame.scrolled_total == alternate.frame.evicted_total == 0
     assert alternate.primary and alternate.primary.evicted_total == 48
@@ -1194,7 +1194,7 @@ def test_tmux_flags_retain_primary_and_alternate_prompt_rows() -> None:
         metadata={"history_size": 12, "alternate_on": True},
         scrollback=1,
         flagged=True,
-        saved_primary_capture=["O saved", "- "],
+        saved_primary=tmux.SavedPrimaryCapture(capture=["O saved", "- "]),
     )
     assert alt.primary and [
         (z.kind.value, z.abs_row) for z in alt.primary.prompt_zones

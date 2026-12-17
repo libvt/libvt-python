@@ -10,7 +10,7 @@
 #   "libvt.aio.Writer",
 # ]
 # summary = "Attach an asyncio StreamReader and a reply writer to one session."
-# keywords = ["aio", "asyncio", "stream", "AsyncWriteSession", "AsyncSession", "ReplyWriter"]
+# keywords = ["aio", "asyncio", "stream", "AsyncWriteSession", "AsyncSession", "Writer"]
 # icon = "asyncio"
 # order = 25
 # rows = 2
@@ -23,7 +23,7 @@ from libvt.aio import attach
 
 
 class BufferWriter:
-    """In-memory ReplyWriter collecting outbound terminal replies."""
+    """In-memory Writer collecting outbound terminal replies."""
 
     def __init__(self) -> None:
         self.buf = bytearray()
@@ -41,7 +41,7 @@ class BufferWriter:
         await asyncio.sleep(0)
 
 
-# @step: tip="Pump stream & deliver DSR reply", caption="pumps asyncio.StreamReader chunks into Terminal and flushes CSI 6n replies via ReplyWriter.", call="asyncio.run(pump_demo())", returns="tuple[tuple[str, ...], bytes]"
+# @step: tip="Pump stream & deliver DSR reply", caption="pumps asyncio.StreamReader chunks into Terminal and flushes CSI 6n replies via Writer.", call="asyncio.run(pump_demo())", returns="tuple[tuple[str, ...], bytes]"
 async def pump_demo() -> tuple[tuple[str, ...], bytes]:
     reader = asyncio.StreamReader()
     writer = BufferWriter()
@@ -55,4 +55,4 @@ async def pump_demo() -> tuple[tuple[str, ...], bytes]:
 
 lines_out, replies_out = asyncio.run(pump_demo())
 assert lines_out[0] == "stream ready" and replies_out == b"\x1b[1;13R"
-# @capture: target=None, rows=2, cols=24, view="events", title="AsyncWriteSession round-trip", items=[{"kind": "ScreenLines", "badge": "STREAM", "detail": lines_out[0], "fields": {"rows": 2, "cols": 24}}, {"kind": "ReplyWriter", "badge": f"{len(replies_out)}B", "detail": repr(replies_out), "fields": {"cursor_report": "row=1, col=13"}}], result={"lines": list(lines_out), "replies": repr(replies_out)}
+# @capture: target=None, rows=2, cols=24, view="events", title="AsyncWriteSession round-trip", items=[{"kind": "ScreenLines", "badge": "STREAM", "detail": lines_out[0], "fields": {"rows": 2, "cols": 24}}, {"kind": "Writer", "badge": f"{len(replies_out)}B", "detail": repr(replies_out), "fields": {"cursor_report": "row=1, col=13"}}], result={"lines": list(lines_out), "replies": repr(replies_out)}

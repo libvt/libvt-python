@@ -1,6 +1,7 @@
 "api/aio/core" "api/aio/index"
 "api/aio/pty" "api/aio/open-pty"
 "api/aio/stream" "api/aio/asyncterminalstream"
+"api/aio/replywriter" "api/aio/writer"
 "api/contrib/index" "topics/integrations"
 "api/contrib/subprocess" "api/session/index"
 "api/contrib/syrupy" "api/syrupy/index"

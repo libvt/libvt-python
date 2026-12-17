@@ -88,7 +88,7 @@ def test_pty_input(vt_pty: PtyFactory) -> None:
     async def run() -> None:
         async with vt_pty([sys.executable, "-c", code]) as child:
             await child.wait_for("READY", timeout=10)
-            child.send_line("Ada")
+            await child.send_line("Ada")
             await child.drain()
             await child.wait_for("got Ada", timeout=10)
             assert child.frame.find("got Ada")

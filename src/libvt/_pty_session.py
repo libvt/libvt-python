@@ -10,7 +10,6 @@ import os
 import sys
 import types
 import typing as t
-import warnings
 from collections import abc, deque
 
 from . import session
@@ -19,9 +18,9 @@ from .backends import PosixPty, probe
 from .config import _DEFAULT_CONFIG, Config, Limits, Policy, Profile, _count
 from .errors import RequestExpired
 from .events import ClipboardRead, Event
-from .frame import CellPixels, Frame, FrameSource
-from .input import InputEvent, Key, Paste
-from .observation import Condition, _duration
+from .frame import CellPixels, Frame
+from .input import InputEvent, Key, NewlineMode, Paste, Text
+from .observation import Condition, _deadline, _duration
 from .terminal import Terminal
 
 if t.TYPE_CHECKING:
@@ -34,11 +33,11 @@ _DEFAULT_PTY_CELL = CellPixels(8, 16)
 
 @t.runtime_checkable
 class AsyncSession(t.Protocol):
-    """A terminal with immediate input admission and awaitable observations."""
+    """A writable terminal session with asynchronous input and observations."""
 
     @property
-    def terminal(self) -> FrameSource:
-        """Read the published terminal display."""
+    def frame(self) -> Frame:
+        """Read the latest immutable published frame."""
         ...
 
     @property
@@ -46,28 +45,50 @@ class AsyncSession(t.Protocol):
         """Report whether the transport reached end-of-stream."""
         ...
 
-    def send(self, data: abc.Buffer | str, /) -> None:
-        """Queue a byte buffer or UTF-8 text."""
+    async def send(self, data: abc.Buffer) -> None:
+        """Queue raw bytes in wire order."""
         ...
 
-    def send_event(self, event: InputEvent, /) -> None:
+    async def send_text(self, text: str) -> None:
+        """Encode committed Unicode text and queue it as input."""
+        ...
+
+    async def send_event(self, event: InputEvent) -> None:
         """Encode and queue one event using the current terminal modes."""
         ...
 
-    def send_key(self, chord: str, /) -> None:
+    async def send_key(self, chord: str) -> None:
         """Queue a named key chord."""
         ...
 
-    def paste(self, text: str, /, *, sanitize: bool = False) -> None:
+    async def paste(
+        self,
+        text: str,
+        *,
+        sanitize: bool = False,
+        newlines: NewlineMode = "preserve",
+        allow_unbracketed_newlines: bool = False,
+    ) -> None:
         """Queue one mode-aware paste."""
         ...
 
-    def send_line(self, text: str, /, *, sanitize: bool = False) -> None:
-        """Admit the complete line and its Enter as a single write."""
+    async def send_line(self, text: str, *, sanitize: bool = False) -> None:
+        """Admit the complete line and its Enter together."""
         ...
 
-    async def drain(self) -> None:
-        """Wait for queued input to fall to the high-water mark."""
+    async def resize(
+        self,
+        *,
+        rows: int,
+        cols: int,
+        cell_pixels: CellPixels | types.EllipsisType | None = ...,
+        reflow: bool | None = None,
+    ) -> None:
+        """Update terminal geometry in transport order."""
+        ...
+
+    async def drain(self, *, timeout: float | None = None) -> None:
+        """Wait for queued writes to drain within any optional timeout."""
         ...
 
     async def wait_for(
@@ -80,8 +101,16 @@ class AsyncSession(t.Protocol):
         """Return the first matching published frame."""
         ...
 
-    async def aclose(self) -> object:
-        """Wait for native cleanup and return the close result."""
+    async def aclose(self) -> None:
+        """Close the session and await resource cleanup."""
+        ...
+
+    async def __aenter__(self) -> t.Self:
+        """Enter the asynchronous session context."""
+        ...
+
+    async def __aexit__(self, *exc: object) -> None:
+        """Exit the asynchronous session context and close resources."""
         ...
 
 
@@ -172,17 +201,6 @@ class PtyTerminal:
     def frame(self) -> Frame:
         """Return the latest immutable publication from this child."""
         return self._owner.frame
-
-    @property
-    def committed(self) -> Frame:
-        """Return :attr:`frame` (deprecated; scheduled for removal in ``0.1.0``)."""
-        warnings.warn(
-            "PtyTerminal.committed is deprecated; use PtyTerminal.frame instead "
-            "(scheduled for removal in 0.1.0).",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.frame
 
     def working_frame(self) -> Frame:
         """Freeze the current display, including output held from publication."""
@@ -388,7 +406,7 @@ class PtySession:
         )
         self._stop_child: abc.Callable[[], abc.Awaitable[None]]
         self._release_terminal: abc.Callable[[], None] | None = None
-        self._close_task: asyncio.Task[int] | None = None
+        self._close_task: asyncio.Task[None] | None = None
         self.process: _PtyChild | asyncio.subprocess.Process = _PtyChild(
             owner, self._handle
         )
@@ -434,6 +452,11 @@ class PtySession:
         return self._owner.eof
 
     @property
+    def returncode(self) -> int | None:
+        """Direct-child status once observed."""
+        return self.process.returncode
+
+    @property
     def closed_before_eof(self) -> bool:
         """Whether this session shut down without an observed peer EOF."""
         return self._closed_before_eof
@@ -456,23 +479,36 @@ class PtySession:
             if data:
                 owner._enqueue(data, is_input=True)
 
-    def send(self, data: abc.Buffer | str, /) -> None:
-        """Queue a copied byte buffer or UTF-8 string immediately."""
-        self._submit(data.encode() if isinstance(data, str) else wire_bytes(data))
+    async def send(self, data: abc.Buffer) -> None:
+        """Queue a copied byte buffer immediately."""
+        self._submit(wire_bytes(data))
 
-    def send_event(self, event: InputEvent, /) -> None:
+    async def send_text(self, text: str) -> None:
+        """Submit committed Unicode text as a single input operation."""
+        await self.send_event(Text(text))
+
+    async def send_event(self, event: InputEvent) -> None:
         """Encode input using the live terminal modes."""
         self._submit(event)
 
-    def send_key(self, chord: str, /) -> None:
+    async def send_key(self, chord: str) -> None:
         """Queue one named key chord."""
-        self.send_event(Key.parse(chord))
+        await self.send_event(Key.parse(chord))
 
-    def paste(self, text: str, /, *, sanitize: bool = False) -> None:
+    async def paste(
+        self,
+        text: str,
+        *,
+        sanitize: bool = False,
+        newlines: NewlineMode = "preserve",
+        allow_unbracketed_newlines: bool = False,
+    ) -> None:
         """Queue a single mode-aware paste."""
-        self.send_event(Paste(text, sanitize=sanitize))
+        await self.send_event(
+            Paste(text, sanitize, newlines, allow_unbracketed_newlines)
+        )
 
-    def send_line(self, text: str, /, *, sanitize: bool = False) -> None:
+    async def send_line(self, text: str, *, sanitize: bool = False) -> None:
         """Queue one line and its encoded Enter together."""
         self._submit(session._line(text, sanitize))
 
@@ -481,8 +517,8 @@ class PtySession:
         *,
         rows: int,
         cols: int,
-        reflow: bool | None = None,
         cell_pixels: CellPixels | types.EllipsisType | None = ...,
+        reflow: bool | None = None,
     ) -> None:
         """Update the native window and the owned terminal in order."""
         from .aio import _run_on_reader
@@ -493,7 +529,7 @@ class PtySession:
             lambda: self._owner._apply_host_resize(rows, cols, cell_pixels, reflow),
         )
 
-    async def drain(self) -> None:
+    async def drain(self, *, timeout: float | None = None) -> None:
         """Wait until the transport queue reaches its configured high-water mark."""
 
         def ready() -> bool:
@@ -508,7 +544,8 @@ class PtySession:
 
         await self._handle._wait_state(
             ready,
-            on_timeout=lambda: self._owner._drain_timeout(),
+            deadline=_deadline(timeout),
+            on_timeout=lambda: self._owner._drain_timeout(timeout),
         )
 
     async def wait_for(
@@ -523,7 +560,7 @@ class PtySession:
             condition, timeout=timeout, attach_note=attach_note
         )
 
-    async def aclose(self) -> int:
+    async def aclose(self) -> None:
         """Reap the child and close its terminal, including during cancellation."""
         from .aio import _join_owner
 
@@ -533,16 +570,16 @@ class PtySession:
                 self._closed_before_eof = not self._owner.eof
                 self._owner._notify_state()
             self._close_task = asyncio.create_task(self._finish())
-        return await _join_owner(self._close_task)
+        await _join_owner(self._close_task)
 
-    async def _finish(self) -> int:
+    async def _finish(self) -> None:
         try:
             try:
                 self._activate()
                 await self._stop_child()
             finally:
                 await self._handle.aclose()
-            return await self._handle.wait_exit()
+            await self._handle.wait_exit()
         finally:
             if self._release_terminal is not None:
                 self._release_terminal()

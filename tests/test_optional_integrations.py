@@ -200,9 +200,9 @@ def test_async_fixture_owns_input_resize_and_cancel(
                 await child.wait_for("READY", timeout=5)
                 await child.resize(rows=4, cols=22)
                 with pytest.raises(BufferError):
-                    child.send(b"x" * 9)
-                child.paste("lime")
-                child.send_key("enter")
+                    await child.send(b"x" * 9)
+                await child.paste("lime")
+                await child.send_key("enter")
                 await child.drain()
                 assert "ACK lime 22x4" in (await child.wait_for("ACK", timeout=5)).text
                 reached.set()
@@ -239,7 +239,7 @@ def test_child(vt_pty):
         async with vt_pty(argv, rows=4, cols=18, encoding='latin-1') as child:
             await child.wait_for('café', timeout=5)
             await child.resize(rows=5, cols=22)
-            child.send_line('ok')
+            await child.send_line('ok')
             await child.wait_for('reply ok', timeout=5)
             assert_screen(child.terminal, ['wrong'])
     asyncio.run(drive())
@@ -325,7 +325,7 @@ print('confirmed' if rest == b'z' * 1023 else 'incomplete', flush=True)
             write_high_water=0,
         ) as child:
             await child.wait_for("ready", timeout=30)
-            child.send(b"z" * 1024)
+            await child.send(b"z" * 1024)
             await child.wait_for("prefix z", timeout=30)
             # The peer can read the first byte before the writer accounts for it.
             # Its next write proves the queue now holds only the suffix.
@@ -346,13 +346,14 @@ print('confirmed' if rest == b'z' * 1023 else 'incomplete', flush=True)
                     report.set()
                 await asyncio.wait_for(pending, 1)
                 assert sum(accepted) == 1024
-                assert await child.aclose() == 0
+                await child.aclose()
+                assert child.returncode == 0
                 await child.drain()
             else:
                 closing = asyncio.create_task(child.aclose())
                 await asyncio.sleep(0)
                 with pytest.raises(OSError, match="closing") as refused:
-                    child.send_line("late input")
+                    await child.send_line("late input")
                 assert refused.value.errno == errno.EBADF
                 await closing
                 with pytest.raises(OSError, match="closed") as error:
@@ -396,7 +397,7 @@ def test_ungated_pty_close_reports_actual_native_write_progress(
         ) as child:
             await child.wait_for("ready", timeout=30)
             payload = b"z" * 524_288
-            child.send(payload)
+            await child.send(payload)
             pending = asyncio.create_task(child.drain())
             await asyncio.sleep(0)
             await child.aclose()

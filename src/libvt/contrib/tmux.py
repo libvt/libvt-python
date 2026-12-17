@@ -14,7 +14,8 @@ from ..config import _count
 if t.TYPE_CHECKING:
     from ._tmux_client import ControlClient, PaneControl, PaneObserver, connect
     from ._tmux_profile import PROFILE, parse_version, profile
-    from .tmux_capture import PaneCapture, decode_capture
+    from ._tmux_server import TmuxServer
+    from .tmux_capture import PaneCapture, SavedPrimaryCapture, decode_capture
     from .tmux_commands import (
         CaptureCommand,
         WindowCapture,
@@ -35,6 +36,8 @@ __all__ = [
     "PaneCapture",
     "PaneControl",
     "PaneObserver",
+    "SavedPrimaryCapture",
+    "TmuxServer",
     "WindowCapture",
     "capture_pane",
     "capture_window",
@@ -57,6 +60,8 @@ _exports = {
     "PaneCapture": "tmux_capture",
     "PaneControl": "_tmux_client",
     "PaneObserver": "_tmux_client",
+    "SavedPrimaryCapture": "tmux_capture",
+    "TmuxServer": "_tmux_server",
     "WindowCapture": "tmux_commands",
     "capture_pane": "tmux_commands",
     "capture_window": "tmux_commands",

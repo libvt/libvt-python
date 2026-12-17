@@ -1164,7 +1164,7 @@ for stage in ("next", "large", "clear"):
             assert "start:3,18,144,48:" in frame.logical_text
             for stage, pixels, native, reply in cases:
                 await child.resize(rows=4, cols=32, cell_pixels=pixels)
-                child.send(b"!")
+                await child.send(b"!")
                 frame = await child.wait_for(expected(stage, native, reply))
                 assert frame.cell_pixels == pixels
             assert await child.process.wait() == 0
@@ -2245,13 +2245,13 @@ def test_a_pty_releases_clipboard_requests_it_cannot_deliver(
                 assert buffered == ()
             else:
                 assert buffered == (events.TitleChanged(expected, "window"),)
-            child.send(b"x")
+            await child.send(b"x")
             await child.wait_for("NEXT", timeout=3)
             (request,) = child.terminal.drain_events()
             assert isinstance(request, events.ClipboardRead)
             assert request.selection == "c"
             request.decline()
-            child.send(b"y")
+            await child.send(b"y")
             assert await child.process.wait() == 0
 
     asyncio.run(check())

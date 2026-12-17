@@ -48,7 +48,6 @@ __all__ = [
     "PtySession",
     "PtyTerminal",
     "Reader",
-    "ReplyWriter",
     "TtyMode",
     "Writer",
     "attach",
@@ -56,9 +55,6 @@ __all__ = [
     "run",
     "spawn",
 ]
-
-
-ReplyWriter = Writer
 
 
 class AsyncObserver:
@@ -530,6 +526,14 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
         """Release the private child and channel resources."""
         await _join_owner(asyncio.create_task(asyncio.to_thread(self._process.close)))
 
+    async def __aenter__(self) -> t.Self:
+        """Enter this asynchronous process context."""
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        """Exit this asynchronous process context and close resources."""
+        await self.aclose()
+
 
 class _Attached(AsyncRows):
     def __init__(
@@ -644,19 +648,20 @@ class AsyncReadSession(_AsyncHandle):
         )
         self._close_task = asyncio.create_task(self._finish_channels())
 
-    async def apply_geometry(
+    async def resize(
         self,
         *,
         rows: int,
         cols: int,
         cell_pixels: CellPixels | types.EllipsisType | None = ...,
+        reflow: bool | None = None,
     ) -> None:
         """Order an externally confirmed geometry change against the stream."""
         with self._owner._cv:
             self._owner._host_update(
                 "resize",
                 lambda: self._owner._term.resize(
-                    rows=rows, cols=cols, cell_pixels=cell_pixels
+                    rows=rows, cols=cols, cell_pixels=cell_pixels, reflow=reflow
                 ),
             )
 
@@ -740,6 +745,14 @@ class AsyncReadSession(_AsyncHandle):
         if self._owner._failure and not self._failure_reported:
             self._failure_reported = True
             raise self._owner._failure
+
+    async def __aenter__(self) -> t.Self:
+        """Enter this attached stream context."""
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        """Exit this attached stream context and close resources."""
+        await self.aclose()
 
 
 class AsyncWriteSession(AsyncReadSession, _AsyncInput):

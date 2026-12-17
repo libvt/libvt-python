@@ -16,6 +16,7 @@ from .tmux_capture import (
     CaptureData,
     MetadataValue,
     PaneCapture,
+    SavedPrimaryCapture,
     _lines,
     decode_capture,
     parse_version,
@@ -258,6 +259,7 @@ def _pane_plan(
             (key, b"\n".join(records[prefix + key]).decode("utf-8", "replace"))
             for key in ("cwd", "title")
         )
+        saved = records.get(prefix + "saved") if before["alternate_on"] == "1" else None
         return decode_capture(
             records[prefix + "active"],
             metadata=before,
@@ -266,11 +268,15 @@ def _pane_plan(
             trim_trailing=trimmed,
             untrimmed_capture=records.get(prefix + "active_untrimmed"),
             joined_capture=records.get(prefix + "active_joined"),
-            saved_primary_capture=records.get(prefix + "saved")
-            if before["alternate_on"] == "1"
-            else None,
-            saved_primary_untrimmed_capture=records.get(prefix + "saved_untrimmed"),
-            saved_primary_joined_capture=records.get(prefix + "saved_joined"),
+            saved_primary=(
+                SavedPrimaryCapture(
+                    capture=saved,
+                    untrimmed=records.get(prefix + "saved_untrimmed"),
+                    joined=records.get(prefix + "saved_joined"),
+                )
+                if saved is not None
+                else None
+            ),
             tmux_version=version,
             profile=profile(version),
             history_lines=history,
