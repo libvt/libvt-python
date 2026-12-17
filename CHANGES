@@ -8,6 +8,24 @@ _Notes on the upcoming release will go here._
 
 ### Features and breaking changes
 
+#### Tightened literal types, unified `RGB`/`Span`, and module exports (#273)
+
+- Unified {class}`~libvt.config.RGB` and {class}`~libvt.style.RGB` onto one
+  validated `NamedTuple` (rejecting `bool` channels), returned `RGB` instances
+  from {class}`~libvt.config.Theme`, and added custom initialization on
+  {class}`~libvt.style.Style` so plain 3-tuple colors remain accepted.
+- Added {meth}`~libvt.config.Theme.replace` (with `palette_overrides=`) and
+  {meth}`~libvt.config.Profile.replace`, and documented how
+  {attr}`~libvt.config.Policy.allow_color_queries` composes with
+  {attr}`~libvt.config.QueryBehavior.color_queries`.
+- Consolidated `CellSpan` into {class}`~libvt.frame.Span` on
+  {meth}`~libvt.frame.Region.find_cells`, tightened stringly-typed attributes to
+  named `Literal` aliases (`KeyAction`, `KeyModifier`, `MouseAction`,
+  `MouseButton`, `CellRole`, `CursorShape`, `BufferKind`, `GraphicsProtocol`,
+  and `ColorMode`), and declared `__all__` on every public module.
+- Removed the `libvt.accelerator` and `libvt.pytest_plugin` compatibility shims
+  in favor of {mod}`libvt.contrib.accelerator` and {mod}`libvt.contrib.pytest`.
+
 #### Ergonomic polish, geometry helpers, and typed accelerator status (#271)
 
 - Added {attr}`~libvt.contrib.accelerator.ImplementationStatus.resolved`,
