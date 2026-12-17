@@ -178,6 +178,36 @@ async def _join_owner[T](task: asyncio.Task[T]) -> T:
     return result
 
 
+async def _run_on_reader(
+    process: session.Process,
+    apply: abc.Callable[[], None],
+) -> None:
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[None] = loop.create_future()
+
+    def finish(completed: session._HostCall) -> None:
+        if done.done():
+            return
+        if completed.error is not None:
+            done.set_exception(completed.error)
+        else:
+            done.set_result(None)
+
+    def wake(completed: session._HostCall) -> None:
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(finish, completed)
+
+    call = process._submit_host_call(apply, on_done=wake)
+    if call is None:
+        return
+    try:
+        await done
+    except asyncio.CancelledError:
+        if not done.done():
+            done.cancel()
+        raise
+
+
 class _AsyncHandle:
     def __init__(self, owner: session.Session) -> None:
         self._owner = owner
@@ -256,22 +286,66 @@ class _AsyncHandle:
                     return final
                 raise
 
+    async def _wait_state(
+        self,
+        ready: abc.Callable[[], bool],
+        *,
+        deadline: float | None = None,
+        on_timeout: abc.Callable[[], Exception],
+    ) -> None:
+        with self._owner._cv:
+            if ready():
+                return
+            loop = asyncio.get_running_loop()
+            changed = asyncio.Event()
+
+            def wake() -> None:
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(changed.set)
+
+            self._owner._state_wakes.add(wake)
+        try:
+            while True:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise on_timeout()
+                try:
+                    await asyncio.wait_for(changed.wait(), timeout=remaining)
+                except TimeoutError as exc:
+                    with self._owner._cv:
+                        if ready():
+                            return
+                    raise on_timeout() from exc
+                changed.clear()
+                with self._owner._cv:
+                    if ready():
+                        return
+        finally:
+            with self._owner._cv:
+                self._owner._state_wakes.discard(wake)
+
     async def wait_closed(self, *, timeout: float | None = None) -> session.Capture:
         """Wait for final capture under the backend's completion policy."""
         deadline = _deadline(timeout)
-        while True:
-            with self._owner._cv:
-                ready = self._owner._closed_ready()
-            if ready:
-                try:
-                    return self._owner.wait_closed(timeout=0)
-                except WaitTimeout:
-                    # A completed pump may still be returning from the kernel.
-                    pass
-            if deadline is not None and time.monotonic() >= deadline:
-                msg = "close"
-                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
-            await asyncio.sleep(0.002)
+        await self._wait_state(
+            self._owner._closed_ready,
+            deadline=deadline,
+            on_timeout=lambda: WaitTimeout(
+                "close", self.frame, self.capture(), timeout=timeout
+            ),
+        )
+        if isinstance(self._owner, session.Process):
+            remaining = (
+                None if deadline is None else max(0.0, deadline - time.monotonic())
+            )
+            try:
+                return await asyncio.to_thread(
+                    self._owner.wait_closed, timeout=remaining
+                )
+            except WaitTimeout as error:
+                error._set_timeout(timeout)
+                raise
+        return self._owner.wait_closed(timeout=0)
 
     async def wait_eof(self, *, timeout: float | None = None) -> Frame:
         """Await actual peer EOF and return the final publication."""
@@ -280,12 +354,13 @@ class _AsyncHandle:
             and Feature.NATURAL_EOF not in self._owner.backend.features
         ):
             return self._owner.wait_eof(timeout=0)
-        end = _deadline(timeout)
-        while self._owner._reason == "open":
-            if end is not None and time.monotonic() >= end:
-                msg = "eof"
-                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
-            await asyncio.sleep(0.002)
+        await self._wait_state(
+            lambda: self._owner._reason != "open",
+            deadline=_deadline(timeout),
+            on_timeout=lambda: WaitTimeout(
+                "eof", self.frame, self.capture(), timeout=timeout
+            ),
+        )
         return self._owner.wait_eof(timeout=0)
 
 
@@ -360,35 +435,39 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
     ) -> None:
         p = self._process
         async with self._writers:
-            while True:
-                with p._cv:
-                    if deadline is not None and time.monotonic() >= deadline:
-                        raise p._drain_timeout()
-                    p._check_write()
-                    data = p._admit(operation, p._queued)
-                    if data is not None:
-                        if data:
-                            p._enqueue(data, is_input=True)
-                        return
-                await asyncio.sleep(0.002)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise p._drain_timeout()
+
+            def try_submit() -> bool:
+                p._check_write()
+                data = p._admit(operation, p._queued)
+                if data is None:
+                    return False
+                if data:
+                    p._enqueue(data, is_input=True)
+                return True
+
+            await self._wait_state(
+                try_submit,
+                deadline=deadline,
+                on_timeout=p._drain_timeout,
+            )
 
     async def drain(self, *, timeout: float | None = None) -> None:
         """Await transport acceptance of queued input and replies."""
         p = self._process
         with p._cv:
             target = p._admitted
-        end = _deadline(timeout)
-        while True:
-            with p._cv:
-                if p._drained(target):
-                    return
-                if end is not None and time.monotonic() >= end:
-                    raise p._drain_timeout(timeout)
-            await asyncio.sleep(0.002)
+        await self._wait_state(
+            lambda: p._drained(target),
+            deadline=_deadline(timeout),
+            on_timeout=lambda: p._drain_timeout(timeout),
+        )
 
     async def set_theme(self, theme: Theme) -> None:
         """Await the native reader's ordered theme change without blocking the loop."""
-        await asyncio.to_thread(self._process.set_theme, theme)
+        update = session.Session.set_theme
+        await _run_on_reader(self._process, lambda: update(self._process, theme))
 
     async def resize(
         self,
@@ -396,25 +475,25 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
         rows: int,
         cols: int,
         cell_pixels: CellPixels | types.EllipsisType | None = ...,
+        reflow: bool | None = None,
     ) -> None:
         """Apply and publish a host-requested native size."""
-        await asyncio.to_thread(
-            self._process.resize, rows=rows, cols=cols, cell_pixels=cell_pixels
+        await _run_on_reader(
+            self._process,
+            lambda: self._process._apply_host_resize(rows, cols, cell_pixels, reflow),
         )
 
     async def wait_exit(self, *, timeout: float | None = None) -> int:
         """Await direct-child status independently of output EOF."""
-        end = _deadline(timeout)
-        while True:
-            with self._process._cv:
-                if self._process._exit_notified or self._process._child_error:
-                    return self._process.wait_exit(timeout=0)
-                if end is not None and time.monotonic() >= end:
-                    phase = "exit"
-                    raise WaitTimeout(
-                        phase, self.frame, self.capture(), timeout=timeout
-                    )
-            await asyncio.sleep(0.002)
+        p = self._process
+        await self._wait_state(
+            lambda: p._exit_notified or p._child_error is not None,
+            deadline=_deadline(timeout),
+            on_timeout=lambda: WaitTimeout(
+                "exit", self.frame, self.capture(), timeout=timeout
+            ),
+        )
+        return p.wait_exit(timeout=0)
 
     async def terminate(self) -> None:
         """Request native termination of the direct child."""
@@ -512,8 +591,10 @@ class _Attached(AsyncRows):
                     while transfer.offset < len(data):
                         transfer.offer(self.writer)
                         await self.writer.drain()
-                        self.bytes -= transfer.accepted
-                        self.written += transfer.accepted
+                        with self._cv:
+                            self.bytes -= transfer.accepted
+                            self.written += transfer.accepted
+                            self._notify_state()
                         if not transfer.accepted:
                             await asyncio.sleep(0)
                 finally:
@@ -582,6 +663,7 @@ class AsyncReadSession(_AsyncHandle):
             self._owner._closed = True
             if self._owner._reason == "open":
                 self._owner._end(False, "closed")
+            self._owner._notify_state()
         if self._own:
             assert self._stream.writer is not None
             try:
@@ -626,7 +708,7 @@ class AsyncReadSession(_AsyncHandle):
         if not self._owner._closed:
             with self._owner._cv:
                 self._owner._closed = True
-                self._owner._cv.notify_all()
+                self._owner._notify_state()
             if not self._stream._consuming:
                 self._read_task.cancel()
             if self._write_task:
@@ -642,33 +724,44 @@ class AsyncWriteSession(AsyncReadSession, _AsyncInput):
 
     async def _submit(self, operation: session._Submission) -> None:
         async with self._stream.admission:
-            while True:
+
+            def try_submit() -> bool:
                 if self._stream._failure:
                     raise self._stream._failure
                 if self._stream._closed or self.eof:
                     msg = "stream closed"
                     raise ClosedSession(msg)
                 data = self._stream._admit(operation, self._stream.bytes)
-                if data is not None:
-                    if data:
-                        self._stream._enqueue(data)
-                    return
-                await asyncio.sleep(0.002)
+                if data is None:
+                    return False
+                if data:
+                    self._stream._enqueue(data)
+                return True
+
+            await self._wait_state(
+                try_submit,
+                on_timeout=lambda: WaitTimeout("write", self.frame, self.capture()),
+            )
 
     async def drain(self, *, timeout: float | None = None) -> None:
         """Await acceptance of previously admitted stream writes."""
-        end = _deadline(timeout)
         target = self._stream.admitted
-        while self._stream.written < target:
+
+        def ready() -> bool:
             if self._stream._failure:
                 raise self._stream._failure
             if self._stream._closed:
                 msg = "stream closed"
                 raise ClosedSession(msg)
-            if end is not None and time.monotonic() >= end:
-                msg = "drain"
-                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
-            await asyncio.sleep(0.002)
+            return self._stream.written >= target
+
+        await self._wait_state(
+            ready,
+            deadline=_deadline(timeout),
+            on_timeout=lambda: WaitTimeout(
+                "drain", self.frame, self.capture(), timeout=timeout
+            ),
+        )
 
 
 @t.overload

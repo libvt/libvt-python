@@ -476,7 +476,7 @@ class PtySession:
         """Queue one line and its encoded Enter together."""
         self._submit(session._line(text, sanitize))
 
-    def resize(
+    async def resize(
         self,
         *,
         rows: int,
@@ -485,24 +485,31 @@ class PtySession:
         cell_pixels: CellPixels | types.EllipsisType | None = ...,
     ) -> None:
         """Update the native window and the owned terminal in order."""
+        from .aio import _run_on_reader
+
         self.start()
-        self._owner.resize(rows=rows, cols=cols, reflow=reflow, cell_pixels=cell_pixels)
+        await _run_on_reader(
+            self._owner,
+            lambda: self._owner._apply_host_resize(rows, cols, cell_pixels, reflow),
+        )
 
     async def drain(self) -> None:
         """Wait until the transport queue reaches its configured high-water mark."""
-        while True:
-            with self._owner._cv:
-                if self._closing or self._owner._closed:
-                    if self._owner._written >= self._owner._admitted:
-                        return
-                    if self._owner._closed and not self._owner._releasing:
-                        msg = "PTY session closed before queued writes finished"
-                        raise OSError(errno.ECANCELED, msg)
-                elif self._owner._drained(
-                    self._owner._admitted - self.write_high_water
-                ):
-                    return
-            await asyncio.sleep(0.002)
+
+        def ready() -> bool:
+            if self._closing or self._owner._closed:
+                if self._owner._written >= self._owner._admitted:
+                    return True
+                if self._owner._closed and not self._owner._releasing:
+                    msg = "PTY session closed before queued writes finished"
+                    raise OSError(errno.ECANCELED, msg)
+                return False
+            return self._owner._drained(self._owner._admitted - self.write_high_water)
+
+        await self._handle._wait_state(
+            ready,
+            on_timeout=lambda: self._owner._drain_timeout(),
+        )
 
     async def wait_for(
         self,
@@ -524,6 +531,7 @@ class PtySession:
             with self._owner._cv:
                 self._closing = True
                 self._closed_before_eof = not self._owner.eof
+                self._owner._notify_state()
             self._close_task = asyncio.create_task(self._finish())
         return await _join_owner(self._close_task)
 

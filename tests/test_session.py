@@ -1163,7 +1163,7 @@ for stage in ("next", "large", "clear"):
             frame = await child.wait_for("start:", timeout=4)
             assert "start:3,18,144,48:" in frame.logical_text
             for stage, pixels, native, reply in cases:
-                child.resize(rows=4, cols=32, cell_pixels=pixels)
+                await child.resize(rows=4, cols=32, cell_pixels=pixels)
                 child.send(b"!")
                 frame = await child.wait_for(expected(stage, native, reply))
                 assert frame.cell_pixels == pixels

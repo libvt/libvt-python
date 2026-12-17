@@ -272,7 +272,7 @@ async def test_pty_session_paste_stays_whole() -> None:
         write_high_water=0,
     ) as pty_session:
         with pytest.raises(ValueError, match="native range"):
-            pty_session.resize(rows=70_000, cols=50)
+            await pty_session.resize(rows=70_000, cols=50)
         with pytest.raises(TypeError):
             t.cast("t.Any", pty_session).send(12345)
         await pty_session.wait_for("READY", timeout=5)
@@ -422,3 +422,68 @@ def test_pty_terminal_committed_warns_and_matches_frame() -> None:
             assert aliased is session.terminal.frame
 
     asyncio.run(check())
+
+
+@_POSIX_ONLY
+def test_pty_resize_does_not_block_loop_while_waiter_is_active() -> None:
+    """Async resize completes while synchronized bursts and loop timers advance."""
+    child_code = (
+        "import os, sys, time\n"
+        "for i in range(30):\n"
+        "    sys.stdout.write(f'\\x1b[?2026hFRAME-{i}\\x1b[?2026l\\n')\n"
+        "    sys.stdout.flush()\n"
+        "    time.sleep(0.002)\n"
+        "sys.stdin.read(1)\n"
+        "print('RESIZED', *os.get_terminal_size(), flush=True)\n"
+    )
+
+    async def exercise() -> None:
+        ticks = 0
+        running = True
+
+        async def tick() -> None:
+            nonlocal ticks
+            while running:
+                ticks += 1
+                await asyncio.sleep(0.005)
+
+        ticker = asyncio.create_task(tick())
+        try:
+            async with open_pty(
+                [sys.executable, "-u", "-c", child_code], rows=4, cols=24
+            ) as pty_session:
+                waiter = asyncio.create_task(pty_session.wait_for("FRAME-5", timeout=5))
+                await waiter
+                before_ticks = ticks
+                await pty_session.resize(rows=10, cols=50)
+                assert pty_session.frame.size == (10, 50)
+                assert ticks >= before_ticks
+                pty_session.send_line("")
+                final = await pty_session.wait_for("RESIZED 50 10", timeout=5)
+                assert "RESIZED 50 10" in final.text
+        finally:
+            running = False
+            await ticker
+
+    asyncio.run(exercise())
+
+
+def test_output_only_process_skips_writer_thread_until_input() -> None:
+    """Process defers creating its writer thread until input or replies are queued."""
+    import libvt as vt
+
+    with vt.spawn(
+        [sys.executable, "-u", "-c", "print('OUTPUT_ONLY')"], rows=2, cols=20
+    ) as child:
+        child.wait_for("OUTPUT_ONLY", timeout=5)
+        child.wait_closed(timeout=5)
+        assert not child._writer_started and child._writer.ident is None
+
+    with vt.spawn(
+        [sys.executable, "-u", "-c", "print('ECHO:' + input())"], rows=2, cols=20
+    ) as interactive:
+        interactive.send_line("ping")
+        interactive.wait_for("ECHO:ping", timeout=5)
+        interactive.wait_closed(timeout=5)
+        assert interactive._writer_started and interactive._writer.ident is not None
+        assert not interactive._writer.is_alive()

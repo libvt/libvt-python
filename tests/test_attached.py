@@ -785,7 +785,13 @@ def test_full_queue_yields_before_retry(
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            asyncio.get_running_loop().call_soon(drained.set)
+            loop = asyncio.get_running_loop()
+
+            def complete_drain() -> None:
+                drained.set()
+                self._notify_state()
+
+            loop.call_soon(complete_drain)
             queued = self._input_limit
         else:
             assert drained.is_set(), "retried before the transport got a turn"
@@ -1412,5 +1418,78 @@ def test_read_only_child_pipe_observes_queries_and_negotiated_resize() -> None:
                 with contextlib.suppress(ProcessLookupError):
                     child.kill()
                 await child.wait()
+
+    asyncio.run(exercise())
+
+
+def test_preloaded_reader_yields_cooperatively_before_eof() -> None:
+    """A preloaded reader yields to callbacks and honors wait_eof timeouts."""
+    from libvt.errors import WaitTimeout
+
+    async def exercise_turns() -> None:
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"A" * 262_144)
+        reader.feed_eof()
+        turns: list[bool] = []
+        async with aio.attach(reader, rows=4, cols=40) as stream:
+            asyncio.get_running_loop().call_soon(lambda: turns.append(stream.eof))
+            await stream.wait_eof(timeout=5)
+        assert turns == [False]
+
+    async def exercise_timeout() -> None:
+        class BurstReader:
+            def __init__(self, chunks: int) -> None:
+                self.remaining = chunks
+
+            async def read(self, n: int) -> bytes:
+                if self.remaining <= 0:
+                    return b""
+                self.remaining -= 1
+                return b"A" * min(n, 65_536)
+
+        async with aio.attach(BurstReader(512), rows=4, cols=40) as stream:
+            with pytest.raises(WaitTimeout):
+                await stream.wait_eof(timeout=0.005)
+
+    asyncio.run(exercise_turns())
+    asyncio.run(exercise_timeout())
+
+
+def test_attached_writer_backpressure_wakes_without_polling() -> None:
+    """A full AsyncWriteSession queue resumes promptly when the writer drains."""
+    from libvt import session as vt_session
+
+    async def exercise() -> None:
+        gate = asyncio.Event()
+
+        class GatedWriter:
+            def __init__(self) -> None:
+                self.received = bytearray()
+
+            def write(self, data: bytes) -> int:
+                self.received.extend(data)
+                return len(data)
+
+            async def drain(self) -> None:
+                await gate.wait()
+
+            def close(self) -> None:
+                pass
+
+            async def wait_closed(self) -> None:
+                pass
+
+        writer = GatedWriter()
+        reader = asyncio.StreamReader()
+        async with aio.attach(reader, writer) as stream:
+            full = b"x" * vt_session._MAX_PENDING_INPUT
+            await stream.send(full)
+            blocked = asyncio.create_task(stream.send(b"tail"))
+            await asyncio.sleep(0)
+            assert not blocked.done()
+            gate.set()
+            await asyncio.wait_for(blocked, 1)
+            await asyncio.wait_for(stream.drain(timeout=1), 1)
+            assert bytes(writer.received) == full + b"tail"
 
     asyncio.run(exercise())

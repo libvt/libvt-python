@@ -157,7 +157,7 @@ os.write(1, f'\\r\\nACK {reply.hex()} {size.columns}x{size.lines}'.encode())
                 slave = -1
                 frame = await handle.wait_for("XREADY", timeout=30)
                 assert frame[0, 0].style.fg == 2 and Bell() in events
-                handle.resize(rows=6, cols=38)
+                await handle.resize(rows=6, cols=38)
                 handle.send(b"!")
                 await handle.drain()
                 assert await proc.wait() == 0
