@@ -410,3 +410,31 @@ def test_installed_readme_and_pytest_plugins(tmp_path: pathlib.Path) -> None:
         assert bundled_check.returncode == 0, (
             bundled_check.stdout + bundled_check.stderr
         )
+
+
+def test_compact_reprs_xtversion_dir_and_buffer_hint() -> None:
+    """Default configs keep compact reprs, XTVERSION matches version, dir is clean."""
+    import libvt
+    from libvt.config import Config, Identity, Theme
+
+    default_theme = Theme()
+    default_config = Config()
+    assert repr(default_theme) == "Theme()"
+    assert repr(default_config) == "Config()"
+    custom_palette = [(1, 2, 3), *default_theme.palette[1:]]
+    custom_theme = Theme(foreground=(10, 20, 30), palette=custom_palette)
+    assert "foreground=(10, 20, 30)" in repr(custom_theme)
+    assert "palette=<1 custom>" in repr(custom_theme)
+    assert "scrollback=100" in repr(Config(scrollback=100))
+    assert Identity().version_reply == f"libvt {libvt.__version__}"
+
+    names = set(dir(libvt))
+    assert set(libvt.__all__) <= names
+    assert "aio" in names and "testing" in names
+    assert not {"_buffers", "annotations", "importlib", "t"} & names
+
+    term = libvt.Terminal(rows=1, cols=4)
+    term.feed(b"\x1b[>q")
+    assert term.take_replies() == f"\x1bP>|libvt {libvt.__version__}\x1b\\".encode()
+    with pytest.raises(TypeError, match=r"expected a bytes-like Buffer.*feed_text"):
+        term.feed("hello")  # ty: ignore[invalid-argument-type]

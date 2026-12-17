@@ -42,6 +42,19 @@ measurement.
 (None, (9, 17))
 ```
 
+% example-for: frames/pixelposition
+
+Pass cell-grid pixel coordinates as {py:class}`~libvt.frame.PixelPosition` when
+encoding mouse events.
+
+```{doctest}
+>>> from libvt.frame import PixelPosition
+>>> from libvt.input import Mouse
+>>> event = Mouse("press", (1, 2), "left", pixels=PixelPosition(10, 20))
+>>> event.pixels == (10, 20)
+True
+```
+
 % example-for: frames/cellspan
 
 Use {py:meth}`~libvt.frame.Region.find_cells` to turn a literal hit into

@@ -9,7 +9,7 @@ def wire_bytes(data: abc.Buffer, /) -> bytes:
     """Release writable and strided exports before handing bytes to a consumer."""
     if isinstance(data, str):
         msg = (
-            "wire_bytes expects bytes-like Buffer, not str; "
+            "expected a bytes-like Buffer, not str; "
             "use feed_text(), send_text(), or send_line()"
         )
         raise TypeError(msg)

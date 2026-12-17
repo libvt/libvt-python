@@ -102,6 +102,7 @@ def test_root_exports_and_lazy_import_are_unchanged() -> None:
             import libvt
             from libvt.contrib import accelerator
             status = accelerator.status()
+            counters = accelerator.counters()
             print(json.dumps({
                 "exports": sorted(libvt.__all__),
                 "loaded": sorted(
@@ -113,16 +114,34 @@ def test_root_exports_and_lazy_import_are_unchanged() -> None:
                     }
                     & set(sys.modules)
                 ),
-                "status": [status.requested, status.active, status.reason],
-                "counters": accelerator.counters(),
+                "status": [
+                    status.requested,
+                    status.active,
+                    status.reason,
+                    status.resolved,
+                ],
+                "counters_active": counters.active,
             }))
             """
         )
     )
     assert out["exports"] == sorted(ROOT_EXPORTS)
     assert out["loaded"] == []
-    assert out["status"] == ["auto", False, "not yet resolved"]
-    assert out["counters"] == {}
+    assert out["status"] == ["auto", False, "not yet resolved", False]
+    assert out["counters_active"] is False
+
+    env_out = report(
+        run_child(
+            """
+            import json
+            from libvt.contrib import accelerator
+            status = accelerator.status()
+            print(json.dumps([status.requested, status.active, status.resolved]))
+            """,
+            implementation="python",
+        )
+    )
+    assert env_out == ["python", False, False]
 
 
 @needs_engine
@@ -151,9 +170,11 @@ def test_a_plain_terminal_enters_the_engine_without_any_selection() -> None:
             print(json.dumps({
                 "active": status.active,
                 "requested": status.requested,
+                "resolved": status.resolved,
                 "library": status.library,
-                "calls": counters["native_calls"],
-                "applied": counters["bytes_applied"],
+                "counters_active": counters.active,
+                "calls": counters.native_calls,
+                "applied": counters.bytes_applied,
                 "attached": native._eng is not None,
                 "pure_attached": pure._eng is not None,
                 "same": native.frame.lines == pure.frame.lines
@@ -164,6 +185,8 @@ def test_a_plain_terminal_enters_the_engine_without_any_selection() -> None:
     )
     assert out["active"] is True
     assert out["requested"] == "auto"
+    assert out["resolved"] is True
+    assert out["counters_active"] is True
     assert str(out["library"]).endswith(".so") or str(out["library"]).endswith(".pyd")
     assert out["attached"] is True
     assert out["pure_attached"] is False
@@ -188,8 +211,13 @@ def test_python_mode_never_loads_the_engine() -> None:
                     {"libvt_native", "libvt._vtengine", "libvt.contrib._native_engine"}
                     & set(sys.modules)
                 ),
-                "status": [status.requested, status.active, status.reason],
-                "counters": accelerator.counters(),
+                "status": [
+                    status.requested,
+                    status.active,
+                    status.reason,
+                    status.resolved,
+                ],
+                "counters_active": accelerator.counters().active,
                 "engine": term._eng is not None,
             }))
             """,
@@ -197,8 +225,8 @@ def test_python_mode_never_loads_the_engine() -> None:
         )
     )
     assert out["loaded"] == []
-    assert out["status"] == ["python", False, "LIBVT_IMPLEMENTATION=python"]
-    assert out["counters"] == {}
+    assert out["status"] == ["python", False, "LIBVT_IMPLEMENTATION=python", True]
+    assert out["counters_active"] is False
     assert out["engine"] is False
 
 
@@ -225,7 +253,7 @@ def test_a_checkpoint_can_construct_the_first_terminal(tmp_path: Path) -> None:
             "requested": status.requested,
             "active": status.active,
             "line": term.frame.lines[0],
-            "bytes": accelerator.counters().get("bytes_applied", 0),
+            "bytes": accelerator.counters().bytes_applied,
         }}))
     """
     out = report(run_child(code, implementation=implementation))
@@ -401,7 +429,7 @@ def test_auto_falls_back_silently_and_native_raises(kind: str, tmp_path: Path) -
             "active": status.active,
             "reason": status.reason,
             "requested": status.requested,
-            "counters": accelerator.counters(),
+            "counters_active": accelerator.counters().active,
         }))
     """
     auto = report(run_child(code, stub=stub, blocked=stub is None))
@@ -409,7 +437,7 @@ def test_auto_falls_back_silently_and_native_raises(kind: str, tmp_path: Path) -
     assert auto["lines"][0].startswith("hi there")
     assert auto["active"] is False
     assert expected in str(auto["reason"])
-    assert auto["counters"] == {}
+    assert auto["counters_active"] is False
     strict = report(
         run_child(code, implementation="native", stub=stub, blocked=stub is None)
     )
@@ -460,7 +488,7 @@ def test_select_none_pins_one_terminal_while_another_keeps_the_engine() -> None:
             b.feed(b"x" * 100 + b"\\r\\n" * 9)
             pinned = (a._eng is not None, b._eng is not None, a._native is None)
             c = libvt.Terminal(rows=6, cols=40)
-            accelerator.select(c, None)  # the default scanner mode restores too
+            accelerator.select(c, None)  # passing None restores Python too
             c.feed(b"y")
             default_scanner = c._eng is None and c._native is None
             library = accelerator.status().library

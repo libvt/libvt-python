@@ -43,6 +43,13 @@ class CellPixels(t.NamedTuple):
     height: int
 
 
+class PixelPosition(t.NamedTuple):
+    """Pixel offset from the top-left corner of the cell grid."""
+
+    x: int
+    y: int
+
+
 class Rect(t.NamedTuple):
     """A display rectangle with a cell origin and row and column extents."""
 
@@ -214,6 +221,9 @@ class Row:
     def __getitem__(self, index: int | slice) -> Cell | Row:
         """Read a cell or crop to a half-open display-column interval."""
         if isinstance(index, int):
+            if not -len(self.cells) <= index < len(self.cells):
+                msg = f"col index {index} out of range for size {len(self.cells)}"
+                raise IndexError(msg)
             return self.cells[index]
         start, stop, step = index.indices(len(self.cells))
         if step != 1:
@@ -614,9 +624,15 @@ class Region(_Backed):
     ) -> Row | Cell | Region:
         """Read a row, cell, row slice or rectangular region."""
         if isinstance(key, int):
+            if not -self.rows <= key < self.rows:
+                msg = f"row index {key} out of range for size {self.rows}"
+                raise IndexError(msg)
             return self.grid[key]
         r, c = (key, slice(None)) if isinstance(key, slice) else key
         if isinstance(r, int):
+            if not -self.rows <= r < self.rows:
+                msg = f"row index {r} out of range for size {self.rows}"
+                raise IndexError(msg)
             return self.grid[r][c]
         if isinstance(c, int):
             column = self.cols + c if c < 0 else c

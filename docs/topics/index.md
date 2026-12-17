@@ -4,7 +4,7 @@
 
 The {doc}`object diagrams <object-graph>` trace terminal ownership, display
 publication and the optional adapters. {doc}`Optional integrations <integrations>`
-lists the extras for Syrupy, pytest, native acceleration and tmux.
+lists the extras for Syrupy and pytest along with native and tmux integrations.
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3

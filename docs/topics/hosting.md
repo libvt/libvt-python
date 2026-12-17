@@ -41,7 +41,7 @@ Catch short-lived output or inspect a timeout.
 :link: integrations
 :link-type: doc
 
-Install extras for Syrupy, pytest, native acceleration and tmux.
+Install extras for Syrupy and pytest, or use bundled native acceleration and tmux.
 :::
 
 ::::

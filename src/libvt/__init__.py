@@ -58,7 +58,7 @@ __all__ = [
 ]
 
 
-_submodules = {
+_submodules = (
     "aio",
     "backends",
     "errors",
@@ -68,12 +68,12 @@ _submodules = {
     "profiles",
     "style",
     "testing",
-}
+)
 
 
 def __dir__() -> list[str]:
     """List lazy names without importing their modules."""
-    return sorted(globals().keys() | _exports.keys() | _submodules)
+    return sorted(set(__all__) | set(_submodules))
 
 
 def __getattr__(name: str) -> object:

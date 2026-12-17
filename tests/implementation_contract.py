@@ -316,7 +316,15 @@ def observe(
 
 
 def _engine_state(accelerator: t.Any) -> dict[str, t.Any]:
-    return t.cast("dict[str, t.Any]", accelerator.counters())
+    import dataclasses
+
+    counts = accelerator.counters()
+    if not counts.active:
+        return {}
+    state = dataclasses.asdict(counts)
+    handles = state.pop("handles", {})
+    state.update({f"runs_handle_{k}": v for k, v in handles.items()})
+    return state
 
 
 def _moved(before: dict[str, t.Any], after: dict[str, t.Any]) -> dict[str, t.Any]:

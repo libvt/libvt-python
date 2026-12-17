@@ -286,14 +286,18 @@ class Publications:
         max_bytes: int = 8_388_608,
         _coalesce: bool = False,
     ) -> Observer:
-        """Atomically acquire the current publication and register a reader."""
+        """Atomically acquire the current publication and register a reader.
+
+        Raises ``RuntimeError`` when called before an initial frame is
+        published.
+        """
         capacity = _count(capacity, "capacity", positive=True)
         max_bytes = _count(max_bytes, "max_bytes", positive=True)
         with self.condition:
             initial = self._latest if source is None else source.frame
             if initial is None:
                 msg = "publish an initial frame before subscribing"
-                raise StopIteration(msg)
+                raise RuntimeError(msg)
             watcher = Observer(
                 self, self.remember(initial), capacity, max_bytes, coalesce=_coalesce
             )
@@ -721,7 +725,11 @@ class View:
         return result
 
     def scroll(self, rows: int) -> None:
-        """Move toward older retained rows when the distance is positive."""
+        """Scroll the view vertically across retained output.
+
+        Positive ``rows`` move up into older scrollback history; negative
+        ``rows`` move down toward the live viewport.
+        """
         f = self.source.frame
         retained = f.history + f.grid
         first = self._project(f).grid[0].identity
@@ -742,6 +750,14 @@ class View:
                 _origin=row[col]._origin,
                 _scope=f.revision._scope,
             )
+
+    def scroll_up(self, rows: int) -> None:
+        """Move ``rows`` older lines into view."""
+        self.scroll(_count(rows, "rows"))
+
+    def scroll_down(self, rows: int) -> None:
+        """Move ``rows`` newer lines toward the live viewport."""
+        self.scroll(-_count(rows, "rows"))
 
     def follow(self) -> None:
         """Return the viewport to the live publication."""

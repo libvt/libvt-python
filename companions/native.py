@@ -30,7 +30,7 @@ def main() -> None:
         times = []
         for _ in range(args.rounds):
             term = libvt.Terminal(rows=12, cols=80)
-            select(term, path)
+            select(term, path, mode="scanner")
             start = time.perf_counter_ns()
             term.feed(data)
             times.append(time.perf_counter_ns() - start)
@@ -50,7 +50,7 @@ def main() -> None:
         pterm = libvt.Terminal()
         nterm = libvt.Terminal()
         select(pterm, None)
-        select(nterm, out)
+        select(nterm, out, mode="scanner")
         for chunk in (b"\x1b[1", b"m\xe7", b"\x95", b"\x8c\x1b[6", b"n"):
             pterm.feed(chunk)
             nterm.feed(chunk)

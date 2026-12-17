@@ -1025,7 +1025,9 @@ def keys_of(value: object, out: set[str]) -> None:
 
 def open_command() -> vt.Terminal:
     """Build the history clear and OSC 133 example from the format guide."""
-    command = vt.Terminal(rows=2, cols=8)
+    # The committed v2 fixture pins "libvt 0.1" so __version__ bumps do not churn it.
+    config = vt.Config(profile=Profile(identity=Identity(version_reply="libvt 0.1")))
+    command = vt.Terminal(rows=2, cols=8, config=config)
     command.feed("\r\n".join("1234567890x").encode())
     command.feed(b"\x1b[3J\x1b]133;C\x07")
     return command

@@ -8,6 +8,24 @@ _Notes on the upcoming release will go here._
 
 ### Features and breaking changes
 
+#### Ergonomic polish, geometry helpers, and typed accelerator status (#271)
+
+- Added {attr}`~libvt.contrib.accelerator.ImplementationStatus.resolved`,
+  switched {func}`~libvt.contrib.accelerator.counters` to return a frozen
+  {class}`~libvt.contrib.accelerator.EngineCounters` dataclass, and changed
+  {func}`~libvt.contrib.accelerator.select` to default to `mode="engine"`.
+- Added {attr}`~libvt.surface.Surface.frame`, {class}`~libvt.frame.PixelPosition`
+  for {attr}`~libvt.input.Mouse.pixels`,
+  {meth}`~libvt.observation.View.scroll_up`, and
+  {meth}`~libvt.observation.View.scroll_down`, plus explicit bounds errors on
+  `Row[col]` and `Region[row]`.
+- Compacted default `repr`s on {class}`~libvt.config.Config` and
+  {class}`~libvt.config.Theme`, aligned
+  {attr}`~libvt.config.Identity.version_reply` with `libvt.__version__`,
+  changed {meth}`~libvt.observation.Publications.observe` on unpublished buses
+  to raise `RuntimeError`, cleaned `dir(libvt)`, and removed the empty
+  `accelerator`, `native`, and `tmux` extras.
+
 #### Unified snapshot serialization, masks, and `Rect` slicing (#269)
 
 - Unified {class}`~libvt.contrib.syrupy.VtSnapshotExtension`,

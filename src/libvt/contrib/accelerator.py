@@ -17,31 +17,31 @@ import os
 import typing as t
 
 from .. import _implementation
-from .._implementation import ImplementationStatus
+from .._implementation import EngineCounters, ImplementationStatus
 
 if t.TYPE_CHECKING:
     from ..terminal import Terminal
 
-__all__ = ["ImplementationStatus", "counters", "select", "status"]
+__all__ = ["EngineCounters", "ImplementationStatus", "counters", "select", "status"]
 
 
 def status() -> ImplementationStatus:
     """Report which implementation new terminals use, and why.
 
-    Before the first :class:`~libvt.terminal.Terminal` is constructed nothing has
-    been chosen and the reason says so. The call never loads the engine.
+    Before the first :class:`~libvt.terminal.Terminal` is constructed
+    ``resolved`` is ``False`` while ``requested`` reflects
+    ``LIBVT_IMPLEMENTATION``. The call never loads the engine.
     """
     return _implementation.status()
 
 
-def counters(reset: bool = False) -> dict[str, t.Any]:
+def counters(reset: bool = False) -> EngineCounters:
     """Report the default engine's process-wide work since start or the last reset.
 
-    The result holds native calls, bytes applied natively and handed back to
-    Python by reason, attaches, detaches, publications and per-terminal
-    refusals. It is empty while no default engine is active. Pass ``reset=True``
-    to start counting again. Live bytes, peak live bytes and live links
-    retain their process-wide values.
+    Returns an inactive :class:`EngineCounters` (``active=False``) while no
+    default engine is active. Pass ``reset=True`` to reset incremental counters;
+    ``live_bytes``, ``peak_live_bytes``, and ``links_live`` retain their
+    process-wide values.
     """
     return _implementation.counters(reset)
 
@@ -50,20 +50,20 @@ def select(
     term: Terminal,
     library: str | os.PathLike[str] | None,
     *,
-    mode: t.Literal["scanner", "engine"] = "scanner",
+    mode: t.Literal["scanner", "engine"] = "engine",
     strategy: t.Literal["cow", "copy"] = "cow",
 ) -> None:
     """Select the supplied shared library for this terminal or restore Python.
 
-    ``mode="scanner"`` loads a printable-run scanner. ``mode="engine"`` loads a
-    packed-row engine and raises :exc:`RuntimeError` when the library fails its
-    version or known-answer checks. The engine serves one terminal; other
-    terminals keep their own choice. ``strategy`` picks how an engine shares rows
-    with publications: ``"cow"`` (the default) shares row blocks and copies one on
-    its first write, ``"copy"`` freezes the rows a read wrote. Both publish the
-    same frames. A new selection takes over from the previous scanner or
-    engine on the next read. Pass ``None`` to adopt any engine state and restore
-    Python in either mode.
+    ``mode="engine"`` (the default) loads a packed-row engine and raises
+    :exc:`RuntimeError` when the library fails its version or known-answer
+    checks. ``mode="scanner"`` loads a printable-run scanner. The engine serves
+    one terminal; other terminals keep their own choice. ``strategy`` picks how
+    an engine shares rows with publications: ``"cow"`` (the default) shares row
+    blocks and copies one on its first write, ``"copy"`` freezes the rows a read
+    wrote. Both publish the same frames. A new selection takes over from the
+    previous scanner or engine on the next read. Pass ``None`` to adopt any
+    engine state and restore Python in either mode.
 
     A terminal restored with ``None`` stays on Python even when automatic
     activation chose the engine for new terminals.

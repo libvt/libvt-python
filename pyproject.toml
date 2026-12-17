@@ -32,9 +32,6 @@ readme = "README.md"
 dependencies = []
 
 [project.optional-dependencies]
-accelerator = []
-native = []
-tmux = []
 pytest = [
   "pytest>=8.0",
 ]

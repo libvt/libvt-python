@@ -24,7 +24,7 @@ def test_publication_bus_keeps_its_latest_until_a_reader_subscribes() -> None:
     from libvt.observation import Publications
 
     bus = Publications()
-    with pytest.raises(StopIteration):
+    with pytest.raises(RuntimeError, match="initial frame"):
         bus.observe()
 
     def publish(red: int) -> weakref.ReferenceType[vt.Theme]:
@@ -670,6 +670,14 @@ def test_bookmarks_follow_the_selected_grapheme_across_reflow_and_edits() -> Non
     assert view.locate(right) == Offscreen()
     view.scroll(2)
     assert view.locate(right) == Visible(vt.frame.Position(1, 1))
+    view.scroll_down(2)
+    assert view.locate(right) == Offscreen()
+    view.scroll_up(2)
+    assert view.locate(right) == Visible(vt.frame.Position(1, 1))
+    with pytest.raises(ValueError, match="nonnegative"):
+        view.scroll_up(-1)
+    with pytest.raises(ValueError, match="nonnegative"):
+        view.scroll_down(-1)
     term.feed(b"\r\n4\r\n5")
     assert view.locate(right) == Expired()
 

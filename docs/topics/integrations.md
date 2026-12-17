@@ -115,6 +115,5 @@ base wheel. {py:func}`~libvt.contrib.tmux.connect` uses a native `tmux`
 executable on the caller's PATH and an existing server socket.
 {py:func}`~libvt.contrib.accelerator.select` loads a shared library supplied by
 the caller. Install the `tmux` executable or compile the scanner
-separately. The `tmux` and `accelerator` package extras add no Python
-dependencies, and `native` is kept as a compatibility alias because precompiled
-platform wheels bundle the native engine directly in `libvt` ({doc}`packed-cells`).
+separately; precompiled platform wheels bundle the native engine directly in
+`libvt` ({doc}`packed-cells`), and `libvt.contrib.tmux` requires no extra.
