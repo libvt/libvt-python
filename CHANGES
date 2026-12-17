@@ -8,6 +8,21 @@ _Notes on the upcoming release will go here._
 
 ### Documentation
 
+#### Onboarding routers, glossary, sequence matrix, CLI guide, and member index (#281)
+
+- Added task-first entry tables in `README.md` and `docs/index.md`, simplified
+  `docs/quickstart.md` before `?2026` synchronized updates and `CSI 6 n`, and
+  promoted `docs/topics/full-screen-programs.md` on `docs/topics/testing.md`.
+- Added `docs/topics/glossary.md`, `docs/topics/cli.md`
+  ({func}`~libvt.terminal.render`, {func}`~libvt.terminal.strip`, and
+  `python -m libvt`), extracted `docs/topics/native-engine.md` from
+  `docs/topics/packed-cells.md`, and added a `libvt.aio` handle comparison
+  matrix in `docs/topics/attached-streams.md`.
+- Added a verified `C0`/`C1`/`ESC`/`CSI`/`DCS`/`OSC`/`APC`/mode sequence matrix
+  to `docs/project/conformance.md`.
+- Added {attr}`~libvt.aio.TtyMode` summary and inline `Quick member reference`
+  tables on grouped API class pages in `docs/_ext/vt_reference.py`.
+
 #### Resolved Markdown twins and `llms-full.txt` exports (#279)
 
 - Added `docs._ext.vt_llms` to overwrite generated `.md` twins and
