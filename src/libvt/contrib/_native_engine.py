@@ -29,6 +29,7 @@ import sys
 import threading
 import typing as t
 import warnings
+import weakref
 import zlib
 from collections import abc
 from pathlib import Path
@@ -58,7 +59,7 @@ if t.TYPE_CHECKING:
     from ..config import ScreenBehavior
     from ..parser import Parser, _Token
 
-_ABI = 7007
+_ABI = 7008
 _MAX_VIEWPORT_BYTES = 4 * 1024 * 1024
 _MAX_DIMENSION = 4096
 _CONTROLS = frozenset((7, 8, 9, 10, 11, 12, 13))
@@ -251,6 +252,9 @@ class _Module(t.Protocol):
     OPT_ORIGIN: int
     OPT_TOP_HISTORY: int
     OPT_PROTECT: int
+    OPT_ERASE_TO_HISTORY: int
+    OPT_NO_HPR_VPR: int
+    OPT_REP_NO_WRAP: int
     STOP_TOKEN: int
     CLAIMED: int
 
@@ -630,6 +634,10 @@ class NativeBinding:
         self.detaches = 0
         self.tokens = 0
         self.disabled: str | None = None
+        self._cooldown: weakref.WeakKeyDictionary[Terminal, int] = (
+            weakref.WeakKeyDictionary()
+        )
+        self._cooldown_lock = threading.Lock()
         self._style_cap = (
             0  # styles one table may hold below its capacity; tests lower it
         )
@@ -702,6 +710,16 @@ class NativeBinding:
             self._detach(
                 term
             )  # a restore on another thread claimed it, or bytes are left
+            if (
+                tried
+                and type(term) is Terminal
+                and consumed < _REENTRY_BYTES_PER_ROW * term._g.size.rows
+            ):
+                with self._cooldown_lock:
+                    self._cooldown[term] = _REENTRY_BYTES_PER_ROW * term._g.size.rows
+        elif tried and type(term) is Terminal:
+            with self._cooldown_lock:
+                self._cooldown.pop(term, None)
         return consumed, tried
 
     def actions(
@@ -714,6 +732,20 @@ class NativeBinding:
         again. Nothing is published in between: the final seal, or Python's publish
         after a last hand-back, decides against the frame published before the read.
         """
+        if type(term) is Terminal and term._eng is None:
+            skip = False
+            with self._cooldown_lock:
+                cooldown = self._cooldown.get(term, 0)
+                if cooldown > 0:
+                    if len(raw) < cooldown:
+                        self._cooldown[term] = cooldown - len(raw)
+                        skip = True
+                    else:
+                        self._cooldown.pop(term, None)
+            if skip:
+                self.refusals["short read during hand-back cooldown"] += 1
+                yield from term._parser._tokens(raw)
+                return
         consumed, tried = self._prefix(term, raw, own_sync)
         # A read whose first sequence is Python's meets the engine as soon as that
         # sequence is done, as any read does. After the engine ran, each further
@@ -1174,12 +1206,6 @@ class NativeBinding:
         if limits.max_repeat >= 1 << 32 or any(v >= 1 << 64 for v in wide):
             return refuse("limits wider than the engine's integers")
         screen = cfg.profile.screen
-        if (
-            not screen.rep_wraps
-            or screen.erase_to_history
-            or not screen.relative_horizontal_vertical
-        ):
-            return refuse("profile the engine does not apply")
         if 10004 in modes:
             return refuse("insert mode")
         hist_rows = cfg.scrollback if g.primary else 0
@@ -1267,6 +1293,12 @@ class NativeBinding:
             options |= self.module.OPT_ORIGIN
         if term._protected:
             options |= self.module.OPT_PROTECT
+        if screen.erase_to_history:
+            options |= self.module.OPT_ERASE_TO_HISTORY
+        if not screen.relative_horizontal_vertical:
+            options |= self.module.OPT_NO_HPR_VPR
+        if not screen.rep_wraps:
+            options |= self.module.OPT_REP_NO_WRAP
         if screen.top_margin_scrolls_to_history:
             options |= self.module.OPT_TOP_HISTORY
         if 45 in modes or screen.pending_wrap_phantom_col:

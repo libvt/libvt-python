@@ -33,7 +33,7 @@ extern "C" {
 #endif
 
 #ifndef VTP_ABI_VERSION
-#define VTP_ABI_VERSION 7007u
+#define VTP_ABI_VERSION 7008u
 #endif
 #define VTP_COLUMN 16u
 #define VTP_LEDGER 64u
@@ -65,7 +65,10 @@ enum vtp_option {
     VTP_OPT_NOWRAP = 1u << 8,         /* autowrap off (private mode 7 reset): the engine toggles it itself */
     VTP_OPT_ORIGIN = 1u << 9,         /* origin mode (private mode 6): the engine toggles it itself */
     VTP_OPT_TOP_HISTORY = 1u << 10,   /* a region whose top margin is below the first row still archives (profile flag) */
-    VTP_OPT_PROTECT = 1u << 11        /* DECSCA: cells written are protected; the engine toggles it itself */
+    VTP_OPT_PROTECT = 1u << 11,       /* DECSCA: cells written are protected; the engine toggles it itself */
+    VTP_OPT_ERASE_TO_HISTORY = 1u << 12, /* ED 2 / ED 0 from origin archives primary screen */
+    VTP_OPT_NO_HPR_VPR = 1u << 13,       /* HPR (a) and VPR (e) hand back to host */
+    VTP_OPT_REP_NO_WRAP = 1u << 14       /* REP (b) does not wrap; hand back to host */
 };
 
 enum vtp_strategy {
