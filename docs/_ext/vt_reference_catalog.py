@@ -403,6 +403,9 @@ SUMMARY = {
         "Text to find or a predicate that receives a published Frame."
     ),
     "session.Argv": "Command arguments supplied to the native child process.",
+    "aio.TtyMode": (
+        "POSIX PTY line-discipline mode: `'cooked'`, `'cbreak'`, or `'raw'`."
+    ),
     "backends.Backend": "A POSIX PTY or Windows ConPTY selection.",
     "testing.Actual": "A captured region or an owner that publishes a Frame.",
     "testing.CursorExpectation": (
@@ -918,7 +921,7 @@ MODULE_GUIDE = {
     "contrib.accelerator": (
         "The {doc}`native scanner companion </topics/companion-scanner>` "
         "compiles its C scanner, calls {py:func}`select` and verifies the "
-        "resulting frames. {doc}`The native engine </topics/packed-cells>` "
+        "resulting frames. {doc}`The native engine </topics/native-engine>` "
         "loads at the first terminal from bundled platform wheels or an "
         "installed `libvt-native` package; "
         "{py:func}`status` says whether it did."

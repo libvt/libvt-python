@@ -465,6 +465,37 @@ def _class_page(
                 written,
             )
         body += _cards(operations)
+        if operations:
+            rows = []
+            for title, selected in groups.items():
+                names = [n for n in selected.split() if n in members]
+                if not names:
+                    continue
+                route = page + "/" + _slug(title)
+                for name in names:
+                    kind, annotation = members[name]
+                    role = "py:meth" if kind == "method" else "py:attr"
+                    raw_summary = FIELD_HELP.get(f"{symbol}.{name}", "")
+                    if not raw_summary and kind in {"method", "property"}:
+                        raw_summary = _summary(
+                            getattr(value, name, None), f"{symbol}.{name}"
+                        )
+                    if not raw_summary and annotation:
+                        raw_summary = f"`{annotation}`"
+                    cell_summary = raw_summary.replace("|", "\\|")
+                    rows.append(
+                        f"| {{{role}}}`~libvt.{module}.{symbol}.{name}`"
+                        f" | {cell_summary}"
+                        f" | {{doc}}`{title} </api/{route}>` |"
+                    )
+            if rows:
+                body += (
+                    _section("Quick member reference")
+                    + "| Member | Summary | Group |\n"
+                    + "| --- | --- | --- |\n"
+                    + "\n".join(rows)
+                    + "\n\n"
+                )
     if more:
         body += _section("Members") + _emit_members(symbol, list(more), more)
     if routes:

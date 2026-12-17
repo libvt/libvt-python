@@ -10,6 +10,19 @@ Use Python 3.12 or newer. Install with `python -m pip install libvt` (or
 | `libvt[pytest]` | Pytest fixtures (`vt_terminal`, `vt_factory`, `vt_spawn`, `vt_async_spawn`, `vt_tmux`, `vt_timeout`) |
 | `libvt[syrupy]` | Syrupy `vt_snapshot` Amber extension plus the pytest fixtures |
 
+## Choose your starting point
+
+| If you want to… | Start with | Guide |
+| --- | --- | --- |
+| Extract text or render one buffer | `render()`, `strip()`, `python -m libvt` | [One-shot helpers & CLI](https://libvt.git-pull.com/topics/cli/) |
+| Emulate saved bytes cleanly | `Terminal(rows, cols)`, `term.frame` | [Quickstart](https://libvt.git-pull.com/quickstart/) |
+| Drive a live child process | `spawn()`, `run()`, `observe()` | [Drive a native child](https://libvt.git-pull.com/topics/native-child/) |
+| Wire `asyncio` streams or raw PTYs | `aio.spawn()`, `aio.attach()`, `aio.open_pty()` | [Attach asyncio streams](https://libvt.git-pull.com/topics/attached-streams/) |
+| Assert screens or Syrupy snapshots | `assert_screen`, `assert_box`, `vt_snapshot` | [Test a terminal screen](https://libvt.git-pull.com/topics/testing/) |
+| Decode or follow `tmux` panes | `libvt.contrib.tmux` | [Capture a tmux pane](https://libvt.git-pull.com/topics/tmux-pane/) |
+| Inspect VT streams or replay failures | `explain`, `replay`, `Checkpoint` | [Replay a failed test](https://libvt.git-pull.com/topics/failure-replay/) |
+| Look up library terms and sequence support | Vocabulary & VT conformance matrix | [Glossary](https://libvt.git-pull.com/topics/glossary/) · [Conformance](https://libvt.git-pull.com/project/conformance/) |
+
 A terminal publishes immutable frames. Read a row with `frame[row]` and a
 cell with `frame[row, col]`. Positions start at zero. A wide character
 occupies two columns. The [retained-frame example](https://libvt.git-pull.com/topics/packed-cells/)

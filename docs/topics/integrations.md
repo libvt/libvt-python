@@ -115,4 +115,4 @@ executable on the caller's PATH and an existing server socket.
 {py:func}`~libvt.contrib.accelerator.select` loads a shared library supplied by
 the caller. Install the `tmux` executable or compile the scanner
 separately; precompiled platform wheels bundle the native engine directly in
-`libvt` ({doc}`packed-cells`), and `libvt.contrib.tmux` requires no extra.
+`libvt` ({doc}`native-engine`), and `libvt.contrib.tmux` requires no extra.

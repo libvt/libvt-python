@@ -32,6 +32,13 @@ Locate the first different glyph or written space.
 Compare styles or scrub a path in Amber.
 :::
 
+:::{grid-item-card} Full-screen programs
+:link: full-screen-programs
+:link-type: doc
+
+Drive interactive `curses`, `readline`, and `fzf` applications in tests.
+:::
+
 :::{grid-item-card} Replay a failed test
 :link: failure-replay
 :link-type: doc

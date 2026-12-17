@@ -25,7 +25,14 @@ Keep earlier frames, inspect a synchronized repaint and compare revisions.
 :link: packed-cells
 :link-type: doc
 
-Keep linked glyphs across scrollback eviction, narrow reflow and native engines.
+Keep linked glyphs across scrollback eviction and narrow reflow.
+:::
+
+:::{grid-item-card} Native engine
+:link: native-engine
+:link-type: doc
+
+Configure bundled `libvt._vtengine` acceleration, hand-back rules, and share benchmarks.
 :::
 
 :::{grid-item-card} Coordinates & search
@@ -57,6 +64,7 @@ Locate visible SIXEL and Kitty image footprints and inspect clipped cells.
 Object model <object-graph>
 Published & working frames <publications>
 Eviction & resize retention <packed-cells>
+Native engine <native-engine>
 Coordinates & search <coordinates>
 Buffers & modes <buffers>
 Graphics placements <graphics>

@@ -2,8 +2,10 @@
 
 # Quickstart
 
-Use {py:class}`~libvt.terminal.Terminal` to emulate saved output. Use
-{py:func}`~libvt.session.spawn` when you also need a live child's input and lifetime.
+Use {py:class}`~libvt.terminal.Terminal` to emulate saved output, or
+{py:func}`~libvt.session.spawn` when a live child needs input and lifetime
+tracking. For one-off buffer conversion or shell pipelines, start with
+{doc}`one-shot helpers and the CLI <topics/cli>`.
 
 ## Install
 
@@ -17,6 +19,10 @@ $ python -m pip install libvt
 
 ## Keep what the application displayed
 
+Start with `Terminal(rows, cols)`, feed bytes or text, and read immutable rows,
+cells, styles, and the optional cursor from a published
+{py:class}`~libvt.frame.Frame` (`term.frame`).
+
 ```python
 import libvt as vt
 
@@ -28,17 +34,37 @@ assert ready[0, 0].style.bold
 assert ready[0, 0].width == 2
 assert ready.cursor and ready.cursor.position == (0, 3)
 
+term.feed(b"\r\x1b[2Kdone")
+assert term.frame.lines == ("done", "")
+assert ready.lines == ("界!", "")
+```
+
+The row, cell, and cursor use zero-based display coordinates, and `ready`
+retains what was on screen before the second write. See the
+{doc}`frame recipe <examples/terminal-basics/snapshots>` for a color repaint.
+
+### Synchronized updates and device replies (optional)
+
+When an application wraps a redraw in synchronized output (`?2026`),
+`term.frame` stays at the previous committed publication until the hold ends,
+while {py:meth}`~libvt.terminal.Terminal.working_frame` inspects the in-progress
+grid. Device queries queue reply bytes for
+{py:meth}`~libvt.terminal.Terminal.take_replies` in one-based coordinates:
+
+```python
+import libvt as vt
+
+term = vt.Terminal(rows=2, cols=8)
+term.feed_text("ready")
+committed = term.frame
+
 term.feed(b"\x1b[?2026h\r\x1b[2Kdone")
-assert term.frame is ready
+assert term.frame is committed
 assert term.working_frame().lines == ("done", "")
 term.feed(b"\x1b[?2026l\x1b[6n")
 assert term.frame.lines == ("done", "")
 assert term.take_replies() == b"\x1b[1;5R"
 ```
-
-The row, cell and cursor use zero-based display coordinates. The wire reply
-uses the terminal protocol's one-based coordinates. A published {py:class}`~libvt.frame.Frame` stays
-readable after subsequent output. See the {doc}`frame recipe <examples/terminal-basics/snapshots>` for a repaint with color and styles.
 
 ## Drive a program
 
@@ -80,6 +106,7 @@ assert_box(term, "┌────┐\n│界! │\n└────┘", cursor=(
 ```
 
 Download and run the {ref}`Syrupy fixture test <save-a-snapshot-with-pytest>`
-to save a styled wide cell and compare it on later runs.
-{doc}`Replay a failed test <topics/failure-replay>` shows how to save the
-input leading up to a mismatch.
+to save a styled wide cell and compare it on later runs. See
+{doc}`Test a full-screen program <topics/full-screen-programs>` for curses,
+readline, and fzf drivers, and {doc}`Replay a failed test <topics/failure-replay>`
+to save and inspect the raw wire bytes behind a mismatch.
