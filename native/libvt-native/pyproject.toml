@@ -1,6 +1,6 @@
 [project]
 name = "libvt-native"
-version = "0.0.1a12"
+version = "0.0.1a13"
 description = "Optional native packed-row engine for libvt."
 readme = "README.md"
 requires-python = ">=3.12,<4.0"

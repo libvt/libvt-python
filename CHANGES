@@ -1,10 +1,19 @@
 # Changelog
 
-## libvt 0.0.1a13 (Yet to be released)
+## libvt 0.0.1a14 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a13 (2026-12-17)
+
+`libvt` 0.0.1a13 aligns project claims and PyPI installation guidance with the
+shipped codebase, adds the clean-room provenance ledger and Windows ConPTY
+caveats, and generates resolved Markdown twins and `llms-full.txt` exports from
+rendered Sphinx HTML. It also adds task-first entry routers, a glossary, a CLI
+and helper guide, a `libvt.aio` handle matrix, a verified sequence matrix, and
+inline member reference tables on grouped API class pages.
 
 ### Documentation
 
