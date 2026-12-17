@@ -16,6 +16,8 @@ lockfiles.
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+## libvt 0.0.1a12 (2026-12-16)
+
 ### Unified `RGB` and `Span`, `replace()` helpers, typed literals, and module exports
 
 - {class}`libvt.config.RGB` and {class}`libvt.style.RGB` now refer to the same
@@ -113,6 +115,8 @@ All writable asynchronous session classes ({class}`~libvt.aio.AsyncProcess`,
   `saved_primary=SavedPrimaryCapture(...)` in place of the five flat
   `saved_primary_*` keyword arguments.
 
+## libvt 0.0.1a11 (2026-12-16)
+
 ### Async PTY resize and stream high-water drain
 
 `PtySession.resize` is now a coroutine (`await pty.resize(...)`) that runs
@@ -152,7 +156,7 @@ Read {attr}`~libvt.terminal.Terminal.frame` once and retain that object
 while comparing cells. It replaces `term.committed`. A saved frame, its
 rows and its cells stay immutable as the terminal changes. On
 {class}`~libvt.aio.PtyTerminal`, use `session.terminal.frame` as well (`committed`
-was removed after its deprecation period). Use
+was later removed in 0.0.1a12). Use
 `term.frame[row, col]` for a cell and `term.frame[top:bottom, left:right]`
 for a rectangular {class}`~libvt.frame.Region`. Coordinates count display
 columns from zero. Use `frame.viewport(offset)` to read earlier rows.

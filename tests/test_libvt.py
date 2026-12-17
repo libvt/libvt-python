@@ -260,6 +260,7 @@ def test_installed_readme_and_pytest_plugins(tmp_path: pathlib.Path) -> None:
     ):
         assert (project / name).is_file()
     assert list(project.rglob("LICENSE")) == [project / "LICENSE"]
+    assert list(project.rglob("NOTICE")) == [project / "NOTICE"]
     wheel = _build("wheel", project, tmp_path / "wheel")
     names = _clean_wheel_names(wheel)
     for name in ("LICENSE", "NOTICE"):
