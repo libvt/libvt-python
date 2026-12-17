@@ -3,7 +3,9 @@
 Read {py:attr}`~libvt.terminal.Terminal.frame` wherever a caller needs the
 latest complete display.
 {doc}`Published and working frames </topics/publications>` shows the distinction
-during a render hold.
+during a render hold. For release-by-release API changes, see
+{doc}`changelog </history>` and the
+[MIGRATION log](https://github.com/libvt/libvt-python/blob/master/MIGRATION).
 
 ## Keep a frame
 

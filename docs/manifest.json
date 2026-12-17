@@ -1,7 +1,7 @@
 {
   "name": "libvt",
   "short_name": "libvt",
-  "description": "Pure-Python virtual terminal emulator and streaming VT parser",
+  "description": "Zero-dependency virtual terminal emulator and streaming VT parser",
   "theme_color": "#3572A5",
   "background_color": "#fff",
   "display": "browser",

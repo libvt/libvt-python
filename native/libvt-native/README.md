@@ -1,14 +1,17 @@
 # libvt-native
 
-The optional packed-row engine for [libvt](https://libvt.git-pull.com) targets
-CPython on little-endian Linux (x86-64 and AArch64). Each wheel matches the
-interpreter ABI that built it, including the free-threaded ABI.
+The optional packed-row engine for [libvt](https://libvt.git-pull.com) accelerates
+byte ingestion with automatic pure-Python fallback. CPython release platform
+wheels bundle `libvt._vtengine` directly without an extra on Linux (`x86_64`,
+`aarch64`), macOS (`arm64`, `x86_64`), and Windows (`AMD64`, `ARM64`), matching
+the interpreter ABI that built the wheel (including free-threaded CPython);
+PyPy and `py3-none-any` wheels use the pure-Python core.
 
-Release wheels bundle `libvt._vtengine` directly without an extra. For a source
-checkout, run `pip install -e native/libvt-native` or build the native
-extension in place without `--extra native`. The build needs CPython headers,
-GCC or Clang with C11 and GNU `__atomic_*` builtins, and an ELF loader that
-resolves `$ORIGIN`. Set `CC=clang` to use Clang. The default is `gcc`.
+From a source checkout, run `pip install -e native/libvt-native` or build the
+extension in place with `LIBVT_BUILD_NATIVE=1 uv build --wheel`. Building
+from source requires CPython headers and a C11 compiler with atomic builtins:
+GCC (`CC=gcc`) or Clang (`CC=clang`) on POSIX (with an ELF `$ORIGIN` loader on
+Linux) or Clang (`clang`) on Windows.
 
 The first `Terminal` construction checks the engine ABI and runs the admission
 tests. `LIBVT_IMPLEMENTATION=auto` falls back to Python if either check fails.

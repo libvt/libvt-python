@@ -49,13 +49,15 @@ distribution under the `libvt` package and import name with
 - **Clean-room license firewall**: Every parser transition, escape parameter
   rule, character-width table, and test vector is derived strictly from public
   standards (ECMA-48, DEC STD 070, ITU T.416, Paul Flo Williams' VT500 parser
-  state diagram, Unicode UAX #11 and UAX #29) and permissively licensed
-  (`MIT`, `ISC`, `Apache-2.0`, `BSD`) specifications and implementations
-  (`tmux`, `ghostty` / `libghostty-vt`, `alacritty_terminal`, `wezterm` VT
-  crates, `zellij`, `ratatui`, and the Rex `OSC 7501` specification).
+  state diagram, Unicode [UAX #11](https://www.unicode.org/reports/tr11/) and
+  [UAX #29](https://www.unicode.org/reports/tr29/tr29-47.html)) and permissively
+  licensed (`MIT`, `ISC`, `Apache-2.0`, `BSD`) specifications and
+  implementations (`tmux`, `ghostty` / `libghostty-vt`, `alacritty_terminal`,
+  `wezterm` VT crates, `zellij`, `ratatui`, and the Rex `OSC 7501` specification).
+  See the {doc}`provenance ledger <../provenance>`.
 - **Copyleft quarantine**: Source code under `LGPL`, `GPL`, `AGPL`, or `MPL`
-  (including `pyte`, `libvte`, `asciinema`, `fish-shell`, and `helix`) MUST
-  never be read, translated, or copied when developing or testing `libvt`.
+  (including `kitty`, `pyte`, `libvte`, `asciinema`, `fish-shell`, and `helix`)
+  MUST never be read, translated, or copied when developing or testing `libvt`.
 - **Acyclic ecosystem dependency graph**: `stdlib -> libvt -> libtmux -> tmuxp`.
   `libvt` never imports `libtmux`.
 - **Zero-GIL thread safety**: Mutable parser and SGR memoization tables live on
@@ -67,7 +69,7 @@ distribution under the `libvt` package and import name with
 
 | Candidate | License | PyPI name | Wheel | Python floor | Disqualifier or trade-off |
 |---|---|---|---|---|---|
-| `libvt` standalone pure-Python (chosen) | MIT | available | `py3-none-any.whl` | `>= 3.12` | Pure-Python CPU ceiling (~10-35 MiB/s vs SIMD native) |
+| `libvt` standalone pure-Python core (chosen) | MIT | available | `py3-none-any.whl` (+ optional platform wheels bundling C11 `_vtengine`) | `>= 3.12` | Pure-Python CPU ceiling (`0.3–3.8 MiB/s` measured; optional bundled C11 `_vtengine` accelerates hot streams) |
 | `pyvt` / `vt` standalone naming | MIT | occupied | `py3-none-any.whl` | `>= 3.12` | Name collision on PyPI and `import vt` conflict |
 | Python `>= 3.14`-only pure-Python engine | MIT | occupied (`vt`) | `py3-none-any.whl` | `>= 3.14` | Excludes Python 3.12 and 3.13 consumers (`libtmux`, `tmuxp`) |
 | Inline helper inside `libtmux.test.vt` | MIT | n/a | `py3-none-any.whl` | `>= 3.11` | Unusable without installing `libtmux` |
@@ -87,9 +89,11 @@ distribution under the `libvt` package and import name with
 
 ### Tradeoffs
 
-- Pure-Python byte ingestion (`~10-35 MiB/s` on ASCII/ANSI streams) is slower
-  than SIMD-accelerated native engines (`>100 MiB/s`), while still processing
-  typical `80x24` TUI frames in well under a millisecond.
+- Measured pure-Python ingestion (`0.3–3.8 MiB/s` depending on SGR and CJK
+  density, revised from the initial `~10–35 MiB/s` estimate) is slower than
+  SIMD or native C engines, while CPython platform wheels bundle the optional
+  MIT C11 `libvt._vtengine` engine with pure-Python fallback so typical `80x24`
+  TUI frames stay fast without runtime dependencies.
 
 ### Risks
 

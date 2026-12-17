@@ -213,6 +213,20 @@ On macOS, if the host ignores `SIGCHLD` while another child is alive,
 {py:meth}`~libvt.session.Process.close` can wait for that other child to exit.
 Keep the default signal disposition when using concurrent native children.
 
+## Windows ConPTY caveats
+
+{func}`~libvt.session.spawn` and {func}`~libvt.aio.spawn` use Windows ConPTY on
+Windows 10 version 1809 or newer (`CreatePseudoConsole`):
+
+- **Geometry bounds.** ConPTY caps `rows` and `cols` at `32,767`, compared to
+  `65,535` on POSIX PTYs.
+- **Stream translation.** ConPTY normalizes and re-emits console output as a
+  synthetic VT stream, so chunk boundaries, cursor choreography, and trailing
+  sequences differ from raw POSIX PTY output.
+- **Async PTY helper.** {func}`~libvt.aio.open_pty` is POSIX-only; use
+  {func}`~libvt.session.spawn` or {func}`~libvt.aio.spawn` for cross-platform
+  children.
+
 ## Prepare a child environment
 
 {py:func}`~libvt.backends.clean_environment` makes an explicit launch mapping

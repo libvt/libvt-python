@@ -154,7 +154,7 @@ The scrub reads only the rows you give it and the wrap flag the terminal
 stored for each. It does not guess which rows belong together. When the first
 row of a wrapped line has already scrolled out of the frame, the rows that
 remain are scrubbed on their own. The macOS spelling is matched as text, so
-a Linux or Windows run applies the same rule; the tests do not run on macOS.
+a Linux, macOS, or Windows run applies the same rule.
 
 ## Track written and skipped columns
 

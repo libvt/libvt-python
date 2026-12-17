@@ -1,11 +1,18 @@
 # libvt
 
 Run a terminal program from Python and assert the frame it published.
-Use Python 3.12 or newer. Install from a checkout with `python -m pip install .`.
+Use Python 3.12 or newer. Install with `python -m pip install libvt` (or
+`uv add libvt`).
+
+| Package | What it installs |
+| --- | --- |
+| `libvt` | Core terminal emulator, parser, sessions, and optional bundled `_vtengine` on CPython platform wheels (zero runtime dependencies) |
+| `libvt[pytest]` | Pytest fixtures (`vt_terminal`, `vt_factory`, `vt_spawn`, `vt_async_spawn`, `vt_tmux`, `vt_timeout`) |
+| `libvt[syrupy]` | Syrupy `vt_snapshot` Amber extension plus the pytest fixtures |
 
 A terminal publishes immutable frames. Read a row with `frame[row]` and a
 cell with `frame[row, col]`. Positions start at zero. A wide character
-occupies two columns. The [retained-frame example](docs/topics/packed-cells.md)
+occupies two columns. The [retained-frame example](https://libvt.git-pull.com/topics/packed-cells/)
 follows a linked glyph through scrollback eviction and resize.
 
 ~~~python
@@ -13,9 +20,11 @@ import libvt as vt
 
 term = vt.Terminal(rows=2, cols=8)
 term.feed("界!".encode())
-assert term.frame.lines == ("界!", "")
-assert term.frame[0, 0].width == 2
-assert term.frame.cursor.position == (0, 3)
+frame = term.frame
+assert frame.lines == ("界!", "")
+assert frame[0, 0].width == 2
+assert frame.cursor is not None
+assert frame.cursor.position == (0, 3)
 ~~~
 
 A process is a session that owns a terminal. Read `child.frame` to keep its
@@ -43,10 +52,10 @@ with vt.spawn([sys.executable, "-u", "-c", program], rows=5, cols=20) as child:
 ~~~
 
 A wait returns when the text appears. The timeout limits how long a failing
-test waits. See [Test a full-screen program](docs/topics/full-screen-programs.md)
+test waits. See [Test a full-screen program](https://libvt.git-pull.com/topics/full-screen-programs/)
 for curses, readline and fzf examples.
 
-Install with `python -m pip install '.[syrupy]'` to use the pytest fixtures.
+Install with `python -m pip install 'libvt[syrupy]'` to use the pytest fixtures.
 Use `vt_spawn` for a child process, `vt_async_spawn` for asyncio or `vt_tmux`
 for a private tmux server. Set `LIBVT_TIMEOUT_SCALE=3` to triple every
 deadline you write as `vt_timeout(seconds)` on a slow CI runner.
@@ -69,17 +78,23 @@ it. Add `--vt-replay-dir=failures` to retain the raw emulator actions of a
 failed test. Inspect the recording with `python -m libvt replay FILE`.
 
 Use `libvt.testing.golden` for explicit comparisons and masks. The
-[optional integration guide](docs/topics/integrations.md) covers pytest,
+[optional integration guide](https://libvt.git-pull.com/topics/integrations/) covers pytest,
 Syrupy, tmux and the printable-run scanner. A live tmux connection needs
 the `tmux` program. The base wheel can decode a saved pane capture.
 
-Start with the [quickstart](docs/quickstart.md). The [guides](docs/topics/index.md)
-cover emulation, process ownership and testing. See the [migration notes](docs/migration.md)
-when upgrading. Python and the independent Node port both read the
-[wire fixture](tests/styled-wide-cursor-reply-v1.json).
-The [project constitution](CONSTITUTION.md) sets the design and review criteria.
+Start with the [quickstart](https://libvt.git-pull.com/quickstart/). The
+[guides](https://libvt.git-pull.com/topics/) cover emulation, process
+ownership and testing. See the
+[migration notes](https://libvt.git-pull.com/migration/) when upgrading and the
+[changelog](https://libvt.git-pull.com/history/) for release history. Python and
+the independent Node port both read the
+[wire fixture](https://github.com/libvt/libvt-python/blob/v0.0.1a12/tests/styled-wide-cursor-reply-v1.json).
+The [project constitution](https://github.com/libvt/libvt-python/blob/master/CONSTITUTION.md)
+sets the design and review criteria.
 
-Build the documentation with `python -m sphinx -W -b html docs docs/_build/html`.
+Build the documentation from a source checkout with
+`python -m sphinx -W -b html docs docs/_build/html`.
 Serve the directory with `python -m http.server --directory docs/_build/html`.
-The front page runs a terminal walkthrough. Open `examples/index.html` to find
-a recipe, read its complete Python source and inspect its recorded screen.
+The [front page](https://libvt.git-pull.com/) runs a terminal walkthrough. Open
+the [example gallery](https://libvt.git-pull.com/examples/) to find a recipe,
+read its complete Python source and inspect its recorded screen.

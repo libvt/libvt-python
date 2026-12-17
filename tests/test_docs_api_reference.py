@@ -355,8 +355,8 @@ def test_home_installs_remain_visible_without_a_picker(reference_site: Path) -> 
     install = page.select_one("article #install")
     assert install is not None and not install.select("details, .tab-content, [hidden]")
     assert [cmd.get_text().strip() for cmd in install.select("pre")] == [
-        "$ uv pip install .",
-        "$ python -m pip install .",
+        "$ uv pip install libvt",
+        "$ python -m pip install libvt",
     ]
 
 
@@ -1061,3 +1061,22 @@ def test_sidebar_brand_shows_version_and_history_renders_changes(
     assert f"libvt {libvt.__version__}" in history_text
     assert "libvt 0.0.1a8" in history_text
     assert "complete CHANGES file" not in history_text
+
+
+def test_stale_generated_api_pages_are_pruned(tmp_path: Path) -> None:
+    """Old generated API markdown files are pruned while hand-written pages stay."""
+    from docs._ext.vt_reference import _prune_stale_generated, _write
+
+    api_root = tmp_path / "api"
+    written: set[Path] = set()
+    kept_generated = _write(api_root, "frames/frame", "# Frame\n", written)
+    stale_nested = _write(api_root, "removed/legacy", "# Legacy\n")
+    handwritten = api_root / "custom.md"
+    handwritten.write_text("# Hand-written overview\n", encoding="utf-8")
+
+    removed = _prune_stale_generated(api_root, written)
+    assert removed == [stale_nested]
+    assert kept_generated.is_file()
+    assert not stale_nested.exists()
+    assert not (api_root / "removed").exists()
+    assert handwritten.is_file()

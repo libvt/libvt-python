@@ -150,12 +150,15 @@ next repaint replaces.
 
 * The {doc}`Tk window <companion-gui>` paints cells from a frame and sends
   measured geometry to {py:meth}`~libvt.session.Process.resize`.
-* The {doc}`two-pane host <companion-mux>` keeps a process per pane and sends
-  input to the selected child. {py:func}`~libvt.contrib.tmux.compose` combines
-  their retained frames for display.
-* The {doc}`native speedup <companion-scanner>` uses
-  {py:func}`~libvt.contrib.accelerator.select` to replace one parser's printable-run
-  scan. Python still dispatches controls and owns mutable terminal state.
+* The {doc}`two-pane host <companion-mux>` keeps a process per pane, sends
+  input to the selected child, and paints frames through
+  {class}`~libvt.surface.Surface` ({meth}`~libvt.surface.Surface.blit`) and
+  {func}`~libvt.surface.diff_vt`.
+* The bundled C11 engine (`libvt._vtengine`) accelerates byte ingestion with
+  pure-Python fallback, while the {doc}`companion scanner <companion-scanner>`
+  shows how {py:func}`~libvt.contrib.accelerator.select` overrides printable-run
+  scanning on one parser. Python still owns control handbacks and public
+  frame state.
 * {py:mod}`libvt.contrib.pytest` supplies isolated test owners.
   {py:mod}`libvt.contrib.syrupy` stores their frames in Amber. See the
   {doc}`optional integrations guide <integrations>` for installation and plugin loading.
