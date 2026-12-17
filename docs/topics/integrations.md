@@ -43,7 +43,7 @@ Build a local shared library and measure its printable-run scanner.
 Install `libvt[pytest]` for {py:mod}`libvt.contrib.pytest`, or
 `libvt[syrupy]` for both pytest and {py:mod}`libvt.contrib.syrupy`. Ordinary
 pytest discovery registers the fixtures automatically. A suite that disables
-explicitly.
+automatic plugin loading can select them explicitly.
 
 ```console
 $ python -m pip install 'libvt[syrupy]'

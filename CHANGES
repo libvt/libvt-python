@@ -6,6 +6,17 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Documentation
+
+#### `MIGRATION` headings, integrations sentence, and engine scope wording (#283)
+
+- Added dated `0.0.1a12` and `0.0.1a11` headings in `MIGRATION` and clarified
+  that `PtyTerminal.committed` was removed in `0.0.1a12`.
+- Restored the omitted plugin-loading clause in `docs/topics/integrations.md`,
+  aligned native-engine margin/platform-wheel wording across
+  `docs/topics/companion-scanner.md` and {mod}`libvt.contrib.accelerator`, and
+  asserted `NOTICE` in unpacked source distributions alongside `LICENSE`.
+
 ## libvt 0.0.1a13 (2026-12-17)
 
 `libvt` 0.0.1a13 aligns project claims and PyPI installation guidance with the

@@ -54,7 +54,7 @@ fails its known-answer checks. Passing `None` adopts the engine's rows and
 restores Python for that terminal. Other terminals keep their own selection.
 
 The engine serves a terminal that has exact {py:class}`~libvt.Terminal` type, no
-recorder or event handler, UTF-8 input, autowrap on, default margins and at most
+recorder or event handler, UTF-8 input, default left/right margins and at most
 4,096 rows and columns. A default `Terminal()` (2,000 rows of scrollback) is
 served on its primary screen: rows that scroll off the top move into a native
 archive that keeps Python's row and byte caps and charges, and Python reads the
