@@ -7,7 +7,7 @@ import dataclasses
 import pytest
 
 from libvt import Config, Terminal
-from libvt.frame import Cell, Frame, Position, Rect, Row
+from libvt.frame import Cell, Frame, FrameSource, Position, Rect, Row
 from libvt.style import AnsiColor, Style
 from libvt.surface import Surface, diff_vt
 
@@ -715,3 +715,5 @@ def test_blit_keeps_a_wrapped_wide_glyph_whole_on_the_bottom_row() -> None:
     assert not composite[0].wrapped
     assert (composite[0, 4].width, composite[0, 5].role) == (2, "spacer")
     assert _replayed(None, composite).lines == composite.lines == ("    世",)
+    source: FrameSource = surface
+    assert surface.frame == composite and source.frame == composite

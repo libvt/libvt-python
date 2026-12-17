@@ -7,7 +7,7 @@ import typing as t
 from dataclasses import dataclass
 
 from .errors import UnsafePasteError, UnsupportedFeature
-from .frame import CellPixels, Position
+from .frame import CellPixels, PixelPosition, Position
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +80,7 @@ class Mouse:
     position: Position | tuple[int, int]
     button: int | str | None = None
     modifiers: frozenset[str] = frozenset()
-    pixels: tuple[int, int] | None = None
+    pixels: PixelPosition | tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)

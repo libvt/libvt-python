@@ -14,6 +14,31 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### Ergonomic polish, geometry helpers, and typed accelerator status
+
+- {func}`~libvt.contrib.accelerator.counters` now returns a frozen
+  {class}`~libvt.contrib.accelerator.EngineCounters` dataclass (`active=False`
+  when inactive) instead of an untyped dictionary.
+- {class}`~libvt.contrib.accelerator.ImplementationStatus` adds `resolved: bool`
+  so {func}`~libvt.contrib.accelerator.status` reflects `LIBVT_IMPLEMENTATION`
+  before constructing the first {class}`~libvt.Terminal` without loading the
+  native engine.
+- {func}`~libvt.contrib.accelerator.select` now defaults to `mode="engine"`;
+  pass `mode="scanner"` explicitly when loading a custom printable-run scanner.
+- {meth}`~libvt.observation.Publications.observe` now raises `RuntimeError`
+  (instead of `StopIteration`) if called before an initial frame is published.
+- {class}`~libvt.surface.Surface` adds `.frame` so it satisfies
+  {class}`~libvt.frame.FrameSource`; {class}`~libvt.frame.PixelPosition` types
+  pixel coordinates on {attr}`~libvt.input.Mouse.pixels`;
+  {class}`~libvt.observation.View` adds {meth}`~libvt.observation.View.scroll_up`
+  and {meth}`~libvt.observation.View.scroll_down`; and `Row[col]` / `Region[row]`
+  out-of-bounds errors include the invalid index and axis size.
+- {attr}`~libvt.config.Identity.version_reply` (`XTVERSION`) now defaults to
+  `f"libvt {__version__}"`, {class}`~libvt.config.Config` and
+  {class}`~libvt.config.Theme` use compact non-default `repr`s, `dir(libvt)`
+  lists only public exports and submodules, and the empty `accelerator`,
+  `native`, and `tmux` extras were removed from `pyproject.toml`.
+
 ### Unified snapshot serialization and testing helpers
 
 - {class}`~libvt.contrib.syrupy.VtSnapshotExtension`,

@@ -159,6 +159,11 @@ class Surface:
             )
         return self._frame
 
+    @property
+    def frame(self) -> Frame:
+        """Return the last composed frame, satisfying ``FrameSource``."""
+        return self.to_frame()
+
 
 def _intervals(before: Row, after: Row) -> abc.Iterator[tuple[int, int]]:
     """Expand changed intervals to include both halves of intersected glyphs."""

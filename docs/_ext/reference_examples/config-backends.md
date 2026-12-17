@@ -305,9 +305,10 @@ b'\x1b[?6c'
 
 % example-for: accelerator/select
 
-Select the built-in scanner for one terminal. The
-{doc}`native scanner guide </topics/companion-scanner>` builds a shared library
-for the same argument and compares measured redraws.
+Restore pure Python for one terminal or load an external shared library. By
+default `select` expects a packed-row engine (`mode="engine"`); pass
+`mode="scanner"` to load a custom printable-run scanner such as the one built in
+the {doc}`native scanner guide </topics/companion-scanner>`.
 
 ```{doctest}
 >>> from libvt import Terminal
@@ -323,7 +324,7 @@ for the same argument and compares measured redraws.
 
 Ask which implementation new terminals use and why. The
 {doc}`packed-cells guide </topics/packed-cells>` covers `LIBVT_IMPLEMENTATION`
-and the `native` extra.
+and bundled native wheels.
 
 ```{doctest}
 >>> from libvt import Terminal
@@ -336,16 +337,27 @@ and the `native` extra.
 
 % example-for: accelerator/counters
 
-Read the default engine's work counters; the result is empty while the engine is
-not in use.
+Read the default engine's work counters; `active` is `False` while the
+engine is not in use.
 
 ```{doctest}
 >>> from libvt import Terminal
->>> from libvt.contrib.accelerator import counters
+>>> from libvt.contrib.accelerator import EngineCounters, counters
 >>> term = Terminal(rows=1, cols=8)
 >>> term.feed(b"hello")
 >>> report = counters()
->>> report == {} or report["native_calls"] > 0
+>>> isinstance(report, EngineCounters) and (not report.active or report.native_calls > 0)
+True
+```
+
+% example-for: accelerator/enginecounters
+
+Inspect typed work counters reported by {py:func}`counters`.
+
+```{doctest}
+>>> from libvt.contrib.accelerator import EngineCounters, counters
+>>> report = counters()
+>>> isinstance(report, EngineCounters) and report.attaches >= 0
 True
 ```
 

@@ -71,6 +71,13 @@ def test_mouse_pixels_and_alternate_scroll() -> None:
     assert (
         term.encode(Mouse("release", (1, 3), "left", pixels=(2, 0))) == b"\x1b[<0;2;0m"
     )
+    pixel_pos = vt.frame.PixelPosition(10, 20)
+    assert pixel_pos.x == 10 and pixel_pos.y == 20
+    assert (
+        unmeasured.encode(Mouse("press", (1, 3), "left", pixels=pixel_pos))
+        == unmeasured.encode(Mouse("press", (1, 3), "left", pixels=(10, 20)))
+        == b"\x1b[<0;10;20M"
+    )
     term.feed(b"\x1b[?1016l")
     assert term.encode(Mouse("release", (2, 250), "left")) == b"\x1b[M#\xff#"
 

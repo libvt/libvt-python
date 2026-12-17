@@ -187,7 +187,7 @@ def work(earlier: int, saved: dict[str, str] | None, scratch: pathlib.Path) -> R
                 original = Checkpoint(raw, limits).restore()
             finish(original, stream, cut)
             output["final"][key] = observation(original, scratch)
-    output["applied"] = accelerator.counters().get("bytes_applied", 0)
+    output["applied"] = accelerator.counters().bytes_applied
     return output
 
 

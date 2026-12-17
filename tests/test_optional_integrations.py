@@ -18,13 +18,7 @@ if t.TYPE_CHECKING:
 def test_base_import_and_packaged_optional_integrations(tmp_path: Path) -> None:
     """Import the base without optional software and decode a stored tmux capture."""
     dist = metadata.distribution("libvt")
-    assert set(dist.metadata.get_all("Provides-Extra") or ()) == {
-        "accelerator",
-        "native",
-        "pytest",
-        "syrupy",
-        "tmux",
-    }
+    assert set(dist.metadata.get_all("Provides-Extra") or ()) == {"pytest", "syrupy"}
     assert all("extra ==" in requirement for requirement in dist.requires or ())
     registered = {
         ep.name: ep.module for ep in dist.entry_points if ep.group == "pytest11"
@@ -45,6 +39,7 @@ names = set(dir(libvt))
 assert set(libvt.__all__) <= names
 modules = set('aio backends errors events input modes profiles style testing'.split())
 assert modules <= names
+assert not {"_buffers", "annotations", "importlib", "t"} & names
 assert all('libvt.' + m not in sys.modules for m in modules)
 assert all(m not in sys.modules for m in ('asyncio', 'pty', 'ctypes', 'libvt.terminal'))
 from libvt.contrib import accelerator, syrupy, tmux
@@ -76,7 +71,7 @@ def test_scanner_selection_and_restore_are_local_to_one_terminal(
     scan = loader.return_value.libvt_printable_end_v1
     scan.return_value = 5
     monkeypatch.setattr(ctypes, "CDLL", loader)
-    select(first, library)
+    select(first, library, mode="scanner")
     first.feed(b"HELLO")
     second.feed(b"THERE")
     select(first, None)

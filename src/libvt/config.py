@@ -9,6 +9,7 @@ import typing as t
 from collections import abc
 from dataclasses import dataclass
 
+from . import __version__
 from .errors import CheckpointError
 
 
@@ -29,7 +30,7 @@ class Identity:
     term: str = "xterm-256color"
     da1: bytes = b"\x1b[?62;22c"
     da2: bytes = b"\x1b[>1;10;0c"
-    version_reply: str = "libvt 0.1"
+    version_reply: str = f"libvt {__version__}"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -338,6 +339,30 @@ class Theme:
         object.__setattr__(self, "palette", captured)
         object.__setattr__(self, "scheme", scheme)
 
+    def __repr__(self) -> str:
+        """Render non-default theme attributes concisely."""
+        if self == _DEFAULT_THEME:
+            return "Theme()"
+        parts: list[str] = []
+        if self.foreground != _DEFAULT_THEME.foreground:
+            parts.append(f"foreground={self.foreground!r}")
+        if self.background != _DEFAULT_THEME.background:
+            parts.append(f"background={self.background!r}")
+        if self.cursor != _DEFAULT_THEME.cursor:
+            parts.append(f"cursor={self.cursor!r}")
+        if self.palette != _DEFAULT_THEME.palette:
+            changed = sum(
+                a != b
+                for a, b in zip(self.palette, _DEFAULT_THEME.palette, strict=True)
+            )
+            parts.append(f"palette=<{changed} custom>")
+        if self.scheme != _DEFAULT_THEME.scheme:
+            parts.append(f"scheme={self.scheme!r}")
+        return f"Theme({', '.join(parts)})"
+
+
+_DEFAULT_THEME = Theme()
+
 
 @dataclass(frozen=True, kw_only=True)
 class Config:
@@ -349,7 +374,7 @@ class Config:
     scrollback: int = 2000
     encoding: t.Literal["utf-8", "latin-1"] = "utf-8"
     newline_mode: bool = False
-    theme: Theme = Theme()
+    theme: Theme = _DEFAULT_THEME
 
     def __post_init__(self) -> None:
         """Validate the requested encoding, Unicode version and history capacity."""
@@ -357,6 +382,18 @@ class Config:
         if self.encoding not in {"utf-8", "latin-1"}:
             msg = f"unsupported parser encoding: {self.encoding!r}"
             raise ValueError(msg)
+
+    def __repr__(self) -> str:
+        """Render non-default configuration attributes concisely."""
+        if self == _DEFAULT_CONFIG:
+            return "Config()"
+        parts = [
+            f"{field.name}={value!r}"
+            for field in dataclasses.fields(self)
+            if (value := getattr(self, field.name))
+            != getattr(_DEFAULT_CONFIG, field.name)
+        ]
+        return f"Config({', '.join(parts)})"
 
 
 _DEFAULT_CONFIG = Config()

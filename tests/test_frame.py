@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 import pytest
 
 import libvt as vt
-from libvt.frame import CellSpan, Row
+from libvt.frame import Cell, CellSpan, Row
 from libvt.style import AnsiColor
 
 _PROTECTED_LINKED_ROW = (
@@ -816,3 +816,28 @@ def test_frame_modes_supports_ansi_mode_and_set_operations() -> None:
     assert 4 not in restored.frame.modes
     restored.feed(b"\x1b[4l")
     assert AnsiMode.INSERT not in restored.frame.modes
+
+
+def test_frame_and_row_out_of_bounds_errors_name_size() -> None:
+    """Direct row and column indexing includes index and axis length on failure."""
+    term = vt.Terminal(rows=2, cols=3)
+    frame = term.frame
+    with pytest.raises(IndexError, match="row index 9 out of range for size 2"):
+        _ = frame[9]
+    with pytest.raises(IndexError, match="row index 9 out of range for size 2"):
+        _ = frame[9, 0]
+    with pytest.raises(IndexError, match="col index 99 out of range for size 3"):
+        _ = frame[0, 99]
+    with pytest.raises(IndexError, match="row index -9 out of range for size 2"):
+        _ = frame[-9]
+    with pytest.raises(IndexError, match="row index -9 out of range for size 2"):
+        _ = frame[-9, 0]
+    with pytest.raises(IndexError, match="col index -99 out of range for size 3"):
+        _ = frame[0, -99]
+    with pytest.raises(IndexError, match="col index -99 out of range for size 3"):
+        _ = frame[0][-99]
+    with pytest.raises(IndexError, match="col index -99 out of range for size 3"):
+        _ = frame[0:1, -99]
+    plain = Row((Cell(), Cell(), Cell()))
+    with pytest.raises(IndexError, match="col index -99 out of range for size 3"):
+        _ = plain[-99]

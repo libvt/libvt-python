@@ -577,7 +577,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'syrupy'", specifier = ">=8.0" },
     { name = "syrupy", marker = "extra == 'syrupy'", specifier = ">=7.0.3" },
 ]
-provides-extras = ["accelerator", "native", "tmux", "pytest", "syrupy"]
+provides-extras = ["pytest", "syrupy"]
 
 [package.metadata.requires-dev]
 coverage = [

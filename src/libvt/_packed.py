@@ -601,10 +601,11 @@ class PackedRow(Row):
     def __getitem__(self, index: int | slice) -> Cell | Row:
         if isinstance(index, slice):
             return super().__getitem__(index)
+        if not -len(self) <= index < len(self):
+            msg = f"col index {index} out of range for size {len(self)}"
+            raise IndexError(msg)
         if index < 0:
             index += len(self)
-        if not 0 <= index < len(self):
-            raise IndexError(index)
         c = self._columns
         return _cell(c.raw(), index, c.styles, c.extras)
 

@@ -24,7 +24,7 @@ MODULES = {
         {
             "Read the viewport": "Frame Region Row Cell Run Cursor FrameSource BLANK",
             "Locate cells and rows": (
-                "Position Size CellPixels Rect Span CellSpan Match"
+                "Position PixelPosition Size CellPixels Rect Span CellSpan Match"
             ),
             "Track a publication": "Revision Changes RowChanges Fidelity changes",
             "Read shell metadata": (
@@ -251,7 +251,9 @@ MODULES = {
         "Native Engine",
         {
             "Select an engine or scanner": "select",
-            "Read the implementation": "status counters ImplementationStatus",
+            "Read the implementation": (
+                "status counters ImplementationStatus EngineCounters"
+            ),
         },
     ),
 }
@@ -372,6 +374,7 @@ CONSTRUCT = frozenset(
         "PosixPty",
         "ConPty",
         "CellPixels",
+        "PixelPosition",
         "Rect",
         "Position",
         "Size",
