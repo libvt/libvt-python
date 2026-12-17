@@ -3000,6 +3000,9 @@ static int exec_module(PyObject *m) {
         PyModule_AddIntConstant(m, "OPT_ORIGIN", VTP_OPT_ORIGIN) < 0 ||
         PyModule_AddIntConstant(m, "OPT_TOP_HISTORY", VTP_OPT_TOP_HISTORY) < 0 ||
         PyModule_AddIntConstant(m, "OPT_PROTECT", VTP_OPT_PROTECT) < 0 ||
+        PyModule_AddIntConstant(m, "OPT_ERASE_TO_HISTORY", VTP_OPT_ERASE_TO_HISTORY) < 0 ||
+        PyModule_AddIntConstant(m, "OPT_NO_HPR_VPR", VTP_OPT_NO_HPR_VPR) < 0 ||
+        PyModule_AddIntConstant(m, "OPT_REP_NO_WRAP", VTP_OPT_REP_NO_WRAP) < 0 ||
         PyModule_AddIntConstant(m, "TOKEN_MODE_BASE", VTP_TOKEN_MODE_BASE) < 0 ||
         PyModule_AddIntConstant(m, "OPT_SEVER_HISTORY", VTP_OPT_SEVER_HISTORY) < 0 ||
         PyModule_AddIntConstant(m, "STOP_TOKEN", VTP_STOP_TOKEN) < 0 ||

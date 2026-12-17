@@ -3009,6 +3009,8 @@ static uint32_t csi_dispatch(vtp_engine *e, const uint8_t *h, size_t hlen, uint8
         BUMP(e, cursor_applied, 1);
         break;
     case 'e':
+        if (e->options & VTP_OPT_NO_HPR_VPR)
+            return VTP_STOP_CSI_FINAL;
         /* VPR moves freely unless origin mode keeps it inside the margins. */
         goto_xy(e, origin_on(e) ? region_y(e, (int64_t)e->y + n) : (int64_t)e->y + n, e->x);
         BUMP(e, cursor_applied, 1);
@@ -3037,6 +3039,8 @@ static uint32_t csi_dispatch(vtp_engine *e, const uint8_t *h, size_t hlen, uint8
     }
     case 'C':
     case 'a':
+        if (final == 'a' && (e->options & VTP_OPT_NO_HPR_VPR))
+            return VTP_STOP_CSI_FINAL;
         goto_xy(e, e->y, (int64_t)e->x + n);
         BUMP(e, cursor_applied, 1);
         break;
@@ -3051,6 +3055,10 @@ static uint32_t csi_dispatch(vtp_engine *e, const uint8_t *h, size_t hlen, uint8
     case 'J':
     case 'K': {
         if (final == 'J' && (zero == 3 || zero == 22))
+            return VTP_STOP_ERASE_MODE;
+        if (final == 'J' && (e->options & VTP_OPT_ERASE_TO_HISTORY) && !(e->options & VTP_OPT_NEGATIVE) &&
+            (zero == 2 || (zero == 0 && e->y == 0 && e->x == 0 &&
+                           !(e->pending && (e->options & VTP_OPT_PHANTOM_COLUMN)))))
             return VTP_STOP_ERASE_MODE;
         if (e->wide_seen) {
             e->erase_dry = 1;
@@ -3095,6 +3103,8 @@ static uint32_t csi_dispatch(vtp_engine *e, const uint8_t *h, size_t hlen, uint8
         e->tok_len = 0;
         return VTP_STOP_TOKEN;
     case 'b': {
+        if (e->options & VTP_OPT_REP_NO_WRAP)
+            return VTP_STOP_CSI_FINAL;
         if (e->lead_len != 0)
             return VTP_STOP_UNICODE; /* the first repetition may complete a cluster */
         if (e->last == -2 || e->last == -3 || e->last > 127)

@@ -2526,3 +2526,72 @@ def test_native_and_python_frames_support_ansi_mode_membership() -> None:
         assert 4 not in term.frame.modes
         assert DecMode.AUTOWRAP in term.frame.modes
     same(pure, native)
+
+
+@pytest.mark.parametrize("strategy", ["cow", "copy"])
+@pytest.mark.parametrize("tmux_ver", ["3.8a", "master"])
+def test_tmux_profile_admits_native_and_matches_handbacks(
+    strategy: str, tmux_ver: str
+) -> None:
+    """Tmux profiles run ordinary sequences in C and match Python on hand-backs."""
+    from libvt.contrib import tmux
+
+    prof = tmux.profile(tmux_ver)
+    pure, native, binding = pair_aligned(strategy, 4, 16, 20, profile=prof)
+    payload = b"\x1b[32mhello tmux!\x1b[0m\r\nline2\x1b[2;4H" * 6
+    payload = payload[:220]
+    for term in (pure, native):
+        term.feed(payload)
+    same(pure, native)
+    counters = binding.counters()
+    assert counters["bytes_applied"] == len(payload)
+    assert counters["detaches"] == 0
+
+    edge_sequences = (
+        b"row1\r\nrow2\r\n\x1b[1;1H\x1b[0J",
+        b"rowA\r\nrowB\r\n\x1b[2;2H\x1b[0J",
+        b"primary\r\nline2\x1b[2J",
+        b"X" * 16 + b"\x1b[0J",
+        b"\x1b[2;3H\x1b[3aY\x1b[2eZ",
+        b"\x1b[1;14HA\x1b[6b",
+        b"\x1b[?1049halt1\r\nalt2\x1b[2J\x1b[?1049l",
+    )
+    for seq in edge_sequences:
+        for term in (pure, native):
+            term.feed(seq)
+        same(pure, native)
+    assert checkpoint_encodings(pure) == checkpoint_encodings(native)
+
+
+@pytest.mark.parametrize("strategy", ["cow", "copy"])
+def test_short_mixed_control_reads_cooldown_avoids_attach_thrashing(
+    strategy: str,
+) -> None:
+    """Repeated short reads mixing text with handed-back controls avoid thrashing."""
+    pure, native, binding = pair_with(strategy, rows=6, cols=40)
+    for i in range(200):
+        chunk = f"row-{i:03d}\x1b[1L".encode()
+        pure.feed(chunk)
+        native.feed(chunk)
+    same(pure, native)
+    counters = binding.counters()
+    assert counters["attaches"] <= 10
+    assert counters["refusals"]["short read during hand-back cooldown"] > 0
+
+
+def test_unhashable_terminal_subclass_skips_cooldown_cleanly() -> None:
+    """An unhashable Terminal subclass is refused without TypeError in actions()."""
+    from libvt.contrib import _native_engine
+
+    class UnhashableTerminal(vt.Terminal):
+        def __eq__(self, other: object) -> bool:
+            return self is other
+
+    assert LIBRARY is not None
+    binding = _native_engine.admit(LIBRARY, "cow", "strict")
+    assert binding is not None
+    term = UnhashableTerminal(rows=4, cols=20)
+    term._native = binding
+    term.feed(b"subclass\r\nok")
+    assert term.frame.lines[:2] == ("subclass", "ok")
+    assert binding.counters()["refusals"]["terminal or grid subclass"] >= 1
