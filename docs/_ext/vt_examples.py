@@ -585,7 +585,7 @@ def _format_module_ref(mod: str) -> str:
 
 def _format_api_ref(ref: str) -> str:
     """Format a safe Sphinx cross-reference to symbol or fixture *ref*."""
-    if ref.startswith(("libvt.contrib.pytest.vt_", "libvt.pytest_plugin.vt_")):
+    if ref.startswith("libvt.contrib.pytest.vt_"):
         short = ref.rsplit(".", 1)[-1]
         return f"{{fixture}}`{short}`"
     return f"{{py:obj}}`{ref}`"

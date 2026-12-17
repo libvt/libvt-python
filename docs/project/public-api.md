@@ -10,9 +10,8 @@ use `frame[row, col]`. A [held update](../topics/publications) leaves the
 published frame unchanged until the application finishes its redraw.
 
 The {doc}`API reference <../api/index>` groups modules by layer.
-The {doc}`module paths <../api/module-paths>` include compatibility imports
-for existing callers. Modules and names prefixed with `_` can change
-between releases.
+The {doc}`module paths <../api/module-paths>` cover internal and optional
+contrib modules. Modules and names prefixed with `_` can change between releases.
 
 ## Pre-1.0 Stability Policy
 

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import typing as t
 
-from libvt.input import Focus, InputEvent, Key, Mouse, Paste
+from libvt.input import Focus, InputEvent, Key, KeyModifier, Mouse, Paste
 from tests.fire_vectors import CellCheck, Value, cell
 
-SHIFT = frozenset({"shift"})
-ALT = frozenset({"alt"})
-CTRL = frozenset({"ctrl"})
+SHIFT: frozenset[KeyModifier] = frozenset({"shift"})
+ALT: frozenset[KeyModifier] = frozenset({"alt"})
+CTRL: frozenset[KeyModifier] = frozenset({"ctrl"})
 
 
 class InputStep(t.NamedTuple):

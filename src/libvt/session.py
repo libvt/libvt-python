@@ -1498,3 +1498,18 @@ def run(
     if check:
         result.check_returncode()
     return result
+
+
+__all__ = [
+    "Argv",
+    "Capture",
+    "Completed",
+    "InputDelivery",
+    "Process",
+    "RunOptions",
+    "Session",
+    "Source",
+    "SpawnOptions",
+    "run",
+    "spawn",
+]

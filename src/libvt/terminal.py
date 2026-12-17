@@ -37,6 +37,7 @@ from .frame import (
     Command,
     CommandOutput,
     Cursor,
+    CursorShape,
     Frame,
     Position,
     Rect,
@@ -51,6 +52,7 @@ from .frame import (
 from .graphics import (
     _KITTY_IDENTIFIERS,
     _MAX_IDENTIFIER,
+    GraphicsProtocol,
     Placement,
     _anchored,
     _crop,
@@ -170,7 +172,7 @@ def _palette_index(text: str) -> int | None:
 def _parse_rgb(spec: str) -> RGB | None:
     spec = spec.strip()
     if re.fullmatch(r"#[0-9a-fA-F]{6}", spec):
-        return int(spec[1:3], 16), int(spec[3:5], 16), int(spec[5:7], 16)
+        return RGB(int(spec[1:3], 16), int(spec[3:5], 16), int(spec[5:7], 16))
     match = re.fullmatch(
         r"rgb:([a-f0-9]{1,4})/([a-f0-9]{1,4})/([a-f0-9]{1,4})",
         spec,
@@ -179,7 +181,7 @@ def _parse_rgb(spec: str) -> RGB | None:
     if not match:
         return None
     red, green, blue = (int(c, 16) * 255 // (16 ** len(c) - 1) for c in match.groups())
-    return red, green, blue
+    return RGB(red, green, blue)
 
 
 class _Restored:
@@ -311,7 +313,7 @@ class Terminal:
         self._replies = bytearray()
         self._requests.clear()
         self._tracking = self._mouse_encoding = 0
-        self._shape = "block"
+        self._shape: CursorShape = "block"
         self._blinking = True
         self._hold: HoldToken | None = None
         self._finished = self._failed = False
@@ -2525,7 +2527,12 @@ class Terminal:
         return {p.image_id for p in before if id(p) not in remaining}
 
     def _place(
-        self, proto: str, ident: int, width: int, height: int, attrs: dict[str, str]
+        self,
+        proto: GraphicsProtocol,
+        ident: int,
+        width: int,
+        height: int,
+        attrs: dict[str, str],
     ) -> None:
         g = self._g
         if not self._config.limits._within("max_image_dimension", max(width, height)):
@@ -2873,3 +2880,6 @@ def strip(data: abc.Buffer | str, /) -> str:
         else ""
         for a in actions
     )
+
+
+__all__ = ["Boundary", "HoldToken", "Step", "Terminal", "render", "strip"]

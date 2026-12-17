@@ -48,6 +48,7 @@ from .unicode import graphemes, joins, width
 
 __all__ = [
     "Actual",
+    "ColorMode",
     "CursorExpectation",
     "Golden",
     "MaskSpec",
@@ -69,6 +70,7 @@ format_flight_recorder = _recorder.format_flight_recorder
 ScriptedTransport = _scripted.ScriptedTransport
 
 type Actual = Region | FrameSource
+type ColorMode = Literal["tokens", "resolved"]
 type _EarlierGolden = Literal[
     "before-padding", "before-underline", "before-gaps", "with-gaps"
 ]
@@ -354,7 +356,7 @@ def golden(
     mask: abc.Iterable[MaskSpec] = (),
     scrubbers: abc.Sequence[ScrubberSpec] = (),
     include_cursor: bool = True,
-    colors: str = "tokens",
+    colors: ColorMode = "tokens",
 ) -> Golden:
     """Capture styled cells with optional scrubbers, masks and cursor metadata.
 
@@ -378,7 +380,7 @@ def _golden(
     f: Region,
     masked: abc.Mapping[int, abc.Container[int]] | None = None,
     include_cursor: bool = True,
-    colors: str = "tokens",
+    colors: ColorMode = "tokens",
     *,
     fill_spacers: bool = True,
     include_styles: bool = True,
@@ -830,7 +832,7 @@ def serialize_vt_snapshot(
     scrubbers: abc.Sequence[ScrubberSpec] = (),
     include_cursor_shape: bool = True,
     include_styles: bool = True,
-    colors: str = "tokens",
+    colors: ColorMode = "tokens",
 ) -> str:
     """Serialize a publication, a prepared region or a cell-level transition."""
     return _serialize_view(
@@ -848,7 +850,7 @@ def _render_golden(
     visible: range,
     masks: tuple[_Rule, ...],
     *,
-    colors: str,
+    colors: ColorMode,
     include_styles: bool,
     include_cursor_shape: bool,
 ) -> str:
@@ -868,7 +870,7 @@ def _serialize_view(
     include_styles: bool = True,
     *,
     mask_rules: tuple[_Rule, ...] = (),
-    colors: str = "tokens",
+    colors: ColorMode = "tokens",
 ) -> str:
     view = actual if isinstance(actual, VtScreenView) else VtScreenView(actual)
     rules = defaults + view._rules

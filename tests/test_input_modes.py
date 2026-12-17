@@ -6,9 +6,9 @@ import pytest
 
 import libvt as vt
 from libvt.errors import UnsafePasteError
-from libvt.input import Focus, Key, Mouse, Paste
+from libvt.input import Focus, Key, KeyModifier, Mouse, Paste
 
-CTRL = frozenset({"ctrl"})
+CTRL: frozenset[KeyModifier] = frozenset({"ctrl"})
 type Step = tuple[bytes, tuple[tuple[Key, bytes], ...]]
 
 # xterm tilde codes for F13 to F35, then the Kitty private-use key numbers.
@@ -175,7 +175,7 @@ def test_kitty_alternate_keys_and_cursor_editing_modifiers(flags: int) -> None:
     term = vt.Terminal()
     term.feed(f"\x1b[>{flags}u".encode())
     typed = bool(flags & 2)
-    shift_alt = frozenset({"shift", "alt"})
+    shift_alt: frozenset[KeyModifier] = frozenset({"shift", "alt"})
     for name, bare, lead, final in (
         ("up", "\x1b[A", "\x1b[1", "A"),
         ("left", "\x1b[D", "\x1b[1", "D"),
@@ -190,7 +190,7 @@ def test_kitty_alternate_keys_and_cursor_editing_modifiers(flags: int) -> None:
         release = f"{lead};1:3{final}".encode() if typed else b""
         assert term.encode(Key(name, action="release")) == release
     with pytest.raises(ValueError, match="key action"):
-        Key("a", action="hold")
+        Key("a", action="hold")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="single character"):
         Key("a", shifted="ab")
 
@@ -241,7 +241,7 @@ def test_x10_and_classic_mouse_reports_by_tracking_mode(
     """X10 reports primary button presses only; later modes add releases and motion."""
     term = vt.Terminal()
     term.feed(b"\x1b[?9h" + encoding)
-    for modifiers in (frozenset[str](), frozenset({"alt"})):
+    for modifiers in (frozenset[KeyModifier](), frozenset[KeyModifier]({"alt"})):
         for button in ("wheel_up", "wheel_down", None):
             assert term.encode(Mouse("press", (1, 2), button, modifiers)) == b""
         for button, packet in zip(("left", "middle", "right"), packets, strict=True):

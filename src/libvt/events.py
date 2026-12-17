@@ -314,3 +314,31 @@ type KnownEvent = (
     | Passthrough
     | Diagnostic
 )
+
+__all__ = [
+    "Bell",
+    "ClipboardRead",
+    "ClipboardWrite",
+    "ColorSchemeQueried",
+    "CommandReported",
+    "Diagnostic",
+    "DirectoryChanged",
+    "EraseCause",
+    "Erased",
+    "Event",
+    "GraphicChanged",
+    "HoldChanged",
+    "InBandResize",
+    "KnownEvent",
+    "Notification",
+    "NotificationSource",
+    "NotificationUrgency",
+    "Passthrough",
+    "PromptMark",
+    "Resized",
+    "ShellPropertyChanged",
+    "StatusChanged",
+    "TitleChanged",
+    "Urgency",
+    "WindowResizeRequested",
+]

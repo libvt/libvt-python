@@ -43,8 +43,7 @@ assert not {"_buffers", "annotations", "importlib", "t"} & names
 assert all('libvt.' + m not in sys.modules for m in modules)
 assert all(m not in sys.modules for m in ('asyncio', 'pty', 'ctypes', 'libvt.terminal'))
 from libvt.contrib import accelerator, syrupy, tmux
-from libvt.accelerator import select
-assert select is accelerator.select
+select = accelerator.select
 assert tmux.decode_capture(b'READY', rows=1, cols=5).frame.text == 'READY'
 term = libvt.Terminal(rows=1, cols=5)
 select(term, None)
@@ -87,9 +86,7 @@ def test_scanner_selection_and_restore_are_local_to_one_terminal(
     [
         ((), True),
         (("libvt.contrib.pytest",), True),
-        (("libvt.pytest_plugin",), True),
-        (("libvt", "libvt.contrib.pytest", "libvt.pytest_plugin"), False),
-        (("libvt.pytest_plugin", "libvt.contrib.pytest", "libvt"), False),
+        (("libvt", "libvt.contrib.pytest"), False),
     ],
 )
 def test_explicit_and_automatic_fixtures_share_one_owner(
@@ -99,9 +96,8 @@ def test_explicit_and_automatic_fixtures_share_one_owner(
     case = tmp_path / "test_consumer.py"
     case.write_text(
         "from libvt.contrib import pytest as plugin\n"
-        "from libvt.pytest_plugin import TerminalFactory, vt_factory as old_factory\n"
+        "from libvt.contrib.pytest import TerminalFactory, vt_factory\n"
         "def test_fixture(vt_factory: TerminalFactory, request):\n"
-        "    assert old_factory is plugin.vt_factory\n"
         "    manager = request.config.pluginmanager\n"
         "    assert manager.get_plugin('libvt.contrib.pytest') is plugin\n"
         "    term = vt_factory(rows=1, cols=5)\n"
@@ -126,11 +122,7 @@ def test_first_native_output_through_the_async_fixture(vt_pty: PtyFactory) -> No
     import asyncio
 
     from libvt.aio import AsyncSession, open_pty
-    from libvt.contrib.pytest import PtyFactory
     from libvt.events import Bell
-    from libvt.pytest_plugin import PtyFactory as LegacyPtyFactory
-
-    assert PtyFactory is LegacyPtyFactory
 
     async def collect() -> None:
         child = [sys.executable, "-c", r"import os; os.write(1,b'\x1b[32mcaf\xe9\x07')"]
@@ -251,7 +243,7 @@ def test_child(vt_pty):
             "pytest",
             "-q",
             "-p",
-            "libvt.pytest_plugin",
+            "libvt.contrib.pytest",
             f"--vt-replay-dir={folder}",
             source,
         ],

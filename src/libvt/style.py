@@ -7,12 +7,9 @@ import enum
 import typing as t
 from dataclasses import dataclass
 
-from . import config
-from .config import Theme
+from .config import RGB, Theme
 
 if t.TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from .frame import Cell
 
 
@@ -50,33 +47,20 @@ class Indexed:
             raise ValueError(msg)
 
 
-class _Channels(t.NamedTuple):
-    r: int
-    g: int
-    b: int
-
-
-class RGB(_Channels):
-    """A direct color with immutable red, green and blue channels from 0 to 255."""
-
-    __slots__ = ()
-    __repr__ = tuple.__repr__
-
-    def __new__(cls, r: int, g: int, b: int) -> t.Self:
-        """Construct a color from three unsigned 8-bit channels."""
-        if not all(isinstance(channel, int) for channel in (r, g, b)):
-            msg = "RGB channels must be integers"
-            raise TypeError(msg)
-        if not all(0 <= channel <= 255 for channel in (r, g, b)):
-            msg = f"RGB channels must be in 0..255, got ({r}, {g}, {b})"
-            raise ValueError(msg)
-        return super().__new__(cls, int(r), int(g), int(b))
-
-    @classmethod
-    def _make(cls, iterable: Iterable[int]) -> t.Self:
-        """Validate channels on named-tuple replacement as well as construction."""
-        r, g, b = iterable
-        return cls(r, g, b)
+__all__ = [
+    "RGB",
+    "AnsiColor",
+    "Appearance",
+    "Color",
+    "Hyperlink",
+    "Indexed",
+    "IndexedColor",
+    "RgbColor",
+    "Style",
+    "UnderlineStyle",
+    "sgr",
+    "wire",
+]
 
 
 class UnderlineStyle(enum.IntEnum):
@@ -92,7 +76,7 @@ class UnderlineStyle(enum.IntEnum):
 
 IndexedColor = Indexed
 RgbColor = RGB
-type Color = AnsiColor | Indexed | config.RGB | None
+type Color = AnsiColor | Indexed | RGB | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +91,13 @@ class Hyperlink:
         return self
 
 
-@dataclass(frozen=True, slots=True)
+def _normalize_color(color: Color | tuple[int, int, int]) -> Color:
+    if isinstance(color, tuple) and not isinstance(color, RGB):
+        return RGB(*color)
+    return color
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class Style:
     """The frozen SGR attributes for a cell or style run."""
 
@@ -124,19 +114,41 @@ class Style:
     strike: bool = False
     overline: bool = False
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        fg: Color | tuple[int, int, int] = None,
+        bg: Color | tuple[int, int, int] = None,
+        underline: int = UnderlineStyle.NONE,
+        underline_color: Color | tuple[int, int, int] = None,
+        bold: bool = False,
+        dim: bool = False,
+        italic: bool = False,
+        blink: bool = False,
+        reverse: bool = False,
+        conceal: bool = False,
+        strike: bool = False,
+        overline: bool = False,
+    ) -> None:
         """Retain named channels and underline kinds for tuple and integer inputs."""
-        for attr in ("fg", "bg", "underline_color"):
-            color = getattr(self, attr)
-            if isinstance(color, tuple) and not isinstance(color, RGB):
-                object.__setattr__(self, attr, RGB(*color))
-        kind = self.underline
-        if (
-            isinstance(kind, int)
-            and not isinstance(kind, UnderlineStyle)
-            and 0 <= kind <= 5
-        ):
-            object.__setattr__(self, "underline", UnderlineStyle(kind))
+        object.__setattr__(self, "fg", _normalize_color(fg))
+        object.__setattr__(self, "bg", _normalize_color(bg))
+        kind = (
+            UnderlineStyle(underline)
+            if isinstance(underline, int)
+            and not isinstance(underline, UnderlineStyle)
+            and 0 <= underline <= 5
+            else underline
+        )
+        object.__setattr__(self, "underline", kind)
+        object.__setattr__(self, "underline_color", _normalize_color(underline_color))
+        object.__setattr__(self, "bold", bold)
+        object.__setattr__(self, "dim", dim)
+        object.__setattr__(self, "italic", italic)
+        object.__setattr__(self, "blink", blink)
+        object.__setattr__(self, "reverse", reverse)
+        object.__setattr__(self, "conceal", conceal)
+        object.__setattr__(self, "strike", strike)
+        object.__setattr__(self, "overline", overline)
 
 
 _FLAGS = {
@@ -233,7 +245,7 @@ def sgr(style: Style, groups: tuple[tuple[int | None, ...], ...]) -> Style:
                     and b is not None
                     and all(0 <= c <= 255 for c in (r, g, b))
                 ):
-                    color = (r, g, b)
+                    color = RGB(r, g, b)
             if color is not None:
                 style = dataclasses.replace(
                     style, **{{38: "fg", 48: "bg", 58: "underline_color"}[n]: color}
@@ -270,7 +282,7 @@ class Appearance:
     theme: Theme
     reverse: bool = False
 
-    def resolve_rgb(self, color: Color, *, default_rgb: config.RGB) -> config.RGB:
+    def resolve_rgb(self, color: Color, *, default_rgb: RGB) -> RGB:
         """Resolve a symbolic color in the palette captured by this publication."""
         if isinstance(color, AnsiColor):
             return self.theme.palette[color]
@@ -278,7 +290,7 @@ class Appearance:
             return self.theme.palette[color.index]
         return default_rgb if color is None else color
 
-    def colors(self, cell: Cell) -> tuple[config.RGB, config.RGB]:
+    def colors(self, cell: Cell) -> tuple[RGB, RGB]:
         """Resolve default screen colors and then the cell's own rendition."""
         fg_default, bg_default = self.theme.foreground, self.theme.background
         if self.reverse:

@@ -191,7 +191,7 @@ def test_external_prompt_records_its_intentional_failure(
         "pytest",
         "-q",
         "-p",
-        "libvt.pytest_plugin",
+        "libvt.contrib.pytest",
         str(script),
         "--vt-replay-dir",
         str(tmp_path / "failure"),

@@ -379,7 +379,7 @@ def test_tiled_wrap_keeps_the_separator_at_its_own_column(
 ) -> None:
     """A pane's wrap margin becomes a normal column inside the window."""
     from libvt import Terminal
-    from libvt.frame import CellSpan, Span
+    from libvt.frame import Span
     from libvt.style import AnsiColor
 
     left = Terminal(rows=2, cols=3)
@@ -390,7 +390,7 @@ def test_tiled_wrap_keeps_the_separator_at_its_own_column(
     combined = tmux.compose(layout, {"%0": left, "%1": right})
     assert combined.lines[0] == combined.display_lines[0] == edge + "│XYZ"
     assert combined.find(edge + "│")[0].spans == (Span(0, 0, 4),)
-    assert combined.find_cells("│")[0] == CellSpan(0, 3, 4)
+    assert combined.find_cells("│")[0] == Span(0, 3, 4)
     assert not combined[0].wrapped and left.frame[0].wrapped
     assert left.frame[0, 2].role == "spacer"
     if edge == "A界":

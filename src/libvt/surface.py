@@ -273,3 +273,6 @@ def _vt_delta(previous: Frame | None, following: Frame) -> bytes:
             for start, stop in _intervals(before, after):
                 _paint_interval(painter, after, y, start, stop)
     return painter.finish(following)
+
+
+__all__ = ["Surface", "diff_vt"]

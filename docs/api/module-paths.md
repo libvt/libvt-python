@@ -27,15 +27,12 @@ Size(rows=2, cols=10)
 ```{py:module} libvt.contrib
 ```
 
-Import an optional integration from `libvt.contrib` when you need it.
-The earlier {py:mod}`libvt.accelerator` and {py:mod}`libvt.pytest_plugin`
-paths lead to the same {doc}`scanner <accelerator/index>` and
-{doc}`pytest fixtures <pytest-plugin/index>`.
+Import an optional integration from `libvt.contrib` when you need it, such as
+the {doc}`scanner <accelerator/index>` or {doc}`pytest fixtures <pytest-plugin/index>`.
 
 ```{doctest}
->>> from libvt.accelerator import select
 >>> from libvt.contrib import accelerator
->>> select is accelerator.select
+>>> callable(accelerator.select)
 True
 ```
 

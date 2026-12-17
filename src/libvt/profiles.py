@@ -63,3 +63,5 @@ LINUX_CONSOLE = Profile(
         status_queries=False, decrqss=False, xtgettcap=False, sixel_registers=None
     ),
 )
+
+__all__ = ["DEFAULT", "GHOSTTY", "KITTY", "LINUX_CONSOLE", "XTERM"]

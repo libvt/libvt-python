@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import groupby, zip_longest
 
@@ -106,7 +106,7 @@ def column_lengths(text: str, cols: int) -> list[int]:
     return []
 
 
-def golden_column_lengths(text: str, cols: int, empty: dict[int, str]) -> list[int]:
+def golden_column_lengths(text: str, cols: int, empty: Mapping[int, str]) -> list[int]:
     """Reconstruct a golden using its recorded wide continuations and spacers."""
     glyphs = graphemes(text)
     if len(glyphs) == cols - len(empty):

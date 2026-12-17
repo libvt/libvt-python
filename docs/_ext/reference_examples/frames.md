@@ -55,22 +55,6 @@ encoding mouse events.
 True
 ```
 
-% example-for: frames/cellspan
-
-Use {py:meth}`~libvt.frame.Region.find_cells` to turn a literal hit into
-half-open display columns. The wide glyph occupies both selected columns.
-A search can also start with the spaces before a word.
-
-```{doctest}
->>> from libvt import Terminal
->>> term = Terminal(rows=1, cols=10)
->>> term.feed_text("a界b界  Go")
->>> [(hit.row, hit.start, hit.stop) for hit in term.frame.find_cells("界")]
-[(0, 1, 3), (0, 4, 6)]
->>> term.frame.find_cells("  Go")
-(CellSpan(row=0, start=6, stop=10),)
-```
-
 % example-for: frames/changes
 
 A renderer opening a new terminal requests a full repaint. Once it has saved a
@@ -395,17 +379,20 @@ Compare a crop's display dimensions with its source viewport using
 
 % example-for: frames/span
 
-Map a search match to the exact physical cells to highlight, including both
-columns of a wide glyph.
+Map a logical {py:meth}`~libvt.frame.Region.find` match or a physical
+{py:meth}`~libvt.frame.Region.find_cells` hit to exact half-open display
+columns, including both columns of a wide glyph.
 
 ```{doctest}
 >>> from libvt import Terminal
->>> term = Terminal(rows=1, cols=7)
->>> term.feed_text("A界B")
+>>> term = Terminal(rows=1, cols=10)
+>>> term.feed_text("A界B  Go")
 >>> match, = term.frame.find("界B")
 >>> span, = match.spans
 >>> span.row, list(range(span.start, span.stop))
 (0, [1, 2, 3])
+>>> term.frame.find_cells("  Go")
+(Span(row=0, start=4, stop=8),)
 ```
 
 % example-for: frames/statusmap

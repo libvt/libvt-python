@@ -38,9 +38,7 @@ See {doc}`Store a styled snapshot </topics/visual-snapshots>`.
 ## Import optional integrations
 
 Import fixture factories from {py:mod}`libvt.contrib.pytest` and the native
-scanner selector from {py:mod}`libvt.contrib.accelerator`. The old
-`libvt.pytest_plugin` and `libvt.accelerator` imports still resolve the same
-fixture and scanner functions. The
+scanner selector from {py:mod}`libvt.contrib.accelerator`. The
 {doc}`integration guide </topics/integrations>` includes explicit pytest loading
 and native requirements.
 

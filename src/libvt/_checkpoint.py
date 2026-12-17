@@ -1066,8 +1066,15 @@ def _unplacement(value: object) -> graphics.Placement:
         visible = int.from_bytes(raw, "little")
         if not raw or not raw[-1] or visible.bit_length() > cells:
             _fail("visibility mask")
+    protocol_name = _str(record["protocol"], "placement", 16)
+    if protocol_name == "sixel":
+        protocol: graphics.GraphicsProtocol = "sixel"
+    elif protocol_name == "kitty":
+        protocol = "kitty"
+    else:
+        _fail("placement")
     return graphics.Placement(
-        _str(record["protocol"], "placement", 16),
+        protocol,
         _int(record["image_id"], "placement"),
         _int(record["placement_id"], "placement"),
         frame.Rect(row, col, rows, cols),
@@ -1661,13 +1668,22 @@ class _Reader:
             position = _list(c["position"], "cursor", 2)
             if len(position) != 2:
                 _fail("cursor")
+            shape_name = _str(c["shape"], "cursor", 16)
+            if shape_name == "block":
+                shape: frame.CursorShape = "block"
+            elif shape_name == "underline":
+                shape = "underline"
+            elif shape_name == "bar":
+                shape = "bar"
+            else:
+                _fail("cursor")
             cursor = frame.Cursor(
                 frame.Position(
                     _int(position[0], "cursor", -_I31, _I31),
                     _int(position[1], "cursor", -_I31, _I31),
                 ),
                 _bool(c["visible"], "cursor"),
-                _str(c["shape"], "cursor", 16),
+                shape,
                 _bool(c["blinking"], "cursor"),
                 _bool(c["pending_wrap"], "cursor"),
             )

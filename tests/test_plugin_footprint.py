@@ -15,7 +15,6 @@ PLUGIN_MODULES = {
     "libvt.contrib",
     "libvt.contrib._plugin_names",
     "libvt.contrib.pytest",
-    "libvt.pytest_plugin",
 }
 ADAPTER_SIDE = {
     "libvt.aio",
@@ -40,12 +39,12 @@ def run(*argv: str, cwd: pathlib.Path | None = None, **env: str) -> str:
     return done.stdout
 
 
-def test_importing_the_plugin_loads_five_library_modules_and_no_asyncio() -> None:
+def test_importing_the_plugin_loads_only_plugin_modules_and_no_asyncio() -> None:
     """The plugin stays import-light: no event loop, no terminal, no Syrupy adapter."""
     found = json.loads(
         run(
             "-c",
-            "import json, sys, libvt.pytest_plugin\n"
+            "import json, sys, libvt.contrib.pytest\n"
             "print(json.dumps([m for m in sys.modules\n"
             "    if m == 'libvt' or m.startswith('libvt.') or m == 'asyncio']))",
         )
@@ -110,11 +109,10 @@ def loaded_before_a_snapshot_test(out: str) -> set[str]:
 @pytest.mark.parametrize(
     "plugins",
     [
-        ("syrupy", "libvt.pytest_plugin"),
-        ("syrupy", "libvt.pytest_plugin", "libvt.contrib.syrupy"),
+        ("syrupy", "libvt.contrib.pytest"),
         ("syrupy", "libvt.contrib.pytest", "libvt.contrib.syrupy"),
     ],
-    ids=["plugin", "plugin-and-adapter", "contrib-names"],
+    ids=["plugin", "contrib-names"],
 )
 @pytest.mark.slow  # Collect a fresh project with pytest.
 def test_a_session_without_snapshots_never_loads_the_adapter(

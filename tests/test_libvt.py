@@ -22,7 +22,7 @@ import zipfile
 import pytest
 
 import libvt
-from docs._ext.vt_reference_catalog import MODULES, PREVIOUS_MODULES
+from docs._ext.vt_reference_catalog import MODULES
 from libvt.style import AnsiColor
 from tests._docs_codeblocks import parse_markdown_blocks
 
@@ -118,9 +118,6 @@ def _public_modules() -> set[str]:
 def _declared_modules() -> set[str]:
     """Collect modules the reference catalog or a hand-written page declares."""
     declared = {f"libvt.{name}" for name in MODULES}
-    declared.update(
-        alias for name, alias in PREVIOUS_MODULES.items() if name in declared
-    )
     directive = re.compile(r"\{py:module\}\s+(libvt[\w.]*)")
     for page in (_ROOT / "docs" / "api").glob("*.md"):
         declared.update(directive.findall(page.read_text(encoding="utf-8")))
@@ -438,3 +435,63 @@ def test_compact_reprs_xtversion_dir_and_buffer_hint() -> None:
     assert term.take_replies() == f"\x1bP>|libvt {libvt.__version__}\x1b\\".encode()
     with pytest.raises(TypeError, match=r"expected a bytes-like Buffer.*feed_text"):
         term.feed("hello")  # ty: ignore[invalid-argument-type]
+
+
+def test_unified_rgb_replace_helpers_span_and_module_all() -> None:
+    """Verify RGB, replace() helpers, Span hits, and module __all__ exports."""
+    import dataclasses
+    import importlib
+    import pickle
+
+    from libvt import config, profiles, style
+    from libvt.frame import Span
+
+    assert config.RGB is style.RGB
+    default_theme = config.Theme()
+    assert isinstance(default_theme.foreground, config.RGB)
+    assert isinstance(default_theme.palette[0], config.RGB)
+    with pytest.raises(TypeError, match="integers"):
+        config.RGB(True, 0, 0)
+    with pytest.raises(TypeError, match="integers"):
+        config.RGB._make((True, 0, 0))
+
+    styled = style.Style(fg=(1, 2, 3), underline=3, bold=True)
+    assert isinstance(styled.fg, config.RGB)
+    assert dataclasses.replace(styled, bg=(4, 5, 6)).bg == config.RGB(4, 5, 6)
+    assert pickle.loads(pickle.dumps(styled)) == styled
+
+    updated_theme = default_theme.replace(
+        foreground=(12, 34, 56),
+        palette=[(9, 8, 7)] * 256,
+        palette_overrides={1: (200, 10, 20)},
+        scheme="light",
+    )
+    assert updated_theme.foreground == config.RGB(12, 34, 56)
+    assert updated_theme.palette[0] == config.RGB(9, 8, 7)
+    assert updated_theme.palette[1] == config.RGB(200, 10, 20)
+    assert updated_theme.scheme == "light"
+    assert updated_theme.background == default_theme.background
+    with pytest.raises(TypeError, match=r"integer in 0\.\.255"):
+        default_theme.replace(palette_overrides={True: (1, 2, 3)})
+    with pytest.raises(ValueError, match=r"0\.\.255"):
+        default_theme.replace(palette_overrides={256: (1, 2, 3)})
+
+    replaced_profile = profiles.DEFAULT.replace(
+        version="2",
+        queries=config.QueryBehavior(color_queries=False),
+    )
+    assert replaced_profile.version == "2"
+    assert not replaced_profile.queries.color_queries
+    assert replaced_profile.identity == profiles.DEFAULT.identity
+
+    term = libvt.Terminal(rows=1, cols=6)
+    term.feed_text("ab界")
+    hits = term.frame.find_cells("界")
+    assert hits == (Span(0, 2, 4),)
+    assert isinstance(hits[0], Span)
+
+    for module_name in sorted(_public_modules()):
+        mod = importlib.import_module(module_name)
+        exports = getattr(mod, "__all__", None)
+        assert isinstance(exports, list), f"{module_name} missing __all__"
+        assert all(hasattr(mod, name) for name in exports), module_name

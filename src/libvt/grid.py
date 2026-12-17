@@ -1040,3 +1040,6 @@ class Grid:
             link,
             protected,
         )
+
+
+__all__ = ["Grid", "geometry"]

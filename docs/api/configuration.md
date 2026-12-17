@@ -1,7 +1,7 @@
 # Configuration & Runtime
 
 Emulation config, host profiles, error hierarchy, optional native engine
-controls and compatibility module paths.
+controls and additional module paths.
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
@@ -38,7 +38,7 @@ controls and compatibility module paths.
 :link: module-paths
 :link-type: doc
 
-`libvt.grid`, `libvt.contrib` and compatibility import locations.
+`libvt.grid`, `libvt.contrib` and additional module paths.
 :::
 
 ::::

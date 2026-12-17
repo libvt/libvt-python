@@ -545,7 +545,7 @@ def test_passes(vt_terminal):
                 "-p",
                 "no:cacheprovider",
                 "-p",
-                "libvt.pytest_plugin",
+                "libvt.contrib.pytest",
                 f"--vt-replay-dir={tmp_path / 'logs'}",
                 "test_case.py",
             ],

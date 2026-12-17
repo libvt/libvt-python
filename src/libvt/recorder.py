@@ -142,3 +142,12 @@ def _describe_flight_recorder(target: Terminal, sink: FlightRecorder | None) -> 
         lines.append(f"  recent_bytes ({len(tail)}/{sink.total_bytes}B): {tail!r}")
         lines.extend(f"    {line}" for line in format_explain(tail).splitlines()[-12:])
     return "\n".join(lines)
+
+
+__all__ = [
+    "CompositeRecorder",
+    "FlightRecorder",
+    "TerminalRecorder",
+    "find_flight_recorder",
+    "format_flight_recorder",
+]

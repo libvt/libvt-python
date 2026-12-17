@@ -22,7 +22,7 @@ from ..frame import (
     Row,
     Size,
 )
-from ..style import AnsiColor, Color, Indexed, Style
+from ..style import RGB, AnsiColor, Color, Indexed, Style
 from ..unicode import graphemes, width
 from ._tmux_profile import parse_version
 
@@ -255,7 +255,7 @@ def _border_color(text: str, fallback: Color, theme: dict[str, Color]) -> Color:
         return None
     if re.fullmatch(r"#[0-9a-f]{6}", text):
         r, g, b = bytes.fromhex(text[1:])
-        return r, g, b
+        return RGB(r, g, b)
     if indexed := re.fullmatch(r"colou?r(\d{1,3})", text):
         n = int(indexed[1])
         if n <= 255:
@@ -623,3 +623,13 @@ def compose(
             frozenset(unavailable),
         ),
     )
+
+
+__all__ = [
+    "BorderLines",
+    "BorderStatus",
+    "Layout",
+    "PaneBorder",
+    "compose",
+    "parse_layout",
+]

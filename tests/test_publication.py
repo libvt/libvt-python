@@ -997,7 +997,9 @@ def test_physical_cell_lookup_keeps_gaps_clusters_and_retained_coordinates() -> 
     hits = frame.find_cells("界界")
     assert [(h.row, h.start, h.stop) for h in hits] == [(0, 2, 6), (0, 4, 8)]
     first = hits[0]
-    assert not isinstance(first, tuple) and hash(copy.deepcopy(first)) == hash(first)
+    assert isinstance(first, vt.frame.Span) and hash(copy.deepcopy(first)) == hash(
+        first
+    )
     assert pickle.loads(pickle.dumps(first)) == first
     assert frame[first.row, first.start : first.stop].text == "界界"
     assert frame.find_cells("e") == () and frame.find_cells("\u0301") == ()
