@@ -343,3 +343,6 @@ def format_explain(data: abc.Buffer | str, /) -> str:
         f"{x.start}:{x.stop} {x.family} {x.mnemonic} {x.description}"
         for x in explain(data)
     )
+
+
+__all__ = ["ExplainedSpan", "explain", "format_explain"]

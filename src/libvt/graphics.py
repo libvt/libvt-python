@@ -15,12 +15,14 @@ from dataclasses import dataclass
 from .config import Limits, _ReplayLimits
 from .frame import Position, Rect
 
+type GraphicsProtocol = t.Literal["sixel", "kitty"]
+
 
 @dataclass(frozen=True, slots=True)
 class Placement:
     """A guest image in retained row coordinates, with its cell and pixel extent."""
 
-    protocol: str
+    protocol: GraphicsProtocol
     image_id: int
     placement_id: int
     rect: Rect
@@ -558,3 +560,11 @@ def _image(
         )
         raise ValueError(msg)
     return w, h, True
+
+
+__all__ = [
+    "GraphicsProtocol",
+    "Placement",
+    "extract_png_dimensions",
+    "scan_sixel_geometry",
+]

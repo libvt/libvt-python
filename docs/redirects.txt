@@ -14,6 +14,7 @@
 "api/contrib_tmux" "api/tmux/index"
 "api/exc" "api/errors/index"
 "api/format" "api/frames/frame/export-or-compare-a-frame"
+"api/frames/cellspan" "api/frames/span"
 "api/libvt" "api/index"
 "api/pytest_plugin" "api/pytest-plugin/index"
 "api/screen" "api/frames"

@@ -41,7 +41,7 @@ def test_physical_search_uses_complete_cells_even_for_equal_length_text(
     row_type: type[Row],
 ) -> None:
     """A cluster and a wide glyph can cancel out in the row's text length."""
-    from libvt.frame import Cell, CellSpan, Region
+    from libvt.frame import Cell, Region, Span
 
     row = row_type(
         (
@@ -55,8 +55,8 @@ def test_physical_search_uses_complete_cells_even_for_equal_length_text(
     assert len(row.text) == row.text_used
     assert not view.find_cells("e")
     assert not view.find_cells("\u0301界")
-    assert view.find_cells("e\u0301界") == (CellSpan(0, 0, 3),)
-    assert view.find_cells("aa") == (CellSpan(0, 3, 5), CellSpan(0, 4, 6))
+    assert view.find_cells("e\u0301界") == (Span(0, 0, 3),)
+    assert view.find_cells("aa") == (Span(0, 3, 5), Span(0, 4, 6))
 
 
 def test_timeout_excerpt_leaves_room_after_a_long_grapheme() -> None:

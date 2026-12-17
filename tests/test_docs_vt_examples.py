@@ -432,9 +432,9 @@ def test_recipe_prose_links_autodoc_and_fixture_symbols() -> None:
     domaindata = {
         "sphinx_autodoc_pytest_fixtures": {
             "fixtures": {
-                "libvt.pytest_plugin.vt_terminal": SimpleNamespace(
-                    docname="api/pytest_plugin",
-                    canonical_name="libvt.pytest_plugin.vt_terminal",
+                "libvt.contrib.pytest.vt_terminal": SimpleNamespace(
+                    docname="api/pytest-plugin",
+                    canonical_name="libvt.contrib.pytest.vt_terminal",
                     public_name="vt_terminal",
                 ),
             }
@@ -487,6 +487,6 @@ def test_recipe_prose_links_autodoc_and_fixture_symbols() -> None:
     assert fix_refs[0].astext() == "vt_terminal"
     assert (
         fix_refs[0]["refuri"]
-        == "../../../api/pytest_plugin/#libvt.pytest_plugin.vt_terminal"
+        == "../../../api/pytest-plugin/#libvt.contrib.pytest.vt_terminal"
     )
     assert "py-fixture" in fix_refs[0][0]["classes"]

@@ -27,7 +27,6 @@ from docs._ext.vt_reference_catalog import (
     INSTANCE_FIELDS,
     MODULE_GUIDE,
     MODULES,
-    PREVIOUS_MODULES,
     SUMMARY,
     TASK_GUIDE,
     TASKS,
@@ -518,7 +517,6 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("doctree-read", _abbreviate_defaults)
     app.connect("doctree-read", _name_card_links)
     app.connect("doctree-read", _use_registered_roles)
-    app.connect("doctree-resolved", _previous_member_anchors)
     app.connect("env-updated", _note_public_aliases)
     app.connect("html-page-context", _redirects)
     app.connect("html-page-context", _limit_navigation_depth, priority=600)
@@ -676,28 +674,6 @@ def _abbreviate_defaults(_app: Sphinx, tree: nodes.document) -> None:
                 default.children[:] = [nodes.Text(spelling)]
 
 
-def _previous_member(name: str, owner: str, previous: str) -> bool:
-    """Keep an old member link only where the shim offers the same import."""
-    if not name.startswith(owner + "."):
-        return False
-    member = name[len(owner) + 1 :].split(".", 1)[0]
-    return member in importlib.import_module(previous).__all__
-
-
-def _previous_member_anchors(_app: Sphinx, tree: nodes.document, docname: str) -> None:
-    """Keep bookmarks to the same member after its module moves under contrib."""
-    if not docname.startswith(("api/pytest-plugin/", "api/accelerator/")):
-        return
-    for element in tree.findall(nodes.Element):
-        anchors = element.get("ids", [])
-        for anchor in tuple(anchors):
-            for owner, previous in PREVIOUS_MODULES.items():
-                if anchor == "module-" + owner or _previous_member(
-                    anchor, owner, previous
-                ):
-                    anchors.append(anchor.replace(owner, previous, 1))
-
-
 def _note_public_aliases(_app: Sphinx, env: BuildEnvironment) -> None:
     import libvt
 
@@ -706,15 +682,6 @@ def _note_public_aliases(_app: Sphinx, env: BuildEnvironment) -> None:
         if entry := objects.get(f"libvt.style.{current}"):
             objects[f"libvt.style.{previous}"] = entry._replace(aliased=True)
     originals = tuple(objects.items())
-    modules = env.domains.python_domain.modules
-    for owner, previous in PREVIOUS_MODULES.items():
-        if owner in modules:
-            modules[previous] = modules[owner]
-        for name, entry in originals:
-            if name == owner or _previous_member(name, owner, previous):
-                objects.setdefault(
-                    previous + name[len(owner) :], entry._replace(aliased=True)
-                )
     for package_name in libvt.__all__:
         value = getattr(libvt, package_name)
         if (owner := getattr(value, "__module__", None)) is not None:

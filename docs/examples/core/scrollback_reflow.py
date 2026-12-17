@@ -44,7 +44,7 @@ view.scroll(2)
 older = view.frame
 # @capture: target=older, result={"viewport_lines": list(older.lines)}
 
-# @step: tip="Locate matching cell spans", caption="Finds exact (row, start..stop) cell spans for 'ERROR'.", call='snap.find_cells("ERROR")', returns="tuple[CellSpan, ...]"
+# @step: tip="Locate matching cell spans", caption="Finds exact (row, start..stop) cell spans for 'ERROR'.", call='snap.find_cells("ERROR")', returns="tuple[Span, ...]"
 hits = snap.find_cells("ERROR")
 hit_coords = [(s.row, c) for s in hits for c in range(s.start, s.stop)]
 # @capture: target=snap, inspect=hit_coords, result={"matches": [{"row": s.row, "start": s.start, "stop": s.stop} for s in hits]}

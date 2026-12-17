@@ -152,7 +152,7 @@ unstyled cell to those exact channels.
 ```{doctest}
 >>> from libvt import Config, Terminal, Theme
 >>> from libvt.config import RGB
->>> ink: RGB = (10, 20, 30)
+>>> ink = RGB(10, 20, 30)
 >>> frame = Terminal(rows=1, cols=2, config=Config(theme=Theme(foreground=ink))).frame
 >>> frame.appearance.colors(frame[0, 0])[0]
 (10, 20, 30)

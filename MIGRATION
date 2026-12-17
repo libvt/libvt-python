@@ -14,6 +14,26 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### Unified `RGB` and `Span`, `replace()` helpers, typed literals, and module exports
+
+- {class}`libvt.config.RGB` and {class}`libvt.style.RGB` now refer to the same
+  validated `tuple` subclass (rejecting `bool` channels);
+  {class}`~libvt.config.Theme` returns `RGB` instances for foreground,
+  background, cursor, and palette colors.
+- {class}`~libvt.config.Theme` adds {meth}`~libvt.config.Theme.replace` (with
+  `palette_overrides=`) and {class}`~libvt.config.Profile` adds
+  {meth}`~libvt.config.Profile.replace`.
+- Consolidated `CellSpan` into {class}`~libvt.frame.Span`:
+  {meth}`~libvt.frame.Region.find_cells` now returns `tuple[Span, ...]`.
+- Tightened stringly-typed attributes and options to named `Literal` aliases:
+  `KeyAction`, `KeyModifier`, `MouseAction`, and `MouseButton` in
+  {mod}`libvt.input`; `CellRole`, `CursorShape`, and `BufferKind` in
+  {mod}`libvt.frame`; `GraphicsProtocol` in {mod}`libvt.graphics`; and
+  `ColorMode` in {mod}`libvt.testing`.
+- Every public module under `libvt` now declares `__all__`.
+- Removed the compatibility shims `libvt.accelerator` and `libvt.pytest_plugin`;
+  import from {mod}`libvt.contrib.accelerator` and {mod}`libvt.contrib.pytest`.
+
 ### Ergonomic polish, geometry helpers, and typed accelerator status
 
 - {func}`~libvt.contrib.accelerator.counters` now returns a frozen

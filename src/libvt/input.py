@@ -9,14 +9,21 @@ from dataclasses import dataclass
 from .errors import UnsafePasteError, UnsupportedFeature
 from .frame import CellPixels, PixelPosition, Position
 
+type KeyAction = t.Literal["press", "repeat", "release"]
+type KeyModifier = t.Literal[
+    "shift", "alt", "ctrl", "super", "hyper", "meta", "capslock", "numlock"
+]
+type MouseAction = t.Literal["press", "release", "move", "motion", "drag", "wheel"]
+type MouseButton = t.Literal["left", "middle", "right", "wheel_up", "wheel_down"]
+
 
 @dataclass(frozen=True, slots=True)
 class Key:
     """A logical key and optional text resolved by the frontend."""
 
     name: str
-    modifiers: frozenset[str] = frozenset()
-    action: str = "press"
+    modifiers: frozenset[KeyModifier] = frozenset()
+    action: KeyAction = "press"
     text: str | None = None
     shifted: str | None = None
     base: str | None = None
@@ -44,10 +51,10 @@ class Key:
         if chord.endswith("++"):
             name = "+"
             mods = pieces[:-2]
-        if chord == "++" or not name or any(s.lower() not in _MODS for s in mods):
+        if chord == "++" or not name or any(s.lower() not in _MOD_NAMES for s in mods):
             msg = f"unknown key modifier or missing key in {chord!r}"
             raise ValueError(msg)
-        return cls(name, frozenset(s.lower() for s in mods))
+        return cls(name, frozenset(_MOD_NAMES[s.lower()] for s in mods))
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,10 +83,10 @@ class Paste:
 class Mouse:
     """A pointer action at a zero-based cell and optional pixel position."""
 
-    action: str
+    action: MouseAction
     position: Position | tuple[int, int]
-    button: int | str | None = None
-    modifiers: frozenset[str] = frozenset()
+    button: int | MouseButton | None = None
+    modifiers: frozenset[KeyModifier] = frozenset()
     pixels: PixelPosition | tuple[int, int] | None = None
 
 
@@ -113,7 +120,7 @@ class InputState:
     alternate_scroll: bool = False
 
 
-_MODS = {
+_MODS: dict[KeyModifier, int] = {
     "shift": 1,
     "alt": 2,
     "ctrl": 4,
@@ -123,6 +130,7 @@ _MODS = {
     "capslock": 64,
     "numlock": 128,
 }
+_MOD_NAMES: dict[str, KeyModifier] = {name: name for name in _MODS}
 _SPECIAL = {
     "enter": 13,
     "return": 13,
@@ -508,3 +516,23 @@ def encode(
     if state.focus_reporting:
         return b"\x1b[I" if event.focused else b"\x1b[O"
     return b""
+
+
+__all__ = [
+    "Focus",
+    "InputEvent",
+    "InputState",
+    "Key",
+    "KeyAction",
+    "KeyModifier",
+    "Mouse",
+    "MouseAction",
+    "MouseButton",
+    "MouseTracker",
+    "NewlineMode",
+    "Paste",
+    "Text",
+    "encode",
+    "is_safe_paste",
+    "paste_text",
+]

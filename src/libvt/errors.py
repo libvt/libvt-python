@@ -338,3 +338,25 @@ class ScreenMismatch(VtError, AssertionError):  # noqa: N818 - public contract n
         super().__init__(*args)
         self.actual = actual
         self._journal_ends = _journal_ends or {}
+
+
+__all__ = [
+    "BackendError",
+    "CheckpointError",
+    "ClosedSession",
+    "EndOfStream",
+    "ExpiredBookmark",
+    "ForeignSourceError",
+    "IncompleteRecording",
+    "LimitExceeded",
+    "ObservationGap",
+    "ProcessFailed",
+    "ProtocolError",
+    "RequestExpired",
+    "RunTimeout",
+    "ScreenMismatch",
+    "UnsafePasteError",
+    "UnsupportedFeature",
+    "VtError",
+    "WaitTimeout",
+]

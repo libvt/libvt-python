@@ -475,3 +475,12 @@ def capture_window(
         )
 
     return CaptureCommand(_nonce(nonce), tuple(steps), collect, limits)
+
+
+__all__ = [
+    "CaptureCommand",
+    "WindowCapture",
+    "capture_pane",
+    "capture_window",
+    "list_window",
+]

@@ -660,10 +660,10 @@ def test_object_graph_connects_runtime_owners_and_companions(
         assert tree.select_one("article a[href$='object-graph/']"), directory
 
 
-def test_optional_modules_keep_canonical_and_earlier_targets(
+def test_optional_modules_keep_canonical_targets(
     reference_site: Path,
 ) -> None:
-    """Installed fixture and scanner roles retain historical deep links."""
+    """Every public module and optional contrib symbol has a reference entry."""
     from sphinx.util.inventory import InventoryFile
 
     inventory = InventoryFile.loads(
@@ -673,25 +673,18 @@ def test_optional_modules_keep_canonical_and_earlier_targets(
 
     owners = inventory.data["py:module"]
     assert _public_modules() <= owners.keys()
-    from libvt import accelerator
-
-    for entries in inventory.data.values():
-        for name in entries:
-            if name.startswith("libvt.accelerator."):
-                assert name.split(".")[2] in accelerator.__all__, name
-    for canonical, previous, symbol, role in (
-        ("libvt.contrib.pytest", "libvt.pytest_plugin", "vt_factory", "py:fixture"),
-        ("libvt.contrib.accelerator", "libvt.accelerator", "select", "py:function"),
+    for owner, symbol, role in (
+        ("libvt.contrib.pytest", "vt_factory", "py:fixture"),
+        ("libvt.contrib.accelerator", "select", "py:function"),
     ):
-        assert owners[canonical].uri == owners[previous].uri
+        assert owner in owners
         objects = inventory.data[role]
-        new, old = f"{canonical}.{symbol}", f"{previous}.{symbol}"
-        assert objects[new].uri == objects[old].uri
-        directory, _ = objects[new].uri.split("#")
+        name = f"{owner}.{symbol}"
+        directory, _ = objects[name].uri.split("#")
         page = BeautifulSoup(
             (reference_site / directory / "index.html").read_bytes(), "html.parser"
         )
-        assert page.find(id=new) and page.find(id=old)
+        assert page.find(id=name)
 
 
 def test_card_links_include_their_visible_titles(reference_site: Path) -> None:
@@ -802,8 +795,7 @@ def test_reference_types_display_declared_fields_and_generic_arguments(
     assert observer.select_one('a[href$="#libvt.observation.Condition"]')
     for method in ("resolve_rgb", "colors"):
         span = signature("style/appearance", f"libvt.style.Appearance.{method}")
-        assert len(span.select('a[href$="#libvt.config.RGB"]')) == 2
-        assert not span.select('a[href$="#libvt.style.RGB"]')
+        assert len(span.select('a[href$="#libvt.style.RGB"]')) == 2
 
     style = BeautifulSoup(
         (reference_site / "api/style/style/index.html").read_bytes(), "html.parser"

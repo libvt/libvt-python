@@ -13,18 +13,13 @@ class Module:
     sections: dict[str, str]
 
 
-PREVIOUS_MODULES = {
-    "libvt.contrib.pytest": "libvt.pytest_plugin",
-    "libvt.contrib.accelerator": "libvt.accelerator",
-}
-
 MODULES = {
     "frame": Module(
         "Frames & Cells",
         {
             "Read the viewport": "Frame Region Row Cell Run Cursor FrameSource BLANK",
             "Locate cells and rows": (
-                "Position PixelPosition Size CellPixels Rect Span CellSpan Match"
+                "Position PixelPosition Size CellPixels Rect Span Match"
             ),
             "Track a publication": "Revision Changes RowChanges Fidelity changes",
             "Read shell metadata": (
@@ -399,8 +394,7 @@ SUMMARY = {
     "events.KnownEvent": "Union of the built-in terminal callbacks.",
     "events.Urgency": "Low, normal or high notification urgency.",
     "config.RGB": (
-        "The red, green and blue channel tuple accepted by {py:class}`Theme`. "
-        "Construct a direct cell color with {py:class}`~libvt.style.RGB`."
+        "An immutable `(r, g, b)` color tuple shared with {py:class}`~libvt.style.RGB`."
     ),
     "style.Color": "A named, indexed or RGB color, or the terminal default.",
     "input.InputEvent": "Union of keyboard, mouse, focus, text and paste requests.",

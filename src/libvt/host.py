@@ -123,3 +123,6 @@ def directory_path(
     elif flavor == "windows" and path.startswith("/") and _DRIVE.match(path[1:]):
         path = path[1:]
     return _project_directory(path, flavor, authorities)
+
+
+__all__ = ["ReportedDirectory", "directory_path", "reported"]

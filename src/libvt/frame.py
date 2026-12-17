@@ -67,13 +67,9 @@ class Span(t.NamedTuple):
     stop: int
 
 
-@dataclass(frozen=True, slots=True)
-class CellSpan:
-    """A single physical-row hit in a retained display, in local columns."""
-
-    row: int
-    start: int
-    stop: int
+type CellRole = t.Literal["normal", "wide", "continuation", "spacer"]
+type CursorShape = t.Literal["block", "underline", "bar"]
+type BufferKind = t.Literal["primary", "alternate", "composite"]
 
 
 def _occurrences(source: str, needle: str, start: int, stop: int) -> t.Iterator[int]:
@@ -112,7 +108,7 @@ class Cell:
     __repr__ = _short_repr.cell_repr
     text: str = " "
     width: int = 1
-    role: str = "normal"
+    role: CellRole = "normal"
     style: Style = field(default_factory=Style)
     hyperlink: Hyperlink | None = None
     written: bool = False
@@ -349,7 +345,7 @@ class Cursor:
 
     position: Position
     visible: bool = True
-    shape: str = "block"
+    shape: CursorShape = "block"
     blinking: bool = True
     pending_wrap: bool = False
 
@@ -675,7 +671,7 @@ class Region(_Backed):
             _cursor_missing=self._unknown_cursor_fields(),
         )
 
-    def find_cells(self, text: str, /) -> tuple[CellSpan, ...]:
+    def find_cells(self, text: str, /) -> tuple[Span, ...]:
         """Find overlapping single-row literals across complete display cells."""
         if not isinstance(text, str):
             msg = f"text must be str, got {type(text).__name__}"
@@ -683,7 +679,7 @@ class Region(_Backed):
         if not text or "\n" in text or "\r" in text:
             msg = "physical search text must be nonempty and occupy one row"
             raise ValueError(msg)
-        hits: list[CellSpan] = []
+        hits: list[Span] = []
         for y, row in enumerate(self.grid):
             line = row.text
             if text not in line:
@@ -692,9 +688,9 @@ class Region(_Backed):
             for start in _occurrences(line, text, 0, len(line)):
                 end = start + len(text)
                 if bounds is None:
-                    hits.append(CellSpan(y, start, end))
+                    hits.append(Span(y, start, end))
                 elif start in bounds and end in bounds:
-                    hits.append(CellSpan(y, bounds[start], bounds[end]))
+                    hits.append(Span(y, bounds[start], bounds[end]))
         return tuple(hits)
 
     def find(self, text: str, /, *, across_wraps: bool = True) -> tuple[Match, ...]:
@@ -805,7 +801,7 @@ class Frame(Region):
     __repr__ = _short_repr.frame_repr
     history: tuple[Row, ...] = ()
     cell_pixels: CellPixels | None = None
-    buffer_kind: str = "primary"
+    buffer_kind: BufferKind = "primary"
     modes: ModeSet = _EMPTY_MODES
     input_state: InputState | None = None
     title: str = ""
@@ -1292,3 +1288,36 @@ def _row_changes(old: Frame | None, new: Frame) -> RowChanges:
         old.graphics != new.graphics,
         reason="history evicted" if lost else None,
     )
+
+
+__all__ = [
+    "BLANK",
+    "BufferKind",
+    "Cell",
+    "CellPixels",
+    "CellRole",
+    "Changes",
+    "Command",
+    "CommandOutput",
+    "Cursor",
+    "CursorShape",
+    "Fidelity",
+    "Frame",
+    "FrameSource",
+    "Match",
+    "PixelPosition",
+    "Position",
+    "PromptKind",
+    "PromptZone",
+    "Rect",
+    "Region",
+    "Revision",
+    "Row",
+    "RowChanges",
+    "Run",
+    "Shell",
+    "Size",
+    "Span",
+    "StatusMap",
+    "changes",
+]

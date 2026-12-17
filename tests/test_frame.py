@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 import pytest
 
 import libvt as vt
-from libvt.frame import Cell, CellSpan, Row
+from libvt.frame import Cell, Row, Span
 from libvt.style import AnsiColor
 
 _PROTECTED_LINKED_ROW = (
@@ -363,7 +363,7 @@ def test_erasing_half_a_wide_glyph_keeps_only_the_typed_space(
             term.resize(rows=2, cols=width)
         frame = term.frame
         assert frame.lines == (" ", "")
-        assert frame.find_cells(" ") == (CellSpan(0, 0, 1),)
+        assert frame.find_cells(" ") == (Span(0, 0, 1),)
         assert (frame[0].used, frame[0].text_used) == (6, 1)
         assert frame[0, 0].written and not frame[0, 1].written
         assert frame[0, 1].style.bg == AnsiColor.BLUE
@@ -582,36 +582,36 @@ def test_find_cells_respects_written_extents_wraps_bce_and_holds() -> None:
     assert frame.lines == ("abc", "界 ")
     assert (frame[0].wrapped, frame[1].wrapped) == (True, False)
     assert frame[0, 3].role == "spacer"
-    assert frame.find_cells("abc") == (CellSpan(0, 0, 3),)
-    assert frame.find_cells("c") == (CellSpan(0, 2, 3),)
-    assert frame.find_cells(" ") == (CellSpan(1, 2, 3),)
-    assert frame.find_cells("界 ") == (CellSpan(1, 0, 3),)
+    assert frame.find_cells("abc") == (Span(0, 0, 3),)
+    assert frame.find_cells("c") == (Span(0, 2, 3),)
+    assert frame.find_cells(" ") == (Span(1, 2, 3),)
+    assert frame.find_cells("界 ") == (Span(1, 0, 3),)
     assert frame.find_cells("c界") == ()
 
     # Writing over the continuation of a wide glyph leaves a narrow blank.
     healed = vt.Terminal(rows=1, cols=4)
     healed.feed("界a\x1b[1;2Hx".encode())
     assert healed.frame.lines == (" xa",)
-    assert healed.frame.find_cells(" x") == (CellSpan(0, 0, 2),)
+    assert healed.frame.find_cells(" x") == (Span(0, 0, 2),)
     assert healed.frame.find_cells("界") == ()
 
     # A one-column screen cannot hold a wide glyph, so it shows U+FFFD.
     one = vt.Terminal(rows=2, cols=1)
     one.feed("a\r\n界".encode())
     assert one.frame.lines == ("a", "\ufffd")
-    assert one.frame.find_cells("a") == (CellSpan(0, 0, 1),)
-    assert one.frame.find_cells("\ufffd") == (CellSpan(1, 0, 1),)
+    assert one.frame.find_cells("a") == (Span(0, 0, 1),)
+    assert one.frame.find_cells("\ufffd") == (Span(1, 0, 1),)
     assert one.frame.find_cells("界") == ()
 
     # With autowrap off, a wide glyph at the last column becomes U+FFFD.
     nowrap = vt.Terminal(rows=1, cols=3)
     nowrap.feed("\x1b[?7lab界".encode())
     assert nowrap.frame.lines == ("ab\ufffd",)
-    assert nowrap.frame.find_cells("\ufffd") == (CellSpan(0, 2, 3),)
+    assert nowrap.frame.find_cells("\ufffd") == (Span(0, 2, 3),)
 
     # Cropping to one column removes the wide glyph from the search.
     term.resize(rows=2, cols=1, reflow=False)
-    assert term.frame.find_cells("a") == (CellSpan(0, 0, 1),)
+    assert term.frame.find_cells("a") == (Span(0, 0, 1),)
     assert term.frame.find_cells("界") == term.frame.find_cells(" ") == ()
 
     # Erased background blanks are searchable only before later text.
@@ -622,20 +622,20 @@ def test_find_cells_respects_written_extents_wraps_bce_and_holds() -> None:
     assert (painted[0].used, painted[0].text_used) == (8, 0)
     assert (painted[1].used, painted[1].text_used) == (8, 4)
     assert painted.find_cells("past") == ()
-    assert painted.find_cells(" ") == (CellSpan(1, 0, 1), CellSpan(1, 1, 2))
-    assert painted.find_cells("  Go") == (CellSpan(1, 0, 4),)
+    assert painted.find_cells(" ") == (Span(1, 0, 1), Span(1, 1, 2))
+    assert painted.find_cells("  Go") == (Span(1, 0, 4),)
     assert painted.find_cells("Go ") == ()
 
     # During a synchronized update the saved frame and the working frame differ.
     held = vt.Terminal(rows=1, cols=12)
     held.feed("界Old".encode())
     held.feed("\x1b[?2026h\x1b[2K\r界New".encode())
-    assert held.frame.find_cells("Old") == (CellSpan(0, 2, 5),)
+    assert held.frame.find_cells("Old") == (Span(0, 2, 5),)
     assert held.frame.find_cells("New") == ()
-    assert held.working_frame().find_cells("New") == (CellSpan(0, 2, 5),)
+    assert held.working_frame().find_cells("New") == (Span(0, 2, 5),)
     assert held.working_frame().find_cells("Old") == ()
     held.feed(b"\x1b[?2026l")
-    assert held.frame.find_cells("New") == (CellSpan(0, 2, 5),)
+    assert held.frame.find_cells("New") == (Span(0, 2, 5),)
     assert held.frame.find_cells("Old") == ()
 
 

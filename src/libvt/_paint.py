@@ -34,7 +34,7 @@ def _html_run(run: Run, appearance: Appearance, row: Row) -> str:
     fg, bg = appearance.colors(cell)
     ink = fg
     if style.dim:
-        ink = ((fg[0] + bg[0]) // 2, (fg[1] + bg[1]) // 2, (fg[2] + bg[2]) // 2)
+        ink = RGB((fg[0] + bg[0]) // 2, (fg[1] + bg[1]) // 2, (fg[2] + bg[2]) // 2)
     css = ["color:" + _css_color(ink), "background-color:" + _css_color(bg)]
     if style.bold:
         css.append("font-weight:bold")

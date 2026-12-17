@@ -341,8 +341,6 @@ def test_graphics_register_queries_reset_and_recipient_limits() -> None:
 
 def test_host_theme_and_guest_palette_have_separate_lifetimes() -> None:
     """The current host theme is revealed when a guest removes an override."""
-    import dataclasses
-
     term = vt.Terminal(rows=2, cols=6)
     term.feed(
         b"\x1b[31mX\x1b[?2026h\x1b]4;1;#112233;2;rgb:a/b/c\x07\x1b]11;#abcdef\x07"
@@ -355,10 +353,10 @@ def test_host_theme_and_guest_palette_have_separate_lifetimes() -> None:
     )
     term.feed(b"\x1b[?2026l\x1b[?2031h")
     base = old.appearance.theme
-    palette = list(base.palette)
-    palette[1:3] = [(200, 10, 20), (10, 180, 30)]
-    host = dataclasses.replace(
-        base, palette=tuple(palette), background=(250, 250, 250), scheme="light"
+    host = base.replace(
+        palette_overrides={1: (200, 10, 20), 2: (10, 180, 30)},
+        background=(250, 250, 250),
+        scheme="light",
     )
     term.set_theme(host)
     term.set_theme(host)

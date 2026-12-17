@@ -143,6 +143,27 @@ class Profile:
     unicode: UnicodeBehavior = UnicodeBehavior()
     queries: QueryBehavior = QueryBehavior()
 
+    def replace(
+        self,
+        *,
+        version: str | None = None,
+        identity: Identity | None = None,
+        screen: ScreenBehavior | None = None,
+        input: InputBehavior | None = None,  # noqa: A002 - matches field name
+        unicode: UnicodeBehavior | None = None,
+        queries: QueryBehavior | None = None,
+    ) -> Profile:
+        """Return a copy of this profile with selected components replaced."""
+        return dataclasses.replace(
+            self,
+            version=self.version if version is None else version,
+            identity=self.identity if identity is None else identity,
+            screen=self.screen if screen is None else screen,
+            input=self.input if input is None else input,
+            unicode=self.unicode if unicode is None else unicode,
+            queries=self.queries if queries is None else queries,
+        )
+
 
 @dataclass(frozen=True, kw_only=True)
 class Policy:
@@ -151,6 +172,10 @@ class Policy:
     Unrecognized controls produce a diagnostic with the introducer's byte
     offset. With ``strict=True`` they also raise ``ProtocolError``. A recognized
     request can be disabled without making it a protocol error.
+
+    ``allow_color_queries`` acts as the host permission gate alongside
+    :attr:`QueryBehavior.color_queries` on :attr:`Profile.queries`: both must
+    be ``True`` for color and theme queries to emit replies.
     """
 
     emit_replies: bool = True
@@ -244,30 +269,64 @@ class _ReplayLimits(Limits):
     bounded: Limits
 
 
-type RGB = tuple[int, int, int]
-_BASE = (
-    (0, 0, 0),
-    (205, 0, 0),
-    (0, 205, 0),
-    (205, 205, 0),
-    (0, 0, 238),
-    (205, 0, 205),
-    (0, 205, 205),
-    (229, 229, 229),
-    (127, 127, 127),
-    (255, 0, 0),
-    (0, 255, 0),
-    (255, 255, 0),
-    (92, 92, 255),
-    (255, 0, 255),
-    (0, 255, 255),
-    (255, 255, 255),
+class _Channels(t.NamedTuple):
+    r: int
+    g: int
+    b: int
+
+
+class RGB(_Channels):
+    """A direct color with immutable red, green and blue channels from 0 to 255."""
+
+    __slots__ = ()
+    __repr__ = tuple.__repr__
+
+    def __new__(cls, r: int, g: int, b: int) -> t.Self:
+        """Construct a color from three unsigned 8-bit channels."""
+        if not all(
+            isinstance(channel, int) and not isinstance(channel, bool)
+            for channel in (r, g, b)
+        ):
+            msg = "RGB channels must be integers"
+            raise TypeError(msg)
+        if not all(0 <= channel <= 255 for channel in (r, g, b)):
+            msg = f"RGB channels must be in 0..255, got ({r}, {g}, {b})"
+            raise ValueError(msg)
+        return super().__new__(cls, int(r), int(g), int(b))
+
+    @classmethod
+    def _make(cls, iterable: abc.Iterable[int]) -> t.Self:
+        """Validate channels on named-tuple replacement as well as construction."""
+        r, g, b = iterable
+        return cls(r, g, b)
+
+
+_BASE: tuple[RGB, ...] = tuple(
+    RGB(r, g, b)
+    for r, g, b in (
+        (0, 0, 0),
+        (205, 0, 0),
+        (0, 205, 0),
+        (205, 205, 0),
+        (0, 0, 238),
+        (205, 0, 205),
+        (0, 205, 205),
+        (229, 229, 229),
+        (127, 127, 127),
+        (255, 0, 0),
+        (0, 255, 0),
+        (255, 255, 0),
+        (92, 92, 255),
+        (255, 0, 255),
+        (0, 255, 255),
+        (255, 255, 255),
+    )
 )
 _LEVELS = (0, 95, 135, 175, 215, 255)
-_PALETTE = (
+_PALETTE: tuple[RGB, ...] = (
     _BASE
-    + tuple((r, g, b) for r in _LEVELS for g in _LEVELS for b in _LEVELS)
-    + tuple((v, v, v) for v in range(8, 239, 10))
+    + tuple(RGB(r, g, b) for r in _LEVELS for g in _LEVELS for b in _LEVELS)
+    + tuple(RGB(v, v, v) for v in range(8, 239, 10))
 )
 
 
@@ -278,20 +337,37 @@ class ColorScheme(enum.IntEnum):
     LIGHT = 2
 
 
-_FOREGROUND: RGB = (229, 229, 229)
-_BACKGROUND: RGB = (30, 30, 30)
+_FOREGROUND = RGB(229, 229, 229)
+_BACKGROUND = RGB(30, 30, 30)
 
 
 def _theme_rgb(value: abc.Sequence[int], field: str) -> RGB:
+    if isinstance(value, RGB):
+        return value
     channels = tuple(itertools.islice(value, 4))
     if len(channels) == 3 and all(
         isinstance(c, int) and not isinstance(c, bool) for c in channels
     ):
         r, g, b = map(int, channels)
         if 0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255:
-            return r, g, b
+            return RGB(r, g, b)
     msg = f"{field} requires three integer RGB components in 0..255"
     raise ValueError(msg)
+
+
+def _theme_palette(palette: abc.Sequence[abc.Sequence[int]]) -> tuple[RGB, ...]:
+    captured = (
+        _PALETTE
+        if palette is _PALETTE
+        else tuple(
+            _theme_rgb(color, "palette entry")
+            for color in itertools.islice(palette, 257)
+        )
+    )
+    if len(captured) != 256:
+        msg = "theme requires 256 palette entries"
+        raise ValueError(msg)
+    return captured
 
 
 @dataclass(frozen=True, kw_only=True, init=False)
@@ -322,22 +398,44 @@ class Theme:
         elif scheme not in ("light", "dark"):
             msg = f"unknown theme scheme {scheme!r}"
             raise ValueError(msg)
-        captured = (
-            _PALETTE
-            if palette is _PALETTE
-            else tuple(
-                _theme_rgb(color, "palette entry")
-                for color in itertools.islice(palette, 257)
-            )
-        )
-        if len(captured) != 256:
-            msg = "theme requires 256 palette entries"
-            raise ValueError(msg)
         object.__setattr__(self, "foreground", _theme_rgb(foreground, "foreground"))
         object.__setattr__(self, "background", _theme_rgb(background, "background"))
         object.__setattr__(self, "cursor", _theme_rgb(cursor, "cursor"))
-        object.__setattr__(self, "palette", captured)
+        object.__setattr__(self, "palette", _theme_palette(palette))
         object.__setattr__(self, "scheme", scheme)
+
+    def replace(
+        self,
+        *,
+        foreground: abc.Sequence[int] | None = None,
+        background: abc.Sequence[int] | None = None,
+        cursor: abc.Sequence[int] | None = None,
+        palette: abc.Sequence[abc.Sequence[int]] | None = None,
+        palette_overrides: abc.Mapping[int, abc.Sequence[int]] | None = None,
+        scheme: t.Literal["light", "dark"] | ColorScheme | None = None,
+    ) -> Theme:
+        """Return a copy of this theme with selected colors or palette entries."""
+        next_palette: abc.Sequence[abc.Sequence[int]] = (
+            self.palette if palette is None else palette
+        )
+        if palette_overrides is not None:
+            updated = list(self.palette if palette is None else _theme_palette(palette))
+            for index, color in palette_overrides.items():
+                if isinstance(index, bool) or not isinstance(index, int):
+                    msg = "palette override index must be an integer in 0..255"
+                    raise TypeError(msg)
+                if not 0 <= index < 256:
+                    msg = f"palette override index must be in 0..255, got {index}"
+                    raise ValueError(msg)
+                updated[index] = _theme_rgb(color, f"palette_overrides[{index}]")
+            next_palette = tuple(updated)
+        return Theme(
+            foreground=self.foreground if foreground is None else foreground,
+            background=self.background if background is None else background,
+            cursor=self.cursor if cursor is None else cursor,
+            palette=next_palette,
+            scheme=self.scheme if scheme is None else scheme,
+        )
 
     def __repr__(self) -> str:
         """Render non-default theme attributes concisely."""
@@ -397,3 +495,18 @@ class Config:
 
 
 _DEFAULT_CONFIG = Config()
+
+__all__ = [
+    "RGB",
+    "ColorScheme",
+    "Config",
+    "Identity",
+    "InputBehavior",
+    "Limits",
+    "Policy",
+    "Profile",
+    "QueryBehavior",
+    "ScreenBehavior",
+    "Theme",
+    "UnicodeBehavior",
+]

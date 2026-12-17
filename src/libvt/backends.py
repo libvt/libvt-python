@@ -156,3 +156,15 @@ def probe(backend: Backend | None = None) -> BackendInfo:
         if ok
         else frozenset(),
     )
+
+
+__all__ = [
+    "Backend",
+    "BackendInfo",
+    "ConPty",
+    "Feature",
+    "PosixPty",
+    "canonical_line",
+    "clean_environment",
+    "probe",
+]

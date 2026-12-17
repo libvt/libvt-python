@@ -447,7 +447,7 @@ def test_glyph(vt_factory, vt_snapshot):
         "-p",
         "syrupy",
         "-p",
-        "libvt.pytest_plugin",
+        "libvt.contrib.pytest",
         "--vt-replay-dir=recordings",
         script.name,
     ]
