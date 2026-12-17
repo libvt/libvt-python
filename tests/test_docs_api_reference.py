@@ -795,7 +795,12 @@ def test_reference_types_display_declared_fields_and_generic_arguments(
     assert observer.select_one('a[href$="#libvt.observation.Condition"]')
     for method in ("resolve_rgb", "colors"):
         span = signature("style/appearance", f"libvt.style.Appearance.{method}")
-        assert len(span.select('a[href$="#libvt.style.RGB"]')) == 2
+        assert (
+            len(
+                span.select('a[href$="#libvt.config.RGB"], a[href$="#libvt.style.RGB"]')
+            )
+            == 2
+        )
 
     style = BeautifulSoup(
         (reference_site / "api/style/style/index.html").read_bytes(), "html.parser"
