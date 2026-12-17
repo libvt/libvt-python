@@ -25,6 +25,25 @@ slices so timers and ready callbacks run promptly, and
 {class}`~libvt.session.Process` defers starting its writer thread until the
 first input or terminal reply is admitted.
 
+#### Coalesced waits, unread initial checks, regex waits, and REPL input (#263)
+
+Internal observers behind {meth}`Session.wait_for <libvt.session.Session.wait_for>`
+and {meth}`PaneObserver.wait_for <libvt.contrib.tmux.PaneObserver.wait_for>` now
+coalesce overflow frames instead of raising
+{exc}`~libvt.errors.ObservationGap` under rapid bursts, while public `observe()`
+subscriptions keep strict gap detection.
+
+{meth}`Observer.wait_for <libvt.observation.Observer.wait_for>` and
+{meth}`AsyncObserver.wait_for <libvt.aio.AsyncObserver.wait_for>` now inspect
+an unread initial frame once before advancing, with
+{meth}`~libvt.observation.Observer.wait_for_next` and
+{meth}`~libvt.aio.AsyncObserver.wait_for_next` added for callers awaiting
+strictly subsequent publications. `Condition` and all `wait_for*` methods now
+accept compiled `str` regular expressions matched against
+{attr}`Frame.logical_text <libvt.frame.Frame.logical_text>`. Finally,
+`send_line()` submits `Text` followed by `Key("enter")` instead of bracketed
+`Paste`, allowing interactive CPython 3.13+ REPL prompts to execute immediately.
+
 ## libvt 0.0.1a10 (2026-12-16)
 
 `libvt` 0.0.1a10 hardens insert-mode width shifts, selective erase around

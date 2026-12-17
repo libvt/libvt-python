@@ -1010,6 +1010,29 @@ class Terminal:
             # The frame read catches up with the engine, which settles the rows too.
             return self._frame, self._inactive_rows
 
+    def _observe(
+        self, *, capacity: int = 64, max_bytes: int = 8_388_608, coalesce: bool = False
+    ) -> Observer:
+        hub: Publications = self.__dict__["_pubs"]
+        with hub.condition:
+            if self._eng is None:
+                observer = hub.observe(
+                    capacity=capacity, max_bytes=max_bytes, _coalesce=coalesce
+                )
+            else:
+                # A quiet engine can seal several frames without the hub lock.
+                # Arm delivery before reading the baseline, through registration.
+                self._listeners = True
+                try:
+                    observer = hub.observe(
+                        self, capacity=capacity, max_bytes=max_bytes, _coalesce=coalesce
+                    )
+                finally:
+                    if self._eng is not None:
+                        self._listeners = hub.listeners
+        observer._source = weakref.ref(self)
+        return observer
+
     def observe(self, *, capacity: int = 64, max_bytes: int = 8_388_608) -> Observer:
         """Subscribe to future publications with count and byte budgets.
 
@@ -1021,21 +1044,7 @@ class Terminal:
         does not use up the budget. A publication that a failed wait gave
         back counts against neither limit.
         """
-        hub: Publications = self.__dict__["_pubs"]
-        with hub.condition:
-            if self._eng is None:
-                observer = hub.observe(capacity=capacity, max_bytes=max_bytes)
-            else:
-                # A quiet engine can seal several frames without the hub lock.
-                # Arm delivery before reading the baseline, through registration.
-                self._listeners = True
-                try:
-                    observer = hub.observe(self, capacity=capacity, max_bytes=max_bytes)
-                finally:
-                    if self._eng is not None:
-                        self._listeners = hub.listeners
-        observer._source = weakref.ref(self)
-        return observer
+        return self._observe(capacity=capacity, max_bytes=max_bytes)
 
     def record(self, *, max_bytes: int = 67_108_864) -> Recording:
         """Create a single-use journal that starts on entering its ``with`` block."""

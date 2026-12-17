@@ -249,7 +249,7 @@ os.write(1, b'RECEIVED ' + data.replace(b'\x1b', b'ESC') + b'\r\n')
         child.send_line("")
         frame = child.wait_for("HEX1=0d", timeout=15)
         encoded = next(line[5:] for line in frame.lines if line.startswith("HEX0="))
-        assert bytes.fromhex(encoded) == b"\x1b[200~pear\x1b[201~\r"
+        assert bytes.fromhex(encoded) == b"pear\r"
         child.resize(rows=6, cols=44)
         child.send_event(Mouse("press", (1, 2), "left"))
         child.drain(timeout=15)
@@ -269,10 +269,10 @@ def test_concurrent_lines_use_the_held_guest_mode() -> None:
     program = r"""import os
 os.write(1, b'READY\r\n')
 os.read(0, 1)
-os.write(1, b'\x1b[?2026h\x1b[?2004hworking')
+os.write(1, b'\x1b[?2026h\x1b[?2004h\x1b[>31uworking')
 for i in range(2):
     wire = bytearray()
-    while not wire.endswith(b'\r'):
+    while not wire.endswith(b'\x1b[13u'):
         wire.extend(os.read(0, 1))
     os.write(1, f'\r\nLINE{i} {wire.hex()}'.encode())
 os.write(1, b'\r\nDONE\x1b[?2026l')
@@ -286,9 +286,15 @@ os.write(1, b'\r\nDONE\x1b[?2026l')
         ready = child.wait_for("READY", timeout=15)
         child.send(b"!")
         deadline = time.monotonic() + 15
-        while not child.input_state.bracketed_paste and time.monotonic() < deadline:
+        while (
+            not (
+                child.input_state.keyboard_flags == 31
+                and child.input_state.bracketed_paste
+            )
+            and time.monotonic() < deadline
+        ):
             time.sleep(0.005)
-        assert child.input_state.bracketed_paste and child.frame is ready
+        assert child.input_state.keyboard_flags == 31 and child.frame is ready
         gate = threading.Barrier(2)
 
         def write(line: str) -> None:
@@ -302,7 +308,10 @@ os.write(1, b'\r\nDONE\x1b[?2026l')
         wire = {
             bytes.fromhex(s.split()[1]) for s in frame.lines if s.startswith("LINE")
         }
-        assert wire == {b"\x1b[200~pine\x1b[201~\r", b"\x1b[200~lime\x1b[201~\r"}
+        assert wire == {
+            b"\x1b[0;;112:105:110:101u\x1b[13u",
+            b"\x1b[0;;108:105:109:101u\x1b[13u",
+        }
         assert child.wait_exit(timeout=15) == 0
 
 

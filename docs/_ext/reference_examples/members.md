@@ -45,6 +45,49 @@ AB ABC
 
 % end
 
+## `Observer.wait_for_next`
+
+Ignore an already-published initial frame and wait strictly for the next
+matching publication.
+
+```{doctest}
+>>> from libvt import Terminal
+>>> from libvt.errors import WaitTimeout
+>>> term = Terminal(rows=1, cols=8)
+>>> term.feed(b"ACK 0")
+>>> with term.observe() as seen:
+...     try:
+...         seen.wait_for_next("ACK", timeout=0)
+...     except WaitTimeout:
+...         pass
+...     term.feed(b"\rACK 1")
+...     print(seen.wait_for_next("ACK", timeout=0).text)
+ACK 1
+```
+
+% end
+
+## `AsyncObserver.wait_for_next`
+
+Ignore the initial publication and await a subsequent matching publication.
+
+```{doctest}
+>>> import asyncio
+>>> from libvt import aio
+>>> async def sample():
+...     reader = asyncio.StreamReader()
+...     reader.feed_data(b"ACK 0")
+...     async with aio.attach(reader, rows=1, cols=8) as session:
+...         await session.wait_for("ACK 0")
+...         async with session.observe() as seen:
+...             reader.feed_data(b"\rACK 1")
+...             return (await seen.wait_for_next("ACK", timeout=2)).text
+>>> asyncio.run(sample())
+'ACK 1'
+```
+
+% end
+
 ## `Observer.wait_for_appearance`
 
 A slower subscriber can still see a flash after another reader has consumed

@@ -8,27 +8,31 @@ screen, read {py:attr}`~libvt.terminal.Terminal.frame`.
 
 ## Read successive acknowledgments
 
-{py:meth}`Session.wait_for <libvt.session.Session.wait_for>` can match the
-current frame. Each
-{py:meth}`Observer.wait_for <libvt.observation.Observer.wait_for>` consumes
-publications after its previous match. The same text can match twice when the
-child publishes it twice.
+{py:meth}`Session.wait_for <libvt.session.Session.wait_for>` and a fresh
+{py:meth}`Observer.wait_for <libvt.observation.Observer.wait_for>` check an
+unread initial frame once, then consume publications after their previous match. Use
+{py:meth}`Observer.wait_for_next <libvt.observation.Observer.wait_for_next>`
+when you want to ignore the initial frame and wait only for subsequent
+publications. The same text can match twice when the child publishes it twice.
 
-A string condition uses {py:meth}`~libvt.frame.Region.find`. It must be
-nonempty and match complete graphemes. It can cross a soft wrap and must
-include spaces left by cursor movement. For a physical row, pass a
-predicate such as `lambda frame: "ready" in frame.lines`.
+A string condition uses {py:meth}`~libvt.frame.Region.find`. A compiled
+`str` regular expression (`re.compile(...)`) searches
+{py:attr}`~libvt.frame.Frame.logical_text`. String conditions must be
+nonempty and match complete graphemes. Both can cross a soft wrap and include
+spaces left by cursor movement. For a physical row, pass a predicate such as
+`lambda frame: "ready" in frame.lines`.
 
 ```{doctest}
 >>> from libvt import Terminal
 >>> term = Terminal(rows=1, cols=8)
 >>> term.feed(b"ACK 0")
->>> with term.observe() as seen:
+>>> with term.observe() as seen, term.observe() as next_only:
 ...     term.feed(b"\rACK 1")
 ...     term.feed(b"\rACK 2")
-...     replies = [seen.wait_for("ACK", timeout=0).text for _ in range(2)]
->>> seen.initial.text, replies
-('ACK 0', ['ACK 1', 'ACK 2'])
+...     all_replies = [seen.wait_for("ACK", timeout=0).text for _ in range(3)]
+...     later = [next_only.wait_for_next("ACK", timeout=0).text for _ in range(2)]
+>>> seen.initial.text, all_replies, later
+('ACK 0', ['ACK 0', 'ACK 1', 'ACK 2'], ['ACK 1', 'ACK 2'])
 ```
 
 ## Retry a wait that failed

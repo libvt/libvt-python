@@ -115,20 +115,31 @@ class AsyncObserver:
             raise StopAsyncIteration from None
 
     async def _wait(
-        self, condition: Condition, timeout: float | None, start: _WaitStart
+        self,
+        condition: Condition,
+        timeout: float | None,
+        start: _WaitStart,
+        *,
+        preserve: bool = False,
     ) -> Frame:
         deadline = _deadline(timeout)
         previous = self._o._initial_match(condition, start)
         if previous and start == "current":
+            self._o._current_unread = False
             return self._o.last
-        with self._o._scanning(start) as scan:
+        if start == "next":
+            self._o._current_unread = False
+        with self._o._scanning(preserve=preserve) as scan:
             task = asyncio.current_task() if scan is not None else None
             while True:
                 try:
                     f = await self._next(deadline, scan)
                 except (WaitTimeout, EndOfStream) as error:
                     error._awaiting(
-                        condition, timeout, appearance=start == "appearance"
+                        condition,
+                        timeout,
+                        appearance=start == "appearance",
+                        next_only=start == "next",
                     )
                     raise
                 hit = self._o._matches(f, condition)
@@ -143,14 +154,26 @@ class AsyncObserver:
     async def wait_for(
         self, condition: Condition, *, timeout: float | None = 2
     ) -> Frame:
-        """Consume subsequent publications through the first matching frame.
+        """Consume through the first matching frame, including an unread initial frame.
 
         A wait that raises or is cancelled gives back the newest publication it
         read. The next read starts from that frame, the one on screen now, and the
         older publications the wait read stay consumed. A closed or gapped
         observer gives nothing back.
         """
-        return await self._wait(condition, timeout, "next")
+        start: _WaitStart = "current" if self._o._current_unread else "next"
+        return await self._wait(condition, timeout, start, preserve=True)
+
+    async def wait_for_next(
+        self, condition: Condition, *, timeout: float | None = 2
+    ) -> Frame:
+        """Consume subsequent publications through the first matching frame.
+
+        Unlike :meth:`wait_for`, this ignores an unread initial frame and waits
+        strictly for subsequent publications. A wait that raises gives back its
+        newest subsequently read publication as :meth:`wait_for` does.
+        """
+        return await self._wait(condition, timeout, "next", preserve=True)
 
     async def wait_for_appearance(
         self, condition: Condition, *, timeout: float | None = 2
@@ -161,7 +184,7 @@ class AsyncObserver:
         :meth:`wait_for` does. The next wait compares that frame with the one
         before it, so a change at that frame still counts as an appearance.
         """
-        return await self._wait(condition, timeout, "appearance")
+        return await self._wait(condition, timeout, "appearance", preserve=True)
 
 
 async def _join_owner[T](task: asyncio.Task[T]) -> T:

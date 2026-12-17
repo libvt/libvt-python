@@ -86,7 +86,7 @@ def _line(text: str, sanitize: bool) -> _Line:
     clean = _paste_content(text, sanitize)
 
     enter = Key("enter")
-    return _Line((Paste(clean), enter) if clean else (enter,))
+    return _Line((Text(clean), enter) if clean else (enter,))
 
 
 class SpawnOptions(t.TypedDict, total=False):
@@ -396,7 +396,7 @@ class Session:
     @contextlib.contextmanager
     def _waiting_observer(self) -> abc.Generator[Observer, None, None]:
         with self._cv:
-            watcher = self._term.observe()
+            watcher = self._term._observe(coalesce=True)
             watcher._acknowledge = self._waiter_advanced
             self._waiting.add(watcher)
         try:
