@@ -153,9 +153,9 @@ reaps it afterwards. With `--vt-replay-dir` a failed
 An ordinary assertion, including a Syrupy comparison, saves the session
 through its last recorded output. Keep a mark in a recording to revisit
 a brief acknowledgment. Pass each deadline through
-{fixture}`vt_timeout` so one setting can lengthen them all. Type the text and
-press Enter, as the doctest does: `send_line()` pastes its text, and PyPy's
-`readline` drops a pasted line that arrives together with Enter.
+{fixture}`vt_timeout` so one setting can lengthen them all. You can also send a
+line and Enter separately, or call `send_line()` to type the text and press
+Enter.
 
 ```python
 import sys

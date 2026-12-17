@@ -2448,3 +2448,47 @@ def test_scripted_process_orders_short_writes_refused_resize_and_late_output() -
         peer.finish()
         assert process.wait_eof(timeout=2).lines == ("READY", "FINAL", "")
     assert log.replay().frame.lines == ("READY", "FINAL", "")
+
+
+def test_wait_for_coalesces_busy_bursts_without_observation_gap() -> None:
+    """Session.wait_for() coalesces bursts while public observe() still reports gaps."""
+    import asyncio
+    import re
+
+    from libvt import aio
+    from libvt.errors import ObservationGap
+    from libvt.testing import ScriptedTransport
+
+    burst = b"".join(
+        f"\x1b[?2026h\rFRAME-{i:03}\x1b[?2026l".encode() for i in range(130)
+    )
+    peer = ScriptedTransport()
+    with peer.open(rows=2, cols=16) as process:
+        with process.observe(capacity=4) as strict:
+            peer.feed(burst)
+            matched = process.wait_for(re.compile(r"FRAME-129$"), timeout=5)
+            assert matched.text == "FRAME-129"
+            with pytest.raises(ObservationGap):
+                strict.wait_for("FRAME-000", timeout=0)
+        peer.finish()
+
+    async def check_async() -> None:
+        reader = asyncio.StreamReader()
+        reader.feed_data(burst)
+        reader.feed_eof()
+        async with aio.attach(reader, rows=2, cols=16) as stream:
+            matched = await stream.wait_for(re.compile(r"FRAME-129$"), timeout=5)
+            assert matched.text == "FRAME-129"
+
+    asyncio.run(check_async())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX interactive REPL required")
+def test_send_line_executes_statement_in_live_python_repl() -> None:
+    """send_line() executes immediately in CPython's interactive REPL."""
+    with vt.spawn([sys.executable, "-i", "-q"], rows=8, cols=60, backend=None) as repl:
+        repl.wait_for(">>> ", timeout=10)
+        repl.send_line("print('REPL_' + 'OK')")
+        assert "REPL_OK" in repl.wait_for("REPL_OK", timeout=10).logical_text
+        repl.send_line("raise SystemExit(0)")
+        assert repl.wait_exit(timeout=10) == 0

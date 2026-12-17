@@ -25,6 +25,24 @@ to `write_high_water` (or `0` after `write_eof()`). Pass `write_high_water=0`
 when constructing `AsyncTerminalStream` if a caller expects `drain()` to flush
 every queued write below the default `65536`-byte threshold.
 
+### Observer waits, regex conditions, and `send_line()` typing
+
+{meth}`Observer.wait_for <libvt.observation.Observer.wait_for>` and
+{meth}`AsyncObserver.wait_for <libvt.aio.AsyncObserver.wait_for>` now check an
+unread initial frame once before advancing, matching
+{meth}`Session.wait_for <libvt.session.Session.wait_for>`. Call
+{meth}`~libvt.observation.Observer.wait_for_next` or
+{meth}`~libvt.aio.AsyncObserver.wait_for_next` when you want to ignore the
+initial frame and wait only for subsequent publications.
+
+`Condition` and all `wait_for*` methods now accept compiled `re.Pattern[str]`
+regular expressions matched against {attr}`Frame.logical_text
+<libvt.frame.Frame.logical_text>`.
+
+`send_line()` now submits `Text` followed by `Key("enter")` instead of
+bracketed `Paste`, allowing interactive prompts with `?2004` enabled (such as
+CPython 3.13+ REPLs) to submit rather than insert a literal newline.
+
 ## libvt 0.0.1a9 (2026-12-13)
 
 ### Published frames and process sessions (#242)

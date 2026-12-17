@@ -257,6 +257,8 @@ def is_ready(frame: Frame) -> bool:
 WAITS = [
     ("never", False, "text 'never'"),
     ("never", True, "text 'never' to appear"),
+    (re.compile("never"), False, "pattern 'never'"),
+    (re.compile("never"), True, "pattern 'never' to appear"),
     (is_ready, False, r"predicate is_ready \(test_failure_messages\.py:\d+\)"),
     (
         lambda frame: False,
@@ -349,7 +351,7 @@ class TestTimeoutMessages:
         with term.observe() as seen:
             term.feed(b"!")
             with pytest.raises(WaitTimeout) as caught:
-                seen.wait_for(check, timeout=0)
+                seen.wait_for_next(check, timeout=0)
         check.assert_called_once()
         assert caught.value.condition is check
         with term.observe() as seen, pytest.raises(WaitTimeout) as caught:

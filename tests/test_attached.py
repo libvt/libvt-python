@@ -93,23 +93,28 @@ def test_poll_preserves_another_waiters_wakeup() -> None:
 
 
 def test_live_wait_and_subscribed_wait_have_different_starting_frames() -> None:
-    """A stream includes the current match while its observer consumes later ones."""
+    """An observer checks its unread initial frame once, then consumes later ones."""
 
     async def check() -> None:
         reader = asyncio.StreamReader()
         reader.feed_data(b"ACK 0")
         async with aio.attach(reader, rows=1, cols=10) as session:
             initial = await session.wait_for("ACK 0")
-            async with session.observe() as seen:
+            async with session.observe() as seen, session.observe() as next_only:
                 assert seen.initial is initial
                 assert await session.wait_for("ACK", timeout=0) is initial
-                with pytest.raises(WaitTimeout):
+                assert await seen.wait_for("ACK", timeout=0) is initial
+                with pytest.raises(WaitTimeout, match="in next publication"):
                     await seen.wait_for("ACK", timeout=0)
+                with pytest.raises(WaitTimeout, match="in next publication"):
+                    await next_only.wait_for_next("ACK", timeout=0)
                 reader.feed_data(
                     b"\x1b[?2026h\rACK 1\x1b[?2026l\x1b[?2026h\rACK 2\x1b[?2026l"
                 )
                 assert (await seen.wait_for("ACK")).text == "ACK 1"
                 assert (await seen.wait_for("ACK")).text == "ACK 2"
+                assert (await next_only.wait_for_next("ACK")).text == "ACK 1"
+                assert (await next_only.wait_for_next("ACK")).text == "ACK 2"
                 reader.feed_eof()
                 final = await session.wait_eof()
                 async for _ in seen:
@@ -458,7 +463,7 @@ def test_live_drag_filter_and_atomic_empty_line() -> None:
                 b"\x1b[<0;3;2M",
                 b"\x1b[<36;3;2M",
                 b"\x1b[13u",
-                b"\x1b[200~x\x1b[201~\x1b[13u",
+                b"\x1b[0;;120u\x1b[13u",
                 b"\x1b[0;;27700:233u",
             ]
             reader.feed_data(b"\x1b[?1016hNEXT")

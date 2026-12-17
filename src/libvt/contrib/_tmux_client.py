@@ -250,7 +250,7 @@ class PaneObserver:
         self, condition: Condition, *, timeout: float | None = 2
     ) -> Frame:
         """Await a matching committed pane frame."""
-        async with self.observe() as seen:
+        async with AsyncObserver(self._live()._observe(coalesce=True)) as seen:
             return await seen._wait(condition, timeout, "current")
 
     async def resync(self) -> Frame:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import re
 import types
 import typing as t
 from collections import abc
@@ -92,6 +93,7 @@ class _WaitError(VtError):
         self._headline = message
         self._condition: Condition | None = None
         self._appearance = False
+        self._next_only = False
         self._seconds = timeout
         self.parser_state: str | None = None
         self.recent_bytes = capture.raw_tail[-256:] if capture else b""
@@ -109,29 +111,55 @@ class _WaitError(VtError):
             awaited = ""
         elif isinstance(condition, str):
             clipped = quoted(condition, 72)
-            awaited = f" waiting for text {clipped}" + (
-                " to appear" if self._appearance else ""
+            suffix = (
+                " to appear"
+                if self._appearance
+                else " in next publication"
+                if self._next_only
+                else ""
             )
+            awaited = f" waiting for text {clipped}{suffix}"
+        elif isinstance(condition, re.Pattern):
+            clipped = quoted(condition.pattern, 72)
+            suffix = (
+                " to appear"
+                if self._appearance
+                else " in next publication"
+                if self._next_only
+                else ""
+            )
+            awaited = f" waiting for pattern {clipped}{suffix}"
         else:
-            awaited = f" waiting for {_predicate_name(condition)}" + (
-                " to become true" if self._appearance else ""
+            suffix = (
+                " to become true"
+                if self._appearance
+                else " in next publication"
+                if self._next_only
+                else ""
             )
+            awaited = f" waiting for {_predicate_name(condition)}{suffix}"
         return (
             f"{self._headline}{self._after()}{awaited} during {self.phase}; "
             f"last screen {self._screen}"
         )
 
     def _awaiting(
-        self, condition: Condition, timeout: float | None, *, appearance: bool = False
+        self,
+        condition: Condition,
+        timeout: float | None,
+        *,
+        appearance: bool = False,
+        next_only: bool = False,
     ) -> None:
         """Name the awaited condition, deadline and kind of wait in the message."""
         self._condition, self._appearance = condition, appearance
+        self._next_only = next_only
         self._seconds = timeout
         self.args = (self._text(),)
 
     @property
     def condition(self) -> Condition | None:
-        """The text or predicate the wait was for, or ``None`` for a phase wait."""
+        """The text, regex pattern or predicate awaited, or ``None`` for phase waits."""
         return self._condition
 
     @condition.setter

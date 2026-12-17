@@ -124,16 +124,28 @@ def test_held_publication_and_ordered_gap() -> None:
 
 
 def test_wait_consumes_each_matching_publication_once() -> None:
-    """A subscription can distinguish three new acknowledgments with the same prefix."""
+    """A subscription checks its initial frame once, then consumes later matches."""
     term = vt.Terminal(rows=1, cols=10)
     term.feed(b"ACK 0")
-    with term.observe() as seen, term.observe() as transitions:
+    with (
+        term.observe() as seen,
+        term.observe() as next_only,
+        term.observe() as transitions,
+    ):
         assert seen.initial.text == "ACK 0"
-        with pytest.raises(WaitTimeout):
+        assert seen.wait_for("ACK", timeout=0) is seen.initial
+        with pytest.raises(WaitTimeout, match="in next publication"):
             seen.wait_for("ACK", timeout=0)
+        with pytest.raises(WaitTimeout, match="in next publication"):
+            next_only.wait_for_next("ACK", timeout=0)
         for line in (b"ACK 1", b"ACK 2", b"clear", b"ACK 3"):
             term.feed(b"\r\x1b[K" + line)
         assert [seen.wait_for("ACK", timeout=0).text for _ in range(3)] == [
+            "ACK 1",
+            "ACK 2",
+            "ACK 3",
+        ]
+        assert [next_only.wait_for_next("ACK", timeout=0).text for _ in range(3)] == [
             "ACK 1",
             "ACK 2",
             "ACK 3",
@@ -234,7 +246,7 @@ def test_wait_may_read_more_publications_than_the_observer_holds() -> None:
                 term.feed(letter.encode())
             return frame.revision.serial >= 100
 
-        assert seen.wait_for(last, timeout=0).revision.serial >= 100
+        assert seen.wait_for_next(last, timeout=0).revision.serial >= 100
         with pytest.raises(WaitTimeout):
             seen.wait_for("never", timeout=0)
 
