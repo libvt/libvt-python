@@ -54,6 +54,17 @@ ordinary CSI sequences natively. Repeated short mixed-control reads also enter a
 bounded pure-Python cooldown rather than re-attaching and detaching the C
 engine on every short chunk.
 
+### Documentation and tests
+
+#### Expanded Ghostty parity and Unicode upgrade contract (#265)
+
+`libghostty-vt` differential checks now verify cell `(width, role)` shapes
+(wide glyphs, continuations, and wrap spacers), retained scrollback text,
+wraps, styles, and `?2026` synchronized output holds alongside published-frame
+isolation. The {doc}`compatibility guide </project/compatibility>` now
+documents SHA-256-pinned Unicode `17.0.0` runtime tables and the two-part
+compatibility contract for future Unicode upgrades.
+
 ## libvt 0.0.1a10 (2026-12-16)
 
 `libvt` 0.0.1a10 hardens insert-mode width shifts, selective erase around

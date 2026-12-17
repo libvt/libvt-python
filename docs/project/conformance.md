@@ -30,6 +30,8 @@ Use `uv run pytest tests/test_conformance_vectors.py` from a checkout.
 
 `tests/test_differential_ghostty.py` checks split input against recorded
 sessions. Set `LIBGHOSTTY_VT_PATH` to a compiled `libghostty-vt` library
-to run the optional comparison with `uv run pytest -m ghostty`. See the
+to run the optional comparison with `uv run pytest -m ghostty`. See
+{doc}`compatibility` for Unicode `17.0.0` guarantees and future Unicode upgrade
+rules, and see the
 {doc}`provenance rules <adr/0001-clean-room-provenance-and-license-firewall>`
 before adding a fixture.

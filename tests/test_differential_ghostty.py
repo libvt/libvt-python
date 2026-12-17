@@ -12,6 +12,7 @@ from tests._ghostty_vt import (
     GhosttyVtSession,
     RecordedTrace,
     TraceStep,
+    _normalize_ghostty_wide,
     assert_ghostty_differential_parity,
     assert_prefix_determinism,
     load_corpus_jsonl,
@@ -231,3 +232,93 @@ def test_ghostty_alt_screen_cursor_preservation_matches_profile_option() -> None
     assert default_frame.lines == ("ALT1", "", "")
     assert default_frame.cursor is not None
     assert (default_frame.cursor.row, default_frame.cursor.col) == (0, 4)
+
+
+def test_ghostty_cell_wide_normalization_and_sync_hold_isolation() -> None:
+    """Cell-shape mapping and mid-``?2026`` holds stay chunk-deterministic."""
+    assert _normalize_ghostty_wide(
+        0, narrow_val=0, wide_val=1, tail_val=2, head_val=3
+    ) == (1, "normal")
+    assert _normalize_ghostty_wide(
+        1, narrow_val=0, wide_val=1, tail_val=2, head_val=3
+    ) == (2, "wide")
+    assert _normalize_ghostty_wide(
+        2, narrow_val=0, wide_val=1, tail_val=2, head_val=3
+    ) == (0, "continuation")
+    assert _normalize_ghostty_wide(
+        3, narrow_val=0, wide_val=1, tail_val=2, head_val=3
+    ) == (0, "spacer")
+    with pytest.raises(ValueError, match="GhosttyCellWide"):
+        _normalize_ghostty_wide(99, narrow_val=0, wide_val=1, tail_val=2, head_val=3)
+
+    steps = (
+        TraceStep(
+            kind="write",
+            data="\x1b[31mAB\x1b[39;42mC界\x1b[0m\r\n\x1b[44m🚀Z\x1b[0m\r\nL3".encode(),
+        ),
+        TraceStep(kind="checkpoint"),
+        TraceStep(kind="write", data=b"\x1b[?2026h\x1b[1;1HHELD"),
+        TraceStep(kind="checkpoint"),
+        TraceStep(kind="write", data=b"\x1b[?2026l"),
+        TraceStep(kind="checkpoint"),
+    )
+    assert_prefix_determinism(steps, rows=2, cols=4, scrollback=16)
+
+    vt = libvt.Terminal(rows=2, cols=4, config=Config(scrollback=16))
+    vt.feed(steps[0].data)
+    published = vt.frame
+    assert tuple(row.wrapped for row in published.history) == (True, False)
+    assert [(c.width, c.role) for c in published.history[0]] == [
+        (1, "normal"),
+        (1, "normal"),
+        (1, "normal"),
+        (0, "spacer"),
+    ]
+    assert [(c.width, c.role) for c in published.history[1]] == [
+        (2, "wide"),
+        (0, "continuation"),
+        (1, "normal"),
+        (1, "normal"),
+    ]
+    assert [(c.width, c.role) for c in published[0]] == [
+        (2, "wide"),
+        (0, "continuation"),
+        (1, "normal"),
+        (1, "normal"),
+    ]
+
+    vt.feed(steps[2].data)
+    assert vt.sync_hold is not None
+    assert vt.frame.lines == published.lines
+    assert vt.working_frame().lines == ("HELD", "L3")
+
+    vt.feed(steps[4].data)
+    assert vt.sync_hold is None
+    assert vt.frame.lines == ("HELD", "L3")
+
+
+@pytest.mark.ghostty
+def test_ghostty_wide_spacers_styled_history_and_sync_hold() -> None:
+    """Compare wide cell roles, styled scrollback, and ``?2026`` holds."""
+    library = load_optional_ghostty_vt()
+    if library is None:
+        pytest.skip("LIBGHOSTTY_VT_PATH is not set")
+
+    trace = RecordedTrace(
+        name="wide_spacers_styled_history_sync_hold",
+        rows=2,
+        cols=4,
+        scrollback=16,
+        steps=(
+            TraceStep(
+                kind="write",
+                data="\x1b[31mAB\x1b[39;42mC界\x1b[0m\r\n\x1b[44m🚀Z\x1b[0m\r\nL3".encode(),
+            ),
+            TraceStep(kind="checkpoint"),
+            TraceStep(kind="write", data=b"\x1b[?2026h\x1b[1;1HHELD"),
+            TraceStep(kind="checkpoint"),
+            TraceStep(kind="write", data=b"\x1b[?2026l"),
+            TraceStep(kind="checkpoint"),
+        ),
+    )
+    assert_ghostty_differential_parity(library, trace, chunk_sizes=(None, 1))
