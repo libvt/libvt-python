@@ -6,6 +6,25 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Fixes
+
+#### Event-driven async wakeups, non-blocking resize, and backpressure (#262)
+
+`libvt.aio` transport waits, drains, EOF watches, exit waits, and bounded
+write admission now suspend on event-driven state notifications instead of
+`0.002`s polling loops. {meth}`PtySession.resize <libvt.aio.PtySession.resize>`
+is now a coroutine that submits host geometry changes to the reader thread
+without blocking the asyncio event loop, and {meth}`AsyncProcess.resize
+<libvt.aio.AsyncProcess.resize>` now accepts `reflow` on the same non-blocking
+path.
+
+{meth}`AsyncTerminalStream.drain <libvt.aio.AsyncTerminalStream.drain>` now
+enforces `write_high_water` (waiting until buffered writes drop to that mark,
+or to `0` after `write_eof()`). Preloaded asyncio readers yield boundedly across
+slices so timers and ready callbacks run promptly, and
+{class}`~libvt.session.Process` defers starting its writer thread until the
+first input or terminal reply is admitted.
+
 ## libvt 0.0.1a10 (2026-12-16)
 
 `libvt` 0.0.1a10 hardens insert-mode width shifts, selective erase around
