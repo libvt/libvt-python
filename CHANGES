@@ -1,10 +1,20 @@
 # Changelog
 
-## libvt 0.0.1a12 (Yet to be released)
+## libvt 0.0.1a13 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a12 (2026-12-16)
+
+`libvt` 0.0.1a12 standardizes the async {class}`~libvt.aio.AsyncSession` and
+{mod}`libvt.contrib.tmux` lifecycles, unifies snapshots onto `libvt-frame 2`,
+and simplifies geometry, configuration reprs, and `libvt.contrib.accelerator`
+status reporting. It also unifies {class}`~libvt.config.RGB` and
+{class}`~libvt.frame.Span`, adds `replace()` helpers and `Literal` type
+aliases, declares `__all__` on every public module, removes legacy shims, and
+improves `Terminal`/`Parser` readability and NumPy docstrings.
 
 ### Features and breaking changes
 
