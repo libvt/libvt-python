@@ -129,7 +129,7 @@ def test_counted_byte_writer_commits_each_prefix_once(prepared: bool) -> None:
                 pass
 
         if prepared:
-            stream = AsyncTerminalStream(reader, Writer())
+            stream = AsyncTerminalStream(reader, Writer(), write_high_water=0)
             try:
                 stream.send(b"abcdef")
                 await asyncio.wait_for(stalled.wait(), 2)
@@ -162,7 +162,7 @@ def test_only_the_current_writer_receives_terminal_replies(activate: str) -> Non
         old, new = _Writer(), _Writer()
         first = AsyncTerminalStream(asyncio.StreamReader(), old, terminal=term)
         reader = asyncio.StreamReader()
-        following = AsyncTerminalStream(reader, new, terminal=term)
+        following = AsyncTerminalStream(reader, new, terminal=term, write_high_water=0)
         passive = AsyncTerminalStream(asyncio.StreamReader(), terminal=term)
         assert isinstance(following, AsyncSession)
         term.enqueue_reply(b"old")
@@ -343,7 +343,9 @@ def test_network_peer_accepts_cursor_reply_and_acknowledges_input() -> None:
         async with server:
             port = server.sockets[0].getsockname()[1]
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
-            async with AsyncTerminalStream(reader, writer, rows=3, cols=12) as stream:
+            async with AsyncTerminalStream(
+                reader, writer, rows=3, cols=12, write_high_water=0
+            ) as stream:
                 assert (await stream.wait_for("PEER", timeout=5)).lines[0] == "PEER"
                 stream.send_line("iris")
                 await stream.drain()
@@ -449,3 +451,42 @@ def test_prepared_timeout_failure_releases_the_writer_and_borrowed_terminal() ->
         assert term.frame.text == "ready"
 
     asyncio.run(run())
+
+
+def test_write_high_water_backpressure_and_eof() -> None:
+    """drain() waits only above write_high_water, then drains to zero on write_eof()."""
+
+    async def exercise() -> None:
+        writer = _Writer()
+        writer.accept.clear()
+        reader = asyncio.StreamReader()
+        async with AsyncTerminalStream(
+            reader, writer, write_high_water=4, max_write_buffer=32
+        ) as stream:
+            stream.send(b"ab")
+            assert stream.write_buffer_size == 2
+            await asyncio.wait_for(stream.drain(), 0.2)
+
+            stream.send(b"cdef")
+            assert stream.write_buffer_size == 6
+            waiting = asyncio.create_task(stream.drain())
+            await asyncio.sleep(0)
+            assert not waiting.done()
+
+            writer.accept.set()
+            await asyncio.wait_for(waiting, 1)
+            assert stream.write_buffer_size <= 4
+
+            writer.accept.clear()
+            stream.send(b"gh")
+            stream.write_eof()
+            eof_drain = asyncio.create_task(stream.drain())
+            await asyncio.sleep(0)
+            assert not eof_drain.done()
+
+            writer.accept.set()
+            await asyncio.wait_for(eof_drain, 1)
+            assert stream.write_buffer_size == 0
+            assert writer.half_closed
+
+    asyncio.run(exercise())

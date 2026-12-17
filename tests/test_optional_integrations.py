@@ -198,7 +198,7 @@ def test_async_fixture_owns_input_resize_and_cancel(
             async with context as child:
                 pids.append(child.process.pid)
                 await child.wait_for("READY", timeout=5)
-                child.resize(rows=4, cols=22)
+                await child.resize(rows=4, cols=22)
                 with pytest.raises(BufferError):
                     child.send(b"x" * 9)
                 child.paste("lime")
@@ -238,7 +238,7 @@ def test_child(vt_pty):
                 "import os; os.write(1,b'caf\\xe9\\n'); print('reply ' + input())"]
         async with vt_pty(argv, rows=4, cols=18, encoding='latin-1') as child:
             await child.wait_for('café', timeout=5)
-            child.resize(rows=5, cols=22)
+            await child.resize(rows=5, cols=22)
             child.send_line('ok')
             await child.wait_for('reply ok', timeout=5)
             assert_screen(child.terminal, ['wrong'])

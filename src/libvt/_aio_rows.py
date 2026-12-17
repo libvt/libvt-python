@@ -60,6 +60,12 @@ class ByteWrite:
         self.window = max(1, 2 * n if n == len(offered) else n)
 
 
+_COOPERATIVE_QUANTUM = 0.004
+_COOPERATIVE_BYTES = 65_536
+_PURE_SLICE = 4_096
+_NATIVE_SLICE = 16_384
+
+
 class AsyncRows(session.Session):
     """Let registered waiters inspect one bounded group of publications at a time."""
 
@@ -70,6 +76,9 @@ class AsyncRows(session.Session):
         self._read_loop: asyncio.AbstractEventLoop | None = None
         self._alarm: asyncio.Task[None] | None = None
         self._reader_task: asyncio.Task[object] | None = None
+        self._quantum_start = 0.0
+        self._quantum_bytes = 0
+        self._last_consume_end = 0.0
 
     def _begin_read(self) -> None:
         self._read_loop = asyncio.get_running_loop()
@@ -138,21 +147,64 @@ class AsyncRows(session.Session):
         if self._read_loop is not None:
             self._read_loop.call_soon_threadsafe(self._advanced.set)
 
+    async def _yield_if_quantum_elapsed(self) -> None:
+        now = time.monotonic()
+        if (
+            now - self._quantum_start >= _COOPERATIVE_QUANTUM
+            or self._quantum_bytes >= _COOPERATIVE_BYTES
+        ):
+            await asyncio.sleep(0)
+            self._quantum_start = time.monotonic()
+            self._quantum_bytes = 0
+
     async def consume(self, data: bytes) -> None:
         self._read_loop = asyncio.get_running_loop()
         self._consuming = True
+        now = time.monotonic()
+        if not self._quantum_start or now - self._last_consume_end > 0.001:
+            self._quantum_start = now
+            self._quantum_bytes = 0
         try:
-            batches = self._received(data)
-            while True:
+            offset = 0
+            view = memoryview(data)
+            while offset < len(data):
                 with self._cv:
-                    try:
-                        next(batches)
-                    except StopIteration:
+                    if self._failure is not None:
                         return
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(session._WAITER_TURN):
-                        while self._has_pending_waiter():
-                            self._advanced.clear()
-                            await self._advanced.wait()
+                    has_waiters = bool(self._waiting)
+                if has_waiters:
+                    chunk = data if offset == 0 else bytes(view[offset:])
+                    offset = len(data)
+                    batches = self._received(chunk)
+                    while True:
+                        with self._cv:
+                            try:
+                                next(batches)
+                            except StopIteration:
+                                break
+                        with contextlib.suppress(TimeoutError):
+                            async with asyncio.timeout(session._WAITER_TURN):
+                                while self._has_pending_waiter():
+                                    self._advanced.clear()
+                                    await self._advanced.wait()
+                    self._quantum_bytes += len(chunk)
+                    await self._yield_if_quantum_elapsed()
+                else:
+                    step = _PURE_SLICE if self._term._native is None else _NATIVE_SLICE
+                    end = min(len(data), offset + step)
+                    chunk = (
+                        data
+                        if offset == 0 and end == len(data)
+                        else bytes(view[offset:end])
+                    )
+                    offset = end
+                    with self._cv:
+                        if self._failure is not None:
+                            return
+                        for _ in self._received(chunk):
+                            pass
+                    self._quantum_bytes += len(chunk)
+                    await self._yield_if_quantum_elapsed()
         finally:
             self._consuming = False
+            self._last_consume_end = time.monotonic()

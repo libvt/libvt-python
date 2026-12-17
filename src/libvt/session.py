@@ -196,6 +196,7 @@ class Session:
         self._source = source
         self._sync_timeout = _duration(sync_timeout, "sync_timeout")
         self._cv = threading.Condition(threading.RLock())
+        self._state_wakes: set[abc.Callable[[], None]] = set()
         self._raw = FlightRecorder(max_bytes=65536) if raw is None else raw
         self._reason = "open"
         self._eof = False
@@ -268,9 +269,17 @@ class Session:
     def _send_replies(self) -> None:
         self._term.take_replies()
 
-    def _waiter_advanced(self) -> None:
+    def _notify_state(self) -> None:
         with self._cv:
             self._cv.notify_all()
+            wakes = tuple(self._state_wakes)
+        for wake in wakes:
+            with contextlib.suppress(RuntimeError):
+                wake()
+
+    def _waiter_advanced(self) -> None:
+        with self._cv:
+            self._notify_state()
 
     def _has_pending_waiter(self) -> bool:
         with self._cv, self._term._pubs.condition:
@@ -291,7 +300,7 @@ class Session:
     def _after_input(self) -> None:
         self._send_replies()
         self._set_hold(self._term.sync_hold)
-        self._cv.notify_all()
+        self._notify_state()
 
     def _set_hold(self, token: HoldToken | None) -> None:
         if token != self._timed:
@@ -312,7 +321,7 @@ class Session:
             self._term.expire_sync(token)
         except BaseException as exc:  # noqa: BLE001 - the owner delivers its handler failure
             self._error("sync_timeout", exc)
-        self._cv.notify_all()
+        self._notify_state()
 
     def _end(self, eof: bool, reason: str) -> None:
         self._set_hold(None)
@@ -324,7 +333,7 @@ class Session:
             except BaseException as exc:  # noqa: BLE001 - report through the session
                 self._error("read" if eof else "close", exc)
                 return
-        self._cv.notify_all()
+        self._notify_state()
 
     def _error(self, operation: str, exc: BaseException) -> None:
         if self._failure is not None:
@@ -337,7 +346,7 @@ class Session:
         fail.__cause__ = exc
         self._failure = fail
         self._term._pubs.finish(fail)
-        self._cv.notify_all()
+        self._notify_state()
 
     @property
     def frame(self) -> Frame:
@@ -545,6 +554,7 @@ class _HostCall:
     apply: abc.Callable[[], None]
     done: bool = False
     error: BaseException | None = None
+    on_done: abc.Callable[[_HostCall], None] | None = None
 
 
 class Process(Session):
@@ -590,24 +600,26 @@ class Process(Session):
         self._queued_output = False
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._writer = threading.Thread(target=self._write, daemon=True)
+        self._writer_started = False
         self._channel_reader = threading.Thread(target=self._read_channel, daemon=True)
         self._pumps = [
-            self._writer,
             self._channel_reader,
             threading.Thread(target=self._watch, daemon=True),
             self._reader,
+            self._writer,
         ]
 
     def _start(self) -> None:
         try:
             for thread in self._pumps:
-                thread.start()
+                if thread is not self._writer:
+                    thread.start()
         except BaseException:
             # No event owner started. Let any earlier pipe reader drain to closure.
             with self._cv:
                 self._events.clear()
                 self._failure = ClosedSession("native pumps did not start")
-                self._cv.notify_all()
+                self._notify_state()
             raise
 
     def _error(self, operation: str, exc: BaseException) -> None:
@@ -633,7 +645,7 @@ class Process(Session):
                         # An accepted chunk can release the last slave during delivery.
                         delivered = _HostCall(lambda: None)
                         self._events.append(delivered)
-                        self._cv.notify_all()
+                        self._notify_state()
                         while not delivered.done and self._failure is None:
                             self._cv.wait()
                     data = self._ch.read()
@@ -645,12 +657,12 @@ class Process(Session):
                     if self._failure is None:
                         self._queued_output = True
                         self._events.append(data)
-                        self._cv.notify_all()
+                        self._notify_state()
         except BaseException as exc:  # noqa: BLE001 - preserve the native read failure
             outcome = exc
         with self._cv:
             self._events.append(outcome)
-            self._cv.notify_all()
+            self._notify_state()
 
             self._cv.wait_for(
                 lambda: (
@@ -670,7 +682,8 @@ class Process(Session):
         try:
             if self.backend.name == "conpty":
                 self._ch.end_console()
-            self._writer.join()
+            if self._writer.ident is not None:
+                self._writer.join()
             self._ch.close_stream()
         except OSError as exc:
             with self._cv:
@@ -680,7 +693,7 @@ class Process(Session):
                 self._queue.clear()
                 self._queued = 0
                 self._stream_released = True
-                self._cv.notify_all()
+                self._notify_state()
 
     def _closed_ready(self) -> bool:
         if self._failure:
@@ -689,7 +702,7 @@ class Process(Session):
             # Closing a controlling master can send SIGHUP to a live leader.
             # wait_eof() can first inspect its publication without that hangup.
             self._release_master = True
-            self._cv.notify_all()
+            self._notify_state()
         return self._stream_released and super()._closed_ready()
 
     def _closed_capture(self, deadline: float | None, /) -> Capture:
@@ -714,62 +727,84 @@ class Process(Session):
                     worker.join(min(seconds, threading.TIMEOUT_MAX))
         return super()._closed_capture(deadline)
 
+    @staticmethod
+    def _finish_host_call(call: _HostCall, error: BaseException | None = None) -> None:
+        if error is not None and call.error is None:
+            call.error = error
+        call.done = True
+        if call.on_done is not None:
+            with contextlib.suppress(RuntimeError):
+                call.on_done(call)
+
     def _read(self) -> None:
         """Deliver output, accepted geometry and child events on one session reader."""
         read_finished = False
         with self._cv:
-            self._set_hold(self._term.sync_hold)
-            while self._events or not (
-                read_finished and (self._exit_notified or self._child_error is not None)
-            ):
-                remaining = None
-                if self._hold_due is not None and self._timed is not None:
-                    remaining = self._hold_due - time.monotonic()
-                    if remaining <= 0:
-                        self._expire_hold(self._timed)
+            try:
+                self._set_hold(self._term.sync_hold)
+                while self._events or not (
+                    read_finished
+                    and (self._exit_notified or self._child_error is not None)
+                ):
+                    remaining = None
+                    if self._hold_due is not None and self._timed is not None:
+                        remaining = self._hold_due - time.monotonic()
+                        if remaining <= 0:
+                            self._expire_hold(self._timed)
+                            continue
+                    if not self._events:
+                        self._cv.wait(
+                            None
+                            if remaining is None
+                            else min(remaining, threading.TIMEOUT_MAX)
+                        )
                         continue
-                if not self._events:
-                    self._cv.wait(
-                        None
-                        if remaining is None
-                        else min(remaining, threading.TIMEOUT_MAX)
-                    )
-                    continue
-                item = self._events.popleft()
-                if isinstance(item, _HostCall):
-                    try:
-                        item.apply()
-                    except BaseException as exc:  # noqa: BLE001 - return the refusal to its caller
-                        item.error = exc
-                    item.done = True
-                    self._cv.notify_all()
-                    continue
-                try:
-                    if isinstance(item, _ChildExit):
+                    item = self._events.popleft()
+                    if isinstance(item, _HostCall):
+                        error: BaseException | None = None
                         try:
+                            item.apply()
+                        except BaseException as exc:  # noqa: BLE001 - return the refusal to its caller
+                            error = exc
+                        self._finish_host_call(item, error)
+                        self._notify_state()
+                        continue
+                    try:
+                        if isinstance(item, _ChildExit):
+                            try:
+                                if self._failure is None:
+                                    self._term.notify_process_exit()
+                            finally:
+                                if item.unavailable is not None:
+                                    self._child_error = item.unavailable
+                                self._exit_notified = True
+                                self._notify_state()
+                        elif isinstance(item, bytes) and item:
+                            self._queued_output = False
+                            self._notify_state()
                             if self._failure is None:
-                                self._term.notify_process_exit()
-                        finally:
-                            if item.unavailable is not None:
-                                self._child_error = item.unavailable
-                            self._exit_notified = True
-                            self._cv.notify_all()
-                    elif isinstance(item, bytes) and item:
-                        self._queued_output = False
-                        self._cv.notify_all()
-                        if self._failure is None:
-                            for _ in self._received(item):
-                                self._cv.wait_for(
-                                    lambda: not self._has_pending_waiter(), _WAITER_TURN
-                                )
-                    else:
-                        read_finished = True
-                        self._finish_read(item)
-                except BaseException as exc:  # noqa: BLE001 - the observing caller receives its handler's error
-                    self._error(
-                        "process_exit" if isinstance(item, _ChildExit) else "read",
-                        exc,
-                    )
+                                for _ in self._received(item):
+                                    self._cv.wait_for(
+                                        lambda: not self._has_pending_waiter(),
+                                        _WAITER_TURN,
+                                    )
+                        else:
+                            read_finished = True
+                            self._finish_read(item)
+                    except BaseException as exc:  # noqa: BLE001 - the observing caller receives its handler's error
+                        self._error(
+                            "process_exit" if isinstance(item, _ChildExit) else "read",
+                            exc,
+                        )
+            finally:
+                while self._events:
+                    leftover = self._events.popleft()
+                    if isinstance(leftover, _HostCall):
+                        self._finish_host_call(
+                            leftover,
+                            self._failure or ClosedSession("terminal session closed"),
+                        )
+                self._notify_state()
 
     def _finish_read(self, outcome: bytes | BaseException | None) -> None:
         eof = outcome == b""
@@ -821,12 +856,12 @@ class Process(Session):
                         self._written += n
                         if is_input:
                             self._input_written += n
-                        self._cv.notify_all()
+                        self._notify_state()
         except BaseException as exc:  # noqa: BLE001 - deliver worker failure to its owner
             with self._cv:
                 self._write_end = 0
                 self._write_error = exc
-                self._cv.notify_all()
+                self._notify_state()
 
     def _watch(self) -> None:
         try:
@@ -845,13 +880,13 @@ class Process(Session):
                 )
                 if close_on_exit:
                     self._close_initiated = True
-                self._cv.notify_all()
+                self._notify_state()
             if close_on_exit:
                 self._ch.end_console()
         except BaseException as exc:  # noqa: BLE001 - deliver worker failure to its owner
             with self._cv:
                 self._child_error = exc
-                self._cv.notify_all()
+                self._notify_state()
 
     @property
     def returncode(self) -> int | None:
@@ -886,8 +921,10 @@ class Process(Session):
         return data
 
     def _send_replies(self) -> None:
-        reply = self._term.take_replies()
-        if reply:
+        with self._cv:
+            reply = self._term.take_replies()
+            if not reply or self._closed or self._eof or self._failure:
+                return
             if (
                 self._queued + len(reply)
                 > self._input_limit + self._term._config.limits.max_reply_bytes
@@ -899,10 +936,23 @@ class Process(Session):
             self._enqueue(reply, is_input=False)
 
     def _enqueue(self, data: bytes, *, is_input: bool) -> None:
+        if self._closed or self._eof or self._failure:
+            if not is_input:
+                return
+            self._check_write()
+        if not self._writer_started:
+            self._writer_started = True
+            try:
+                self._writer.start()
+            except BaseException as exc:
+                self._writer_started = False
+                self._write_error = exc
+                self._notify_state()
+                raise
         self._queue.append((data, is_input))
         self._queued += len(data)
         self._admitted += len(data)
-        self._cv.notify_all()
+        self._notify_state()
 
     def _submit(self, operation: _Submission, *, deadline: float | None = None) -> None:
         self._guard()
@@ -1046,6 +1096,29 @@ class Process(Session):
             raise UnsupportedFeature(msg)
         return super().wait_eof(timeout=timeout)
 
+    def _submit_host_call(
+        self,
+        apply: abc.Callable[[], None],
+        *,
+        decision: events.ClipboardRead | None = None,
+        on_done: abc.Callable[[_HostCall], None] | None = None,
+    ) -> _HostCall | None:
+        if threading.current_thread() is self._reader:
+            apply()
+            return None
+        call = _HostCall(apply, on_done=on_done)
+        with self._cv:
+            if decision is not None:
+                self._check_request(decision)
+            if self._failure:
+                raise self._failure
+            if self._closed or self._eof:
+                msg = "terminal session closed"
+                raise ClosedSession(msg)
+            self._events.append(call)
+            self._notify_state()
+        return call
+
     def _on_reader(
         self,
         apply: abc.Callable[[], None],
@@ -1055,20 +1128,14 @@ class Process(Session):
         if threading.current_thread() is self._reader:
             apply()
             return
-        call = _HostCall(apply)
-        with self._host_changes, self._cv:
-            if decision is not None:
-                self._check_request(decision)
-            if self._failure:
-                raise self._failure
-            if self._closed or self._eof:
-                msg = "terminal session closed"
-                raise ClosedSession(msg)
-            self._events.append(call)
-            self._cv.notify_all()
-            self._cv.wait_for(lambda: call.done)
-            if call.error is not None:
-                raise call.error
+        with self._host_changes:
+            call = self._submit_host_call(apply, decision=decision)
+            if call is None:
+                return
+            with self._cv:
+                self._cv.wait_for(lambda: call.done)
+                if call.error is not None:
+                    raise call.error
 
     def _answer(self, request: events.ClipboardRead, text: Decision) -> None:
         resolve = super()._answer
@@ -1151,13 +1218,13 @@ class Process(Session):
             self._closed = True
             self._releasing = True
             self._term._requests.clear()
-            self._cv.notify_all()
+            self._notify_state()
         try:
             self._release()
         finally:
             with self._cv:
                 self._releasing = False
-                self._cv.notify_all()
+                self._notify_state()
 
     def _needs_reap(self) -> bool:
         with self._cv:
@@ -1189,6 +1256,7 @@ class Process(Session):
             self._set_hold(None)
             if self._reason == "open":
                 self._end(False, "closed")
+            self._notify_state()
 
 
 def _environment(env: abc.Mapping[str, str] | None, config: Config) -> dict[str, str]:

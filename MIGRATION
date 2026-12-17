@@ -14,6 +14,17 @@ downstream projects (and `>=0.x,<0.y` once `0.1.0` is released).
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+### Async PTY resize and stream high-water drain
+
+`PtySession.resize` is now a coroutine (`await pty.resize(...)`) that runs
+channel and terminal resizing asynchronously on the reader without blocking the
+event loop.
+
+{meth}`~libvt.aio.AsyncTerminalStream.drain` now waits until queued writes drop
+to `write_high_water` (or `0` after `write_eof()`). Pass `write_high_water=0`
+when constructing `AsyncTerminalStream` if a caller expects `drain()` to flush
+every queued write below the default `65536`-byte threshold.
+
 ## libvt 0.0.1a9 (2026-12-13)
 
 ### Published frames and process sessions (#242)

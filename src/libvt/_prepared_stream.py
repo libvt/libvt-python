@@ -34,19 +34,21 @@ class _PreparedRows(AsyncRows):
             yield watcher
 
     def end(self, *, eof: bool, finish_terminal: bool, read_owned: bool) -> None:
-        if self._reason != "open":
-            return
-        self._reason = "eof" if eof else "closed"
-        self._eof = eof
-        self._set_hold(None)
-        try:
-            if finish_terminal:
-                self._term.finish()
-            elif read_owned and self._term.sync_hold is not None:
-                self._term.expire_sync(self._term.sync_hold)
-        finally:
-            for watcher in self._waiting:
-                watcher._finish()
+        with self._cv:
+            if self._reason != "open":
+                return
+            self._reason = "eof" if eof else "closed"
+            self._eof = eof
+            self._set_hold(None)
+            try:
+                if finish_terminal:
+                    self._term.finish()
+                elif read_owned and self._term.sync_hold is not None:
+                    self._term.expire_sync(self._term.sync_hold)
+            finally:
+                for watcher in self._waiting:
+                    watcher._finish()
+                self._notify_state()
 
 
 @dataclass
@@ -124,6 +126,7 @@ class AsyncTerminalStream[R: Reader]:
         self._write_error: Exception | None = None
         self._write_task: asyncio.Task[None] | None = None
         self._write_eof = False
+        self._write_gate = asyncio.Event()
         self._claim_writer(flush=False)
 
     @property
@@ -188,6 +191,7 @@ class AsyncTerminalStream[R: Reader]:
                 raise
             self._inflight = transfer
         self._size += len(raw)
+        self._write_gate.set()
         self._ensure_writer()
 
     def _half_close(self) -> None:
@@ -202,6 +206,7 @@ class AsyncTerminalStream[R: Reader]:
             while (transfer := self._inflight) is not None:
                 await self.writer.drain()
                 self._size -= transfer.accepted
+                self._write_gate.set()
                 if not self._closing and transfer.offset < len(transfer.payload):
                     if not transfer.accepted:
                         await asyncio.sleep(0)
@@ -221,6 +226,8 @@ class AsyncTerminalStream[R: Reader]:
             self._size = 0
             self._inflight = None
             self._pending.clear()
+        finally:
+            self._write_gate.set()
 
     def _writable(self) -> None:
         if self.writer is None:
@@ -265,18 +272,28 @@ class AsyncTerminalStream[R: Reader]:
             return
         self._writable()
         self._write_eof = True
+        self._write_gate.set()
         if self._size:
             self._pending.append(None)
         else:
             self._half_close()
 
+    def _drain_target(self) -> int:
+        return 0 if self._write_eof else self.write_high_water
+
     async def drain(self) -> None:
-        """Await all admitted writer operations and propagate a transport failure."""
+        """Wait until buffered writes drop to the high-water mark or EOF finishes."""
         self._ensure_writer()
-        await asyncio.sleep(0)
-        while self._size and not self._closing and self._write_error is None:
+        while (
+            not self._closing
+            and self._write_error is None
+            and self._size > self._drain_target()
+        ):
             assert self._write_task is not None
-            await asyncio.wait((self._write_task,))
+            self._write_gate.clear()
+            if self._size <= self._drain_target() or self._write_task.done():
+                break
+            await self._write_gate.wait()
         if self._write_error is not None:
             raise self._write_error
 
@@ -390,6 +407,7 @@ class AsyncTerminalStream[R: Reader]:
             if self._size and self._write_error is None:
                 msg = "session closed before queued writes finished"
                 self._write_error = OSError(errno.ECANCELED, msg)
+            self._write_gate.set()
             self._finish_task = asyncio.create_task(self._shutdown())
         return self._finish_task
 
@@ -434,5 +452,6 @@ class AsyncTerminalStream[R: Reader]:
             self._size = 0
             self._inflight = None
             self._closed = True
+            self._write_gate.set()
         if self._read_error is not None:
             raise self._read_error
