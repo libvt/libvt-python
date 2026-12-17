@@ -5,6 +5,8 @@
 The {doc}`object diagrams <object-graph>` trace terminal ownership, display
 publication and the optional adapters. {doc}`Optional integrations <integrations>`
 lists the extras for Syrupy and pytest along with native and tmux integrations.
+See the {doc}`glossary` for core terms across frames, observations, and
+testing.
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
@@ -42,4 +44,5 @@ Architecture & Frames <frames>
 Parsing & Protocols <protocols>
 Processes & tmux <hosting>
 Testing & Replay <testing>
+Glossary <glossary>
 ```

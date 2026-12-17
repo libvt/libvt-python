@@ -27,7 +27,7 @@ Wait for a prompt, deliver input and collect its reply.
 :link: attached-streams
 :link-type: doc
 
-Observe incoming bytes and decide who closes the writer.
+Compare `libvt.aio` handles, observe incoming bytes and decide who closes the writer.
 :::
 
 :::{grid-item-card} Wait for a repaint

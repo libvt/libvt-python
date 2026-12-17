@@ -6,6 +6,16 @@
 {doc}`stream recipe </examples/subprocesses-async/aio-stream-transport>` shows a
 writable attachment.
 
+## Choose an async handle
+
+| Handle | Opened via | Platform | Owns | When to use |
+| --- | --- | --- | --- | --- |
+| {class}`~libvt.aio.AsyncProcess` | {func}`~libvt.aio.spawn` | POSIX PTY & ConPTY | Child process + private `Terminal` | Drive a command interactively with `asyncio` |
+| {class}`~libvt.aio.PtySession` | {func}`~libvt.aio.open_pty`, `PtySession(...)` | POSIX only | Child process or transferred master fd + `Terminal` | Control `tty_mode`, `open_pty()` pidfd group signals, or `start()`/`drain()` |
+| {class}`~libvt.aio.AsyncReadSession` | {func}`~libvt.aio.attach` (no writer) | Any `asyncio` host | Fresh private `Terminal` | Observe output and wait on publications from a `Reader` |
+| {class}`~libvt.aio.AsyncWriteSession` | {func}`~libvt.aio.attach` (with required `writer`) | Any `asyncio` host | Fresh private `Terminal` (+ `writer` if `own_transport=True`) | Bidirectional `Reader`/`Writer` with ordered replies |
+| {class}`~libvt.aio.AsyncTerminalStream` | `AsyncTerminalStream(...)` | Any `asyncio` host | Fresh `Terminal` when omitted (borrows caller `Terminal`) + optional `writer` | Continue an existing `Terminal` or drive reads with `pump_once()` |
+
 ## Read through EOF
 
 ```{doctest}

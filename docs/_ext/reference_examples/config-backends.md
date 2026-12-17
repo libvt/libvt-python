@@ -323,7 +323,7 @@ the {doc}`native scanner guide </topics/companion-scanner>`.
 % example-for: accelerator/status
 
 Ask which implementation new terminals use and why. The
-{doc}`packed-cells guide </topics/packed-cells>` covers `LIBVT_IMPLEMENTATION`
+{doc}`native-engine guide </topics/native-engine>` covers `LIBVT_IMPLEMENTATION`
 and bundled native wheels.
 
 ```{doctest}

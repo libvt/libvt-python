@@ -38,6 +38,18 @@ $ python -m pip install libvt
 | `libvt[pytest]` | Pytest fixtures (`vt_terminal`, `vt_factory`, `vt_spawn`, `vt_async_spawn`, `vt_tmux`, `vt_timeout`) |
 | `libvt[syrupy]` | Syrupy `vt_snapshot` Amber extension plus the pytest fixtures |
 
+## Start by task
+
+| Task | Primary entry point | Guide |
+| --- | --- | --- |
+| One-shot text or CLI inspection | {func}`~libvt.terminal.render`, {func}`~libvt.terminal.strip`, `python -m libvt` | {doc}`topics/cli` |
+| Streamed bytes in memory | {class}`~libvt.terminal.Terminal`, {class}`~libvt.frame.Frame` | {doc}`quickstart` |
+| Interactive child process | {func}`~libvt.session.spawn`, {func}`~libvt.session.run` | {doc}`topics/native-child` |
+| Async streams or POSIX PTY | {mod}`libvt.aio` | {doc}`topics/attached-streams` |
+| Screen assertions & snapshots | {func}`~libvt.testing.assert_screen`, {func}`~libvt.testing.assert_box`, `vt_snapshot` | {doc}`topics/testing` |
+| `tmux` captures & live panes | {mod}`libvt.contrib.tmux` | {doc}`topics/tmux-pane` |
+| Domain terms & sequence support | Core vocabulary, C0/ESC/CSI/OSC/DCS/DEC matrix | {doc}`topics/glossary` · {doc}`project/conformance` |
+
 ## Keep a cell after a redraw
 
 ```python

@@ -35,6 +35,13 @@ Read semantic prompt marks, current working directories and Rex task status.
 Encode keys, bracketed paste and mouse events using negotiated terminal modes.
 :::
 
+:::{grid-item-card} One-shot helpers & CLI
+:link: cli
+:link-type: doc
+
+Convert complete streams with `render()`/`strip()` or inspect bytes via `python -m libvt`.
+:::
+
 ::::
 
 ## Profiles and conformance
@@ -49,5 +56,6 @@ Streaming parser <parsing>
 Events & callbacks <callbacks>
 Shell & program status <shell>
 Input encoding <input>
+One-shot helpers & CLI <cli>
 Guest profiles <guest-profiles>
 ```

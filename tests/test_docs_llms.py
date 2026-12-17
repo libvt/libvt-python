@@ -270,5 +270,5 @@ def test_docs_freshness_guards() -> None:
         for step in stream.steps
         if isinstance(step, (bytes, bytearray))
     )
-    packed = (root / "docs/topics/packed-cells.md").read_text(encoding="utf-8")
-    assert f"{len(corpus)} streams, {total_bytes:,} bytes" in packed
+    native_doc = (root / "docs/topics/native-engine.md").read_text(encoding="utf-8")
+    assert f"{len(corpus)} streams, {total_bytes:,} bytes" in native_doc
