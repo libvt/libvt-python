@@ -1,10 +1,21 @@
 # Changelog
 
-## libvt 0.0.1a11 (Yet to be released)
+## libvt 0.0.1a12 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a11 (2026-12-16)
+
+`libvt` 0.0.1a11 replaces polling loops in `libvt.aio` with event-driven
+wakeups, makes {meth}`PtySession.resize <libvt.aio.PtySession.resize>`
+non-blocking, and enforces `write_high_water` backpressure with bounded
+cooperative reader yielding. It also coalesces busy `wait_for()` streams, aligns
+unread initial {meth}`Observer.wait_for <libvt.observation.Observer.wait_for>`
+checks, adds compiled regular expression waits and REPL-friendly `send_line()`,
+admits `tmux` host profiles in `_vtengine` with a mixed-read cooldown, and
+expands `libghostty-vt` parity and Unicode upgrade compatibility documentation.
 
 ### Fixes
 
