@@ -588,7 +588,21 @@ class PtySession:
 def open_pty(
     argv: session.Argv, /, **options: t.Unpack[PtyOptions]
 ) -> contextlib.AbstractAsyncContextManager[PtySession]:
-    """Open a POSIX terminal on async entry and reap the child on context exit."""
+    """Open a POSIX terminal on async entry and reap the child on context exit.
+
+    Parameters
+    ----------
+    argv
+        Command and arguments executed in the child PTY.
+    **options
+        PTY geometry, tty mode, encoding, and buffer options defined by
+        :class:`PtyOptions`.
+
+    Returns
+    -------
+    contextlib.AbstractAsyncContextManager[PtySession]
+        Async context manager yielding the live :class:`PtySession`.
+    """
     return _open_pty(argv, None, **options)
 
 

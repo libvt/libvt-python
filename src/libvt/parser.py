@@ -299,6 +299,18 @@ def _send_payload(
             rename(action.data)
 
 
+# State machine overview (DEC VT500 / ECMA-48):
+# - Text runs stay in "ground", decoding bytes through UTF-8 or Latin-1.
+# - 7-bit controls enter "esc" then dispatch C0/ESC or pivot into "csi",
+#   "dcs_header", "osc", "apc", "ignored" (SOS/PM), or tmux "rename".
+# - Under Latin-1, C1 bytes (0x80..0x9F) trigger the same control transitions.
+# - String bodies collect up to Config.limits per-family budgets, mark overflow
+#   rather than reallocating unboundedly, and end on ST (ESC \, 0x9C in Latin-1)
+#   or BEL (OSC only); tmux DCS passthrough unescapes doubled ESC bytes.
+# - Malformed CSI/DCS headers drop bytes in "csi_ignore"/"dcs_ignore" until ST
+#   or a valid final byte returns to "ground".
+
+
 class Parser:
     """An incremental decoder for one ordered stream of VT bytes."""
 
@@ -542,6 +554,8 @@ class Parser:
             i += 1
             self.offset += 1
             c1 = self.encoding == "latin-1" and 128 <= b <= 159
+            # Inside string payloads (OSC/DCS/APC/ignored/rename), consume bytes until
+            # ST (ESC \, BEL for OSC, or Latin-1 0x9C) while unescaping tmux ESC ESC.
             if self.state in ("osc", "dcs", "apc", "ignored", "rename") and (
                 not c1
                 or b == 156
@@ -591,6 +605,7 @@ class Parser:
                 if out is not None:
                     yield out
                 continue
+            # Flush any buffered multibyte text before processing ESC, C0, DEL, or C1.
             if b == 27 or c1 or b < 32 or b == 127:
                 pending = self.decoder.decode(b"", final=True)
                 self.decoder.reset()
@@ -620,6 +635,7 @@ class Parser:
                 elif b != 127 and self.state != "dcs_ignore":
                     yield Execute(b)
                 continue
+            # Scan printable ground runs in bulk; _native_scan mirrors this in C.
             if self.state == "ground":
                 j = i
                 native = getattr(self, "_native_scan", None)
@@ -670,6 +686,7 @@ class Parser:
                         self.set_encoding("latin-1" if b == 64 else "utf-8")
                     yield Esc(head, chr(b))
                 continue
+            # Skip ignored CSI/DCS bodies, collect parameters, or dispatch final.
             if self.state in ("csi_ignore", "dcs_ignore"):
                 if self.state == "csi_ignore" and 64 <= b <= 126:
                     self._open("ground")

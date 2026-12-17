@@ -19,6 +19,7 @@ from ..config import Config
 from ..errors import ClosedSession, LimitExceeded, ProtocolError
 from ..frame import Changes, Fidelity, Frame, Revision, Row
 from ..grid import Grid
+from ..modes import DecMode
 from ..observation import Condition, View
 from ..terminal import _ALTERNATE_MODES, _MOUSE_ENCODING, _MOUSE_TRACKING, Terminal
 from ._tmux_profile import parse_version, profile
@@ -118,7 +119,7 @@ class _PaneTerminal(Terminal):
             )
             self._blinking = frame.cursor.blinking
             if not frame.cursor.visible:
-                self._modes.discard(25)
+                self._modes.discard(DecMode.SHOW_CURSOR)
         tabs = meta.get("pane_tabs")
         if tabs is not None:
             self._g.tabs = set(_numbers(tabs))
@@ -129,8 +130,8 @@ class _PaneTerminal(Terminal):
         if top is not None and bottom is not None and 0 <= top <= bottom < frame.rows:
             self._g.top, self._g.bottom = top, bottom
         self._publish(True)
-        if 2026 in frame.modes:
-            self._mode(2026, True)
+        if DecMode.SYNC_OUTPUT in frame.modes:
+            self._mode(DecMode.SYNC_OUTPUT, True)
 
     def _mode(self, n: int, enabled: bool) -> None:
         field = _MODE_FIELD.get(n)

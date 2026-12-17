@@ -672,7 +672,25 @@ class Region(_Backed):
         )
 
     def find_cells(self, text: str, /) -> tuple[Span, ...]:
-        """Find overlapping single-row literals across complete display cells."""
+        """Find overlapping single-row literals across complete display cells.
+
+        Parameters
+        ----------
+        text
+            Non-empty single-line substring to match at complete glyph edges.
+
+        Returns
+        -------
+        tuple[Span, ...]
+            Physical row and half-open column spans for every match.
+
+        Raises
+        ------
+        TypeError
+            If ``text`` is not ``str``.
+        ValueError
+            If ``text`` is empty or contains line breaks.
+        """
         if not isinstance(text, str):
             msg = f"text must be str, got {type(text).__name__}"
             raise TypeError(msg)
@@ -694,7 +712,27 @@ class Region(_Backed):
         return tuple(hits)
 
     def find(self, text: str, /, *, across_wraps: bool = True) -> tuple[Match, ...]:
-        """Find overlapping literal matches at complete grapheme boundaries."""
+        """Find overlapping literal matches at complete grapheme boundaries.
+
+        Parameters
+        ----------
+        text
+            Non-empty substring to locate in rendered text.
+        across_wraps
+            Allow matches to span soft-wrapped physical row boundaries.
+
+        Returns
+        -------
+        tuple[Match, ...]
+            Logical matches paired with their physical cell spans.
+
+        Raises
+        ------
+        TypeError
+            If ``text`` is not ``str``.
+        ValueError
+            If ``text`` is empty.
+        """
         if not isinstance(text, str):
             msg = f"text must be str, got {type(text).__name__}"
             raise TypeError(msg)
@@ -1015,6 +1053,16 @@ class Frame(Region):
         Only HTTP, HTTPS and mailto links are active. With ``unwrap=True``
         the transcript joins soft wraps and keeps background colors while
         omitting the cursor overlay.
+
+        Parameters
+        ----------
+        unwrap
+            Join soft-wrapped rows into logical lines without cursor overlay.
+
+        Returns
+        -------
+        str
+            Self-contained HTML fragment representing the frame.
         """
         from ._paint import html_frame
 
@@ -1025,6 +1073,11 @@ class Frame(Region):
 
         At one column a clipped wide glyph paints an unwritten blank with its
         background. Recreating its other attributes needs a second column.
+
+        Returns
+        -------
+        bytes
+            UTF-8 VT escape sequence stream recreating this frame.
         """
         from ._paint import vt_frame
 

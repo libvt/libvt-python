@@ -21,6 +21,7 @@ from .frame import (
     _spacer_pair,
 )
 from .graphics import Placement, _anchored, _crop, _erase_sixel, _scroll_placement
+from .modes import _ANSI_INSERT, DecMode
 from .style import Hyperlink, Style
 from .unicode import joins, prop, width
 
@@ -668,7 +669,7 @@ class Grid:
         origin = 0
         replaced_width = 0
         replaced_pos: tuple[int, int] | None = None
-        clustering = 2027 in modes
+        clustering = DecMode.GRAPHEME_CLUSTERING in modes
         if self.leading:
             prefix, self.leading = self.leading, ""
             if len(ch) == 1 and joins(prefix, ch):
@@ -684,7 +685,9 @@ class Grid:
         a = self.anchor
         if a is not None:
             old = self.lines.column(a.row, a.col)
-            if len(ch) == 1 and joins(old.text, ch, 2027 in modes):
+            if len(ch) == 1 and joins(
+                old.text, ch, DecMode.GRAPHEME_CLUSTERING in modes
+            ):
                 if not self.config.limits._within(
                     "max_grapheme_codepoints", len(old.text) + 1
                 ):
@@ -697,7 +700,7 @@ class Grid:
                 )
                 if span > old.width and (
                     self.size.cols < span
-                    or (7 not in modes and a.col + span > self.right + 1)
+                    or (DecMode.AUTOWRAP not in modes and a.col + span > self.right + 1)
                 ):
                     return
                 if span == old.width:
@@ -726,11 +729,13 @@ class Grid:
             return
         left = self.left if self.x >= self.left else 0
         right = self.right if self.x <= self.right else self.size.cols - 1
-        if span > right - left + 1 or (7 not in modes and self.x + span - 1 > right):
+        if span > right - left + 1 or (
+            DecMode.AUTOWRAP not in modes and self.x + span - 1 > right
+        ):
             ch, span = "�", 1
         made_spacer = False
         if self.pending or self.x + span - 1 > right:
-            if 7 in modes:
+            if DecMode.AUTOWRAP in modes:
                 full = (
                     left == 0
                     and right == self.size.cols - 1
@@ -750,7 +755,7 @@ class Grid:
                 self.x = left
             elif self.x + span - 1 > right:
                 return
-        if 10004 in modes:
+        if _ANSI_INSERT in modes:
             if replaced_pos is not None and (self.y, self.x) == replaced_pos:
                 delta = span - replaced_width
                 if delta > 0:
@@ -805,7 +810,7 @@ class Grid:
             )
         self.anchor = Position(y, x)
         self.last = ch[0] if self.config.profile.screen.rep_uses_last_graphic else ch
-        self.pending = end > right and 7 in modes
+        self.pending = end > right and DecMode.AUTOWRAP in modes
         self.x = min(right, end)
 
     def resized(self, size: Size, reflow: bool) -> Grid:

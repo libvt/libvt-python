@@ -120,7 +120,7 @@ def _describe_flight_recorder(target: Terminal, sink: FlightRecorder | None) -> 
     frame = target.working_frame()
     cursor = frame.cursor
     modes = [mode.name for mode in DecMode if mode in frame.modes]
-    modes.extend(mode.name for mode in AnsiMode if 10000 + mode in frame.modes)
+    modes.extend(mode.name for mode in AnsiMode if mode in frame.modes)
     current = f"({cursor.position.row}, {cursor.position.col})" if cursor else "unknown"
     alternate = frame.buffer_kind == "alternate"
     lines = [
