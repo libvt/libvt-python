@@ -14,13 +14,14 @@ from dataclasses import dataclass
 
 import libvt
 from libvt.config import Config, Profile
-from libvt.frame import Cursor, Frame
+from libvt.frame import Cell, Cursor, Frame
 from libvt.modes import DecMode
 from libvt.profiles import DEFAULT, GHOSTTY
 from libvt.style import RGB, AnsiColor, Color, Indexed, Style, UnderlineStyle
 
 GHOSTTY_SUCCESS = 0
 GHOSTTY_POINT_TAG_ACTIVE = 0
+GHOSTTY_POINT_TAG_HISTORY = 3
 
 _WRITE_PTY_FN = ctypes.CFUNCTYPE(
     None,
@@ -108,6 +109,7 @@ class _GhosttyStyle(ctypes.Structure):
 
 
 type _NormalizedColor = tuple[str, int] | tuple[str, int, int, int] | None
+type _CellShape = tuple[int, str]
 type _NormalizedStyle = tuple[
     _NormalizedColor,
     _NormalizedColor,
@@ -184,6 +186,30 @@ def _normalize_libvt_style(style: Style) -> _NormalizedStyle:
     )
 
 
+def _normalize_ghostty_wide(
+    wide: int,
+    *,
+    narrow_val: int,
+    wide_val: int,
+    tail_val: int,
+    head_val: int,
+) -> _CellShape:
+    if wide == narrow_val:
+        return (1, "normal")
+    if wide == wide_val:
+        return (2, "wide")
+    if wide == tail_val:
+        return (0, "continuation")
+    if wide == head_val:
+        return (0, "spacer")
+    msg = f"unsupported GhosttyCellWide value: {wide!r}"
+    raise ValueError(msg)
+
+
+def _normalize_libvt_cell_shape(cell: Cell) -> _CellShape:
+    return (cell.width, cell.role)
+
+
 def _libvt_config(profile: Profile, scrollback: int) -> Config:
     """Build the one ``libvt`` configuration shared by both sides of a comparison."""
     return Config(profile=profile, scrollback=scrollback)
@@ -256,12 +282,18 @@ class OracleSnapshot:
     lines: tuple[str, ...]
     wraps: tuple[bool, ...]
     styles: tuple[tuple[_NormalizedStyle, ...], ...]
+    cell_shapes: tuple[tuple[_CellShape, ...], ...]
     scrollback_rows: int
+    history_lines: tuple[str, ...]
+    history_wraps: tuple[bool, ...]
+    history_styles: tuple[tuple[_NormalizedStyle, ...], ...]
+    history_shapes: tuple[tuple[_CellShape, ...], ...]
     cursor_row: int
     cursor_col: int
     pending_wrap: bool
     alt_screen: bool
     at_ground: bool
+    sync_output: bool
     replies: bytes
 
 
@@ -548,8 +580,241 @@ class GhosttyVtSession:
         self._replies.clear()
         return out
 
+    def _read_grid_region(
+        self,
+        *,
+        point_tag: int,
+        row_count: int,
+        col_count: int,
+    ) -> tuple[
+        tuple[str, ...],
+        tuple[bool, ...],
+        tuple[tuple[_NormalizedStyle, ...], ...],
+        tuple[tuple[_CellShape, ...], ...],
+    ]:
+        if row_count <= 0 or col_count <= 0:
+            return (), (), (), ()
+        lw = self._lib_wrap
+        sel = _GhosttySelection()
+        start_pt = _GhosttyPoint(
+            tag=point_tag,
+            value=_GhosttyPointValue(coordinate=_GhosttyPointCoordinate(x=0, y=0)),
+        )
+        end_pt = _GhosttyPoint(
+            tag=point_tag,
+            value=_GhosttyPointValue(
+                coordinate=_GhosttyPointCoordinate(
+                    x=col_count - 1,
+                    y=row_count - 1,
+                ),
+            ),
+        )
+        self._check(
+            self._lib.ghostty_terminal_grid_ref(
+                self._handle,
+                start_pt,
+                ctypes.byref(sel.start),
+            ),
+            f"ghostty_terminal_grid_ref(start, tag={point_tag})",
+        )
+        self._check(
+            self._lib.ghostty_terminal_grid_ref(
+                self._handle,
+                end_pt,
+                ctypes.byref(sel.end),
+            ),
+            f"ghostty_terminal_grid_ref(end, tag={point_tag})",
+        )
+
+        fmt = ctypes.c_void_p()
+        self._check(
+            self._lib.ghostty_formatter_terminal_new(
+                None,
+                ctypes.byref(fmt),
+                self._handle,
+            ),
+            "ghostty_formatter_terminal_new",
+        )
+        try:
+            # Match Snapshot.lines, which preserves spaces printed by the application.
+            trim = ctypes.c_bool(False)
+            self._check(
+                self._lib.ghostty_formatter_set(
+                    fmt,
+                    lw.enum_val("GhosttyFormatterOption", "TRIM", 3),
+                    ctypes.byref(trim),
+                ),
+                "ghostty_formatter_set(TRIM)",
+            )
+            opt_sel = lw.enum_val("GhosttyFormatterOption", "SELECTION", 4)
+            self._check(
+                self._lib.ghostty_formatter_set(fmt, opt_sel, ctypes.byref(sel)),
+                "ghostty_formatter_set(SELECTION)",
+            )
+            out_ptr = ctypes.POINTER(ctypes.c_uint8)()
+            out_len = ctypes.c_size_t(0)
+            self._check(
+                self._lib.ghostty_formatter_format_alloc(
+                    fmt,
+                    None,
+                    ctypes.byref(out_ptr),
+                    ctypes.byref(out_len),
+                ),
+                "ghostty_formatter_format_alloc",
+            )
+            try:
+                raw_text = (
+                    ctypes.string_at(out_ptr, out_len.value).decode(
+                        "utf-8",
+                        errors="replace",
+                    )
+                    if out_len.value > 0
+                    else ""
+                )
+            finally:
+                self._lib.ghostty_free(None, out_ptr, out_len.value)
+        finally:
+            self._lib.ghostty_formatter_free(fmt)
+
+        split_lines = raw_text.split("\n") if raw_text else []
+        padded = tuple(
+            split_lines[r] if r < len(split_lines) else "" for r in range(row_count)
+        )
+        grid_styles: list[tuple[_NormalizedStyle, ...]] = []
+        grid_shapes: list[tuple[_CellShape, ...]] = []
+        row_wraps: list[bool] = []
+        cell_ref = _GhosttyGridRef()
+        cell_style = _GhosttyStyle()
+        cell_val = ctypes.c_uint64(0)
+        row_val = ctypes.c_uint64(0)
+        wrap_val = ctypes.c_bool(False)
+        wide_val = ctypes.c_int(0)
+        content_tag = ctypes.c_int(0)
+        bg_palette = ctypes.c_uint8(0)
+        bg_rgb = _GhosttyColorRgb()
+        cell_data_tag = lw.enum_val("GhosttyCellData", "CONTENT_TAG", 2)
+        cell_data_wide = lw.enum_val("GhosttyCellData", "WIDE", 3)
+        cell_data_pal = lw.enum_val("GhosttyCellData", "COLOR_PALETTE", 10)
+        cell_data_rgb = lw.enum_val("GhosttyCellData", "COLOR_RGB", 11)
+        wide_narrow = lw.enum_val("GhosttyCellWide", "NARROW", 0)
+        wide_wide = lw.enum_val("GhosttyCellWide", "WIDE", 1)
+        wide_tail = lw.enum_val("GhosttyCellWide", "SPACER_TAIL", 2)
+        wide_head = lw.enum_val("GhosttyCellWide", "SPACER_HEAD", 3)
+        tag_bg_pal = lw.enum_val("GhosttyCellContentTag", "BG_COLOR_PALETTE", 2)
+        tag_bg_rgb = lw.enum_val("GhosttyCellContentTag", "BG_COLOR_RGB", 3)
+        row_data_wrap = lw.enum_val("GhosttyRowData", "WRAP", 1)
+        default_flags = (False, False, False, 0, False, False, False, False, False)
+        for r in range(row_count):
+            row_styles: list[_NormalizedStyle] = []
+            row_shapes: list[_CellShape] = []
+            for c in range(col_count):
+                pt = _GhosttyPoint(
+                    tag=point_tag,
+                    value=_GhosttyPointValue(
+                        coordinate=_GhosttyPointCoordinate(x=c, y=r),
+                    ),
+                )
+                self._check(
+                    self._lib.ghostty_terminal_grid_ref(
+                        self._handle,
+                        pt,
+                        ctypes.byref(cell_ref),
+                    ),
+                    f"ghostty_terminal_grid_ref({point_tag}, {r},{c})",
+                )
+                if c == 0:
+                    self._check(
+                        self._lib.ghostty_grid_ref_row(
+                            ctypes.byref(cell_ref),
+                            ctypes.byref(row_val),
+                        ),
+                        f"ghostty_grid_ref_row({point_tag}, {r})",
+                    )
+                    self._check(
+                        self._lib.ghostty_row_get(
+                            row_val,
+                            row_data_wrap,
+                            ctypes.byref(wrap_val),
+                        ),
+                        f"ghostty_row_get(WRAP, {point_tag}, {r})",
+                    )
+                    row_wraps.append(bool(wrap_val.value))
+                self._check(
+                    self._lib.ghostty_grid_ref_cell(
+                        ctypes.byref(cell_ref),
+                        ctypes.byref(cell_val),
+                    ),
+                    f"ghostty_grid_ref_cell({point_tag}, {r},{c})",
+                )
+                self._check(
+                    self._lib.ghostty_cell_get(
+                        cell_val,
+                        cell_data_wide,
+                        ctypes.byref(wide_val),
+                    ),
+                    f"ghostty_cell_get(WIDE, {point_tag}, {r},{c})",
+                )
+                row_shapes.append(
+                    _normalize_ghostty_wide(
+                        wide_val.value,
+                        narrow_val=wide_narrow,
+                        wide_val=wide_wide,
+                        tail_val=wide_tail,
+                        head_val=wide_head,
+                    )
+                )
+                self._check(
+                    self._lib.ghostty_cell_get(
+                        cell_val,
+                        cell_data_tag,
+                        ctypes.byref(content_tag),
+                    ),
+                    f"ghostty_cell_get(CONTENT_TAG, {point_tag}, {r},{c})",
+                )
+                if content_tag.value == tag_bg_pal:
+                    self._check(
+                        self._lib.ghostty_cell_get(
+                            cell_val,
+                            cell_data_pal,
+                            ctypes.byref(bg_palette),
+                        ),
+                        f"ghostty_cell_get(COLOR_PALETTE, {point_tag}, {r},{c})",
+                    )
+                    row_styles.append(
+                        (None, ("palette", int(bg_palette.value)), None, *default_flags)
+                    )
+                elif content_tag.value == tag_bg_rgb:
+                    self._check(
+                        self._lib.ghostty_cell_get(
+                            cell_val,
+                            cell_data_rgb,
+                            ctypes.byref(bg_rgb),
+                        ),
+                        f"ghostty_cell_get(COLOR_RGB, {point_tag}, {r},{c})",
+                    )
+                    row_styles.append(
+                        (
+                            None,
+                            ("rgb", int(bg_rgb.r), int(bg_rgb.g), int(bg_rgb.b)),
+                            None,
+                            *default_flags,
+                        )
+                    )
+                else:
+                    self._check(
+                        self._lib.ghostty_grid_ref_style(
+                            ctypes.byref(cell_ref),
+                            ctypes.byref(cell_style),
+                        ),
+                        f"ghostty_grid_ref_style({point_tag}, {r},{c})",
+                    )
+                    row_styles.append(_normalize_ghostty_style(cell_style))
+            grid_styles.append(tuple(row_styles))
+            grid_shapes.append(tuple(row_shapes))
+        return padded, tuple(row_wraps), tuple(grid_styles), tuple(grid_shapes)
+
     def snapshot(self) -> OracleSnapshot:
-        """Read normalized active-viewport lines, cursor, screen, and ground state."""
+        """Read normalized grid, history, mode, cursor, and ground state."""
         lw = self._lib_wrap
         cols = ctypes.c_uint16()
         rows = ctypes.c_uint16()
@@ -559,6 +824,10 @@ class GhosttyVtSession:
         scr = ctypes.c_int()
         sb_rows = ctypes.c_size_t()
         ground = ctypes.c_bool(True)
+        sync_cfg = _GhosttyModeConfig(
+            mode=pack_ghostty_mode(int(DecMode.SYNC_OUTPUT), ansi=False),
+            value=False,
+        )
 
         self._check(
             self._lib.ghostty_terminal_get(
@@ -619,212 +888,50 @@ class GhosttyVtSession:
         self._check(
             self._lib.ghostty_terminal_get(
                 self._handle,
+                lw.enum_val("GhosttyTerminalData", "MODE", 37),
+                ctypes.byref(sync_cfg),
+            ),
+            "ghostty_terminal_get(MODE 2026)",
+        )
+        self._check(
+            self._lib.ghostty_terminal_get(
+                self._handle,
                 lw.enum_val("GhosttyTerminalData", "VT_GROUND", 38),
                 ctypes.byref(ground),
             ),
             "ghostty_terminal_get(VT_GROUND)",
         )
 
-        sel = _GhosttySelection()
-        start_pt = _GhosttyPoint(
-            tag=GHOSTTY_POINT_TAG_ACTIVE,
-            value=_GhosttyPointValue(coordinate=_GhosttyPointCoordinate(x=0, y=0)),
+        active_tag = lw.enum_val("GhosttyPointTag", "ACTIVE", GHOSTTY_POINT_TAG_ACTIVE)
+        history_tag = lw.enum_val(
+            "GhosttyPointTag", "HISTORY", GHOSTTY_POINT_TAG_HISTORY
         )
-        end_pt = _GhosttyPoint(
-            tag=GHOSTTY_POINT_TAG_ACTIVE,
-            value=_GhosttyPointValue(
-                coordinate=_GhosttyPointCoordinate(
-                    x=max(0, cols.value - 1),
-                    y=max(0, rows.value - 1),
-                ),
-            ),
+        lines, wraps, styles, cell_shapes = self._read_grid_region(
+            point_tag=active_tag,
+            row_count=rows.value,
+            col_count=cols.value,
         )
-        self._check(
-            self._lib.ghostty_terminal_grid_ref(
-                self._handle,
-                start_pt,
-                ctypes.byref(sel.start),
-            ),
-            "ghostty_terminal_grid_ref(start)",
+        hist_lines, hist_wraps, hist_styles, hist_shapes = self._read_grid_region(
+            point_tag=history_tag,
+            row_count=sb_rows.value,
+            col_count=cols.value,
         )
-        self._check(
-            self._lib.ghostty_terminal_grid_ref(
-                self._handle,
-                end_pt,
-                ctypes.byref(sel.end),
-            ),
-            "ghostty_terminal_grid_ref(end)",
-        )
-
-        fmt = ctypes.c_void_p()
-        self._check(
-            self._lib.ghostty_formatter_terminal_new(
-                None,
-                ctypes.byref(fmt),
-                self._handle,
-            ),
-            "ghostty_formatter_terminal_new",
-        )
-        try:
-            # Match Snapshot.lines, which preserves spaces printed by the application.
-            trim = ctypes.c_bool(False)
-            self._check(
-                self._lib.ghostty_formatter_set(
-                    fmt,
-                    lw.enum_val("GhosttyFormatterOption", "TRIM", 3),
-                    ctypes.byref(trim),
-                ),
-                "ghostty_formatter_set(TRIM)",
-            )
-            opt_sel = lw.enum_val("GhosttyFormatterOption", "SELECTION", 4)
-            self._check(
-                self._lib.ghostty_formatter_set(fmt, opt_sel, ctypes.byref(sel)),
-                "ghostty_formatter_set(SELECTION)",
-            )
-            out_ptr = ctypes.POINTER(ctypes.c_uint8)()
-            out_len = ctypes.c_size_t(0)
-            self._check(
-                self._lib.ghostty_formatter_format_alloc(
-                    fmt,
-                    None,
-                    ctypes.byref(out_ptr),
-                    ctypes.byref(out_len),
-                ),
-                "ghostty_formatter_format_alloc",
-            )
-            try:
-                raw_text = (
-                    ctypes.string_at(out_ptr, out_len.value).decode(
-                        "utf-8",
-                        errors="replace",
-                    )
-                    if out_len.value > 0
-                    else ""
-                )
-            finally:
-                self._lib.ghostty_free(None, out_ptr, out_len.value)
-        finally:
-            self._lib.ghostty_formatter_free(fmt)
-
-        split_lines = raw_text.split("\n") if raw_text else []
-        padded = tuple(
-            split_lines[r] if r < len(split_lines) else "" for r in range(rows.value)
-        )
-        grid_styles: list[tuple[_NormalizedStyle, ...]] = []
-        row_wraps: list[bool] = []
-        cell_ref = _GhosttyGridRef()
-        cell_style = _GhosttyStyle()
-        cell_val = ctypes.c_uint64(0)
-        row_val = ctypes.c_uint64(0)
-        wrap_val = ctypes.c_bool(False)
-        content_tag = ctypes.c_int(0)
-        bg_palette = ctypes.c_uint8(0)
-        bg_rgb = _GhosttyColorRgb()
-        cell_data_tag = lw.enum_val("GhosttyCellData", "CONTENT_TAG", 2)
-        cell_data_pal = lw.enum_val("GhosttyCellData", "COLOR_PALETTE", 10)
-        cell_data_rgb = lw.enum_val("GhosttyCellData", "COLOR_RGB", 11)
-        tag_bg_pal = lw.enum_val("GhosttyCellContentTag", "BG_COLOR_PALETTE", 2)
-        tag_bg_rgb = lw.enum_val("GhosttyCellContentTag", "BG_COLOR_RGB", 3)
-        row_data_wrap = lw.enum_val("GhosttyRowData", "WRAP", 1)
-        default_flags = (False, False, False, 0, False, False, False, False, False)
-        for r in range(rows.value):
-            row_styles: list[_NormalizedStyle] = []
-            for c in range(cols.value):
-                pt = _GhosttyPoint(
-                    tag=GHOSTTY_POINT_TAG_ACTIVE,
-                    value=_GhosttyPointValue(
-                        coordinate=_GhosttyPointCoordinate(x=c, y=r),
-                    ),
-                )
-                self._check(
-                    self._lib.ghostty_terminal_grid_ref(
-                        self._handle,
-                        pt,
-                        ctypes.byref(cell_ref),
-                    ),
-                    f"ghostty_terminal_grid_ref({r},{c})",
-                )
-                if c == 0:
-                    self._check(
-                        self._lib.ghostty_grid_ref_row(
-                            ctypes.byref(cell_ref),
-                            ctypes.byref(row_val),
-                        ),
-                        f"ghostty_grid_ref_row({r})",
-                    )
-                    self._check(
-                        self._lib.ghostty_row_get(
-                            row_val,
-                            row_data_wrap,
-                            ctypes.byref(wrap_val),
-                        ),
-                        f"ghostty_row_get(WRAP, {r})",
-                    )
-                    row_wraps.append(bool(wrap_val.value))
-                self._check(
-                    self._lib.ghostty_grid_ref_cell(
-                        ctypes.byref(cell_ref),
-                        ctypes.byref(cell_val),
-                    ),
-                    f"ghostty_grid_ref_cell({r},{c})",
-                )
-                self._check(
-                    self._lib.ghostty_cell_get(
-                        cell_val,
-                        cell_data_tag,
-                        ctypes.byref(content_tag),
-                    ),
-                    f"ghostty_cell_get(CONTENT_TAG, {r},{c})",
-                )
-                if content_tag.value == tag_bg_pal:
-                    self._check(
-                        self._lib.ghostty_cell_get(
-                            cell_val,
-                            cell_data_pal,
-                            ctypes.byref(bg_palette),
-                        ),
-                        f"ghostty_cell_get(COLOR_PALETTE, {r},{c})",
-                    )
-                    row_styles.append(
-                        (None, ("palette", int(bg_palette.value)), None, *default_flags)
-                    )
-                elif content_tag.value == tag_bg_rgb:
-                    self._check(
-                        self._lib.ghostty_cell_get(
-                            cell_val,
-                            cell_data_rgb,
-                            ctypes.byref(bg_rgb),
-                        ),
-                        f"ghostty_cell_get(COLOR_RGB, {r},{c})",
-                    )
-                    row_styles.append(
-                        (
-                            None,
-                            ("rgb", int(bg_rgb.r), int(bg_rgb.g), int(bg_rgb.b)),
-                            None,
-                            *default_flags,
-                        )
-                    )
-                else:
-                    self._check(
-                        self._lib.ghostty_grid_ref_style(
-                            ctypes.byref(cell_ref),
-                            ctypes.byref(cell_style),
-                        ),
-                        f"ghostty_grid_ref_style({r},{c})",
-                    )
-                    row_styles.append(_normalize_ghostty_style(cell_style))
-            grid_styles.append(tuple(row_styles))
         return OracleSnapshot(
-            lines=padded,
-            wraps=tuple(row_wraps),
-            styles=tuple(grid_styles),
+            lines=lines,
+            wraps=wraps,
+            styles=styles,
+            cell_shapes=cell_shapes,
             scrollback_rows=sb_rows.value,
+            history_lines=hist_lines,
+            history_wraps=hist_wraps,
+            history_styles=hist_styles,
+            history_shapes=hist_shapes,
             cursor_row=cy.value,
             cursor_col=cx.value,
             pending_wrap=bool(pw.value),
             alt_screen=scr.value == 1,
             at_ground=bool(ground.value),
+            sync_output=bool(sync_cfg.value),
             replies=self.drain_replies(),
         )
 
@@ -1021,6 +1128,10 @@ def assert_ghostty_differential_parity(
                         tuple(_normalize_libvt_style(cell.style) for cell in row)
                         for row in vt_frame
                     )
+                    vt_shapes = tuple(
+                        tuple(_normalize_libvt_cell_shape(cell) for cell in row)
+                        for row in vt_frame
+                    )
                     assert gh_snap.at_ground == vt.at_ground_state, ctx
                     assert gh_snap.alt_screen == (
                         vt_frame.buffer_kind == "alternate"
@@ -1028,8 +1139,36 @@ def assert_ghostty_differential_parity(
                     assert gh_snap.lines == vt_frame.lines, ctx
                     assert gh_snap.wraps == tuple(row.wrapped for row in vt_frame), ctx
                     assert gh_snap.styles == vt_styles, ctx
+                    assert gh_snap.cell_shapes == vt_shapes, ctx
                     if trace.compare_scrollback:
+                        vt_history_styles = tuple(
+                            tuple(_normalize_libvt_style(cell.style) for cell in row)
+                            for row in vt_frame.history
+                        )
+                        vt_history_shapes = tuple(
+                            tuple(_normalize_libvt_cell_shape(cell) for cell in row)
+                            for row in vt_frame.history
+                        )
                         assert gh_snap.scrollback_rows == len(vt_frame.history), ctx
+                        assert gh_snap.history_lines == tuple(
+                            row.text for row in vt_frame.history
+                        ), ctx
+                        assert gh_snap.history_wraps == tuple(
+                            row.wrapped for row in vt_frame.history
+                        ), ctx
+                        assert gh_snap.history_styles == vt_history_styles, ctx
+                        assert gh_snap.history_shapes == vt_history_shapes, ctx
+                    assert gh_snap.sync_output == (
+                        DecMode.SYNC_OUTPUT in vt_frame.modes
+                    ), ctx
+                    assert (vt.sync_hold is not None) == gh_snap.sync_output, ctx
+                    published = vt.frame
+                    assert DecMode.SYNC_OUTPUT not in published.modes, ctx
+                    if not gh_snap.sync_output:
+                        assert published.lines == vt_frame.lines, ctx
+                        assert tuple(row.wrapped for row in published) == tuple(
+                            row.wrapped for row in vt_frame
+                        ), ctx
                     assert (gh_snap.cursor_row, gh_snap.cursor_col) == (
                         vt_cursor.row,
                         vt_cursor.col,
@@ -1041,17 +1180,28 @@ def assert_ghostty_differential_parity(
 
 
 def _snapshot_signature(frame: Frame) -> object:
-    """Capture text, soft-wrap flags, SGR styles, hyperlinks, and history."""
+    """Capture text, wrap flags, cell shapes, styles, links, and history."""
     return (
         tuple(
             (
                 row.text,
                 row.wrapped,
-                tuple((cell.style, cell.hyperlink, cell.protected) for cell in row),
+                tuple(
+                    (cell.width, cell.role, cell.style, cell.hyperlink, cell.protected)
+                    for cell in row
+                ),
             )
             for row in frame
         ),
-        tuple((row.text, row.wrapped, row.runs) for row in frame.history),
+        tuple(
+            (
+                row.text,
+                row.wrapped,
+                tuple((cell.width, cell.role, cell.style) for cell in row),
+                row.runs,
+            )
+            for row in frame.history
+        ),
     )
 
 
