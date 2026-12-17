@@ -304,7 +304,10 @@ def test_capture_width_checks_both_screens_and_skips_link_targets() -> None:
     assert exact.fidelity.exact_cells
     for version, trusted in [(None, False), ("3.4", False), ("3.5", True)]:
         result = tmux.decode_capture(
-            [link], metadata=meta, saved_primary_capture=["✈️Z"], tmux_version=version
+            [link],
+            metadata=meta,
+            saved_primary=tmux.SavedPrimaryCapture(capture=["✈️Z"]),
+            tmux_version=version,
         )
         assert result.fidelity.exact_cells is trusted
         assert result.frame.lines == ("Z",)
@@ -518,8 +521,10 @@ def test_untrimmed_companions_color_both_screens_and_history() -> None:
     capture = tmux.decode_capture(
         ["- ", "- ALT", "- "],
         untrimmed_capture=["- \x1b[41m        ", "- \x1b[49mALT\x1b[44m     ", "- "],
-        saved_primary_capture=["- P  ", "- "],
-        saved_primary_untrimmed_capture=["- P  \x1b[42m     ", "- \x1b[43m        "],
+        saved_primary=tmux.SavedPrimaryCapture(
+            capture=["- P  ", "- "],
+            untrimmed=["- P  \x1b[42m     ", "- \x1b[43m        "],
+        ),
         metadata={
             "rows": 2,
             "cols": 8,

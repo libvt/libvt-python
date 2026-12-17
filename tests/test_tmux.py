@@ -7,6 +7,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import typing as t
 
 import pytest
 
@@ -277,7 +278,7 @@ def test_saved_primary_capture_and_acs_are_independent_from_active_pane() -> Non
             "alternate_saved_y": 0,
         },
         flagged=True,
-        saved_primary_capture=["- \x0elqqk\x0f", "- "],
+        saved_primary=tmux.SavedPrimaryCapture(capture=["- \x0elqqk\x0f", "- "]),
     )
     assert cut.frame.buffer_kind == "alternate" and cut.frame.text == "ALT"
     assert cut.frame.history == () and cut.primary is not None
@@ -359,7 +360,7 @@ def test_saved_cursor_fidelity_depends_on_its_own_axes(
         ["- one", "- two"],
         metadata=meta,
         flagged=True,
-        saved_primary_capture=["- amber", "- sky"],
+        saved_primary=tmux.SavedPrimaryCapture(capture=["- amber", "- sky"]),
     )
     assert capture.primary is not None
     for frame, axes, position in (
@@ -614,7 +615,7 @@ def test_capture_modes_and_cursor_follow_individual_metadata_fields() -> None:
             "cursor_x": 3,
             "cursor_y": 0,
         },
-        saved_primary_capture=["BASE"],
+        saved_primary=tmux.SavedPrimaryCapture(capture=["BASE"]),
     )
     assert cap.frame.modes.intersection({1000, 1002, 1003, 1006, 1016, 2004}) == {
         1003,
@@ -744,3 +745,108 @@ def test_private_mode_inventory_and_imported_snapshot_header() -> None:
         and "alt=False" in known_header
         and "vis=False" in known_header
     )
+
+
+def test_tmux_exports_and_pane_observer_aclose() -> None:
+    """Export tmux helpers cleanly and make PaneObserver cleanup idempotent."""
+    from libvt.contrib._tmux_client import ControlClient, PaneObserver, _PaneTerminal
+    from libvt.errors import ClosedSession
+
+    assert tmux.TmuxServer.__name__ == "TmuxServer"
+    assert tmux.SavedPrimaryCapture.__name__ == "SavedPrimaryCapture"
+
+    class _FakeStdin:
+        def __init__(
+            self,
+            eof: asyncio.Event,
+            *,
+            wait_closed_error: Exception | None = None,
+        ) -> None:
+            self.closed = 0
+            self._eof = eof
+            self._wait_closed_error = wait_closed_error
+
+        def close(self) -> None:
+            self.closed += 1
+            self._eof.set()
+
+        async def wait_closed(self) -> None:
+            if self._wait_closed_error is not None:
+                raise self._wait_closed_error
+
+    class _FakeStdout:
+        def __init__(self, lines: list[bytes], eof: asyncio.Event) -> None:
+            self._buf = bytearray(b"".join(lines))
+            self._eof = eof
+
+        async def read(self, n: int = -1) -> bytes:
+            if not self._buf:
+                await self._eof.wait()
+                return b""
+            count = len(self._buf) if n < 0 else min(n, len(self._buf))
+            chunk = bytes(self._buf[:count])
+            del self._buf[:count]
+            return chunk
+
+    class _FakeProc:
+        def __init__(
+            self, lines: list[bytes], *, wait_closed_error: Exception | None = None
+        ) -> None:
+            eof = asyncio.Event()
+            self.stdin = _FakeStdin(eof, wait_closed_error=wait_closed_error)
+            self.stdout = _FakeStdout(lines, eof)
+            self.waited = 0
+
+        async def wait(self) -> int:
+            self.waited += 1
+            return 0
+
+    async def exercise() -> None:
+        proc = _FakeProc([])
+        async with ControlClient(t.cast("t.Any", proc)) as client:
+            pane = PaneObserver(client, "%9")
+            pane._term = _PaneTerminal(rows=2, cols=8)
+            client._panes["%9"] = pane
+            async with pane:
+                assert pane.frame.size == (2, 8)
+            assert "%9" not in client._panes
+            await pane.aclose()  # idempotent
+            with pytest.raises(ClosedSession):
+                _ = pane.frame
+        assert proc.stdin.closed == 1 and proc.waited == 1
+
+        died_proc = _FakeProc([b"%pane-died %11\n", b"%exit\n"])
+        client2 = ControlClient(t.cast("t.Any", died_proc))
+        dead_pane = PaneObserver(client2, "%11")
+        dead_pane._term = _PaneTerminal(rows=2, cols=8)
+        client2._panes["%11"] = dead_pane
+        while "%11" in client2._panes:
+            await asyncio.sleep(0)
+        assert not client2._closed
+        await client2.aclose()
+        with pytest.raises(ClosedSession):
+            _ = dead_pane.frame
+
+        broken_proc = _FakeProc(
+            [b"%exit\n"], wait_closed_error=BrokenPipeError("broken pipe")
+        )
+        broken_client = ControlClient(t.cast("t.Any", broken_proc))
+        bg_finished = False
+
+        async def bg_task() -> None:
+            nonlocal bg_finished
+            await asyncio.sleep(0.02)
+            bg_finished = True
+
+        task = asyncio.create_task(bg_task())
+        broken_client._tasks.add(task)
+        task.add_done_callback(broken_client._tasks.discard)
+        closer = asyncio.create_task(broken_client.aclose())
+        await asyncio.sleep(0)
+        closer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closer
+        assert broken_proc.stdin.closed == 1 and broken_proc.waited == 1
+        assert bg_finished
+
+    asyncio.run(exercise())

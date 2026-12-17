@@ -314,7 +314,7 @@ visible condition on a stream or an owned POSIX terminal.
 >>> from libvt import aio
 >>> async def wait_ready(owner: aio.AsyncSession):
 ...     await owner.wait_for("YES")
-...     return owner.terminal.frame.text
+...     return owner.frame.text
 >>> async def sample():
 ...     reader = asyncio.StreamReader()
 ...     reader.feed_data(b"YES")
@@ -368,7 +368,7 @@ byte and prints its decimal code.
 ...         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
 ...     stream = aio.AsyncTerminalStream(child.stdout, child.stdin, rows=2, cols=6)
 ...     try:
-...         stream.send_key("tab")
+...         await stream.send_key("tab")
 ...         await stream.drain()
 ...         await stream.start()
 ...         return (await child.wait()), stream.frame[0].text
@@ -438,26 +438,6 @@ EOF preserves the final short chunk.
 (b'ab', b'c', b'')
 ```
 
-% example-for: aio/replywriter
-
-Supply a writer for terminal replies. A guest on ordinary pipes queries its
-cursor, reads the first reply byte and prints its value.
-
-```{doctest}
->>> import asyncio
->>> from libvt import aio
->>> import sys
->>> async def sample():
-...     code = "import os; os.write(1,b'\\x1b[6n'); print(os.read(0,1)[0])"
-...     child = await asyncio.create_subprocess_exec(
-...         sys.executable, "-c", code, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
-...     async with aio.attach(child.stdout, child.stdin, own_transport=True) as session:
-...         frame = await session.wait_eof(timeout=5)
-...     return await child.wait(), frame[0].text
->>> asyncio.run(sample())
-(0, '27')
-```
-
 % example-for: aio/run
 
 Read the one-shot result of an asynchronous native launch, including the
@@ -517,4 +497,21 @@ is read.
 ...     return await child.wait(), wire.strip()
 >>> asyncio.run(sample())
 (0, b'5a')
+```
+
+Attach a writer for terminal replies alongside stdout so interactive queries such as `CSI 6n` answer cleanly.
+
+```{doctest}
+>>> import asyncio
+>>> from libvt import aio
+>>> import sys
+>>> async def reply_sample():
+...     code = "import os; os.write(1,b'\\x1b[6n'); print(os.read(0,1)[0])"
+...     child = await asyncio.create_subprocess_exec(
+...         sys.executable, "-c", code, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+...     async with aio.attach(child.stdout, child.stdin, own_transport=True) as session:
+...         frame = await session.wait_eof(timeout=5)
+...     return await child.wait(), frame[0].text
+>>> asyncio.run(reply_sample())
+(0, '27')
 ```

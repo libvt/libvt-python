@@ -274,9 +274,11 @@ async def test_pty_session_paste_stays_whole() -> None:
         with pytest.raises(ValueError, match="native range"):
             await pty_session.resize(rows=70_000, cols=50)
         with pytest.raises(TypeError):
-            t.cast("t.Any", pty_session).send(12345)
+            await t.cast("t.Any", pty_session).send(12345)
+        with pytest.raises(TypeError, match="send_text"):
+            await t.cast("t.Any", pty_session).send("text")
         await pty_session.wait_for("READY", timeout=5)
-        pty_session.paste("P" * 24_576)
+        await pty_session.paste("P" * 24_576)
         await pty_session.drain()
         frame = await pty_session.wait_for("END", timeout=5)
     assert "PASTE=True" in frame.text
@@ -376,12 +378,12 @@ async def test_tty_picker_protocol_select_and_cancel(
     env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "TERM": "xterm-256color"}
     async with open_pty(argv, rows=8, cols=40, cwd=tmp_path, env=env) as picker:
         await picker.wait_for("Birch / crate", timeout=5)
-        picker.paste("cedar")
+        await picker.paste("cedar")
         await picker.wait_for(
             lambda s: "Cedar / invoice" in s.text and "Birch / crate" not in s.text,
             timeout=5,
         )
-        picker.send_key("down")
+        await picker.send_key("down")
         highlighted = await picker.wait_for(
             lambda s: any(
                 row.startswith("+ ") and "Cedar / invoice" in row for row in s.lines
@@ -399,27 +401,49 @@ async def test_tty_picker_protocol_select_and_cancel(
             ],
             cursor=(0, 7),
         )
-        picker.send_key(key)
+        await picker.send_key(key)
         assert await asyncio.wait_for(picker.process.wait(), timeout=5) == status
+    assert picker.returncode == status
     final = picker.terminal.frame
     assert final.buffer_kind == "primary"
     assert_screen(final, ["primary-before"])
     assert (tmp_path / "choice").read_bytes() == output
 
 
-def test_pty_terminal_committed_warns_and_matches_frame() -> None:
-    """PtyTerminal.committed emits DeprecationWarning and aliases frame."""
-    if sys.platform == "win32":
-        pytest.skip("POSIX terminal required")
+@_POSIX_ONLY
+def test_async_session_contract_and_pty_send_text() -> None:
+    """AsyncSession spans all writable async sessions without removed shims."""
+    from libvt import aio
 
     async def check() -> None:
         async with open_pty(
-            [sys.executable, "-c", "import os; os.write(1, b'OK')"]
+            [sys.executable, "-u", "-c", "print(input(), flush=True)"],
+            rows=2,
+            cols=16,
         ) as session:
-            await session.wait_for("OK", timeout=5)
-            with pytest.warns(DeprecationWarning, match=r"PtyTerminal\.frame.*0\.1\.0"):
-                aliased = session.terminal.committed
-            assert aliased is session.terminal.frame
+            assert isinstance(session, aio.AsyncSession)
+            assert not hasattr(session.terminal, "committed")
+            await session.send_text("hello")
+            await session.send_key("enter")
+            frame = await session.wait_for("hello", timeout=5)
+            assert "hello" in frame.text
+            assert await session.process.wait() == 0
+            close_result = await session.aclose()
+            assert close_result is None
+            assert session.returncode == 0
+
+        async with aio.spawn(
+            [sys.executable, "-u", "-c", "print('ok', flush=True)"], rows=2, cols=8
+        ) as proc:
+            assert isinstance(proc, aio.AsyncSession)
+            await proc.wait_for("ok", timeout=5)
+
+        async with aio.attach(
+            asyncio.StreamReader(), _Writer(), rows=2, cols=8
+        ) as attached:
+            assert isinstance(attached, aio.AsyncSession)
+            await attached.resize(rows=3, cols=10)
+            assert attached.frame.size == (3, 10)
 
     asyncio.run(check())
 
@@ -458,7 +482,7 @@ def test_pty_resize_does_not_block_loop_while_waiter_is_active() -> None:
                 await pty_session.resize(rows=10, cols=50)
                 assert pty_session.frame.size == (10, 50)
                 assert ticks >= before_ticks
-                pty_session.send_line("")
+                await pty_session.send_line("")
                 final = await pty_session.wait_for("RESIZED 50 10", timeout=5)
                 assert "RESIZED 50 10" in final.text
         finally:

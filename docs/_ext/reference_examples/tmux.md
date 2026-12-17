@@ -161,6 +161,25 @@ the fidelity record explains which cursor coordinate could not be recovered.
 True
 ```
 
+% example-for: tmux/savedprimarycapture
+
+Group saved-primary screen evidence when capturing a pane currently running in
+alternate screen mode.
+
+```{doctest}
+>>> from libvt.contrib import tmux
+>>> capture = tmux.decode_capture(
+...     ["- ALT"],
+...     rows=1,
+...     cols=8,
+...     metadata={"alternate_on": True},
+...     flagged=True,
+...     saved_primary=tmux.SavedPrimaryCapture(capture=["- MAIN"]),
+... )
+>>> capture.frame.text, capture.primary.text if capture.primary else None
+('ALT', 'MAIN')
+```
+
 % example-for: tmux/parse-layout
 
 Read a version-one tmux layout descriptor with its leading checksum. The

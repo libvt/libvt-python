@@ -63,7 +63,7 @@ def test_active_wait_receives_a_resize_larger_than_the_observer_budget() -> None
             async with stream.observe() as bounded:
                 waiting = asyncio.create_task(stream.wait_for(wide, timeout=10))
                 await asyncio.wait_for(started.wait(), timeout=10)
-                await stream.apply_geometry(rows=24, cols=260)
+                await stream.resize(rows=24, cols=260)
                 assert (await waiting).cols == 260
                 with pytest.raises(ObservationGap):
                     await bounded.wait_for(wide, timeout=0)
@@ -270,7 +270,7 @@ def test_blocked_writer_and_borrowed_attached_stream() -> None:
             w.block.set()
             await stream.drain(timeout=2)
             assert w.pending == b"input\x1b[1;5R"
-            await stream.apply_geometry(rows=3, cols=17)
+            await stream.resize(rows=3, cols=17)
             r.feed_eof()
             assert (await stream.wait_eof(timeout=2)).size == (3, 17)
         assert not w.closed
@@ -1299,7 +1299,7 @@ def test_deferred_stream_decision_runs_in_a_task_and_expires_at_close() -> None:
             final = (await stream.wait_closed(timeout=5)).frame
             assert final.text == "READY"
             with pytest.raises(ClosedSession):
-                await stream.apply_geometry(rows=3, cols=15)
+                await stream.resize(rows=3, cols=15)
             with pytest.raises(ClosedSession):
                 await stream.set_theme(vt.Theme(scheme="light"))
             assert stream.frame is final
@@ -1405,7 +1405,7 @@ def test_read_only_child_pipe_observes_queries_and_negotiated_resize() -> None:
                 on_event=receive,
             ) as stream:
                 assert (await stream.wait_for("READY", timeout=10)).lines[0] == "READY"
-                await stream.apply_geometry(rows=3, cols=20)
+                await stream.resize(rows=3, cols=20)
                 assert notifications == [
                     events.ColorSchemeQueried(ColorScheme.DARK),
                     events.Resized(3, 20),

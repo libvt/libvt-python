@@ -368,7 +368,7 @@ def test_start_a_server(vt_tmux):
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A path past the socket limit would stop tmux from listening."""
-        from libvt.contrib._tmux_server import TmuxServer
+        from libvt.contrib.tmux import TmuxServer
 
         monkeypatch.setattr(tempfile, "tempdir", "/tmp/" + "x" * 90)
         server = TmuxServer("tmux")
@@ -381,7 +381,7 @@ def test_start_a_server(vt_tmux):
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A test run inside tmux must not reach for the surrounding server."""
-        from libvt.contrib._tmux_server import TmuxServer
+        from libvt.contrib.tmux import TmuxServer
 
         monkeypatch.setenv("TMUX", "/tmp/outer,1,0")
         monkeypatch.setenv("TMUX_PANE", "%9")
@@ -396,7 +396,7 @@ def test_start_a_server(vt_tmux):
         self,
     ) -> None:
         """``kill`` is idempotent and still deletes the directory."""
-        from libvt.contrib._tmux_server import TmuxServer
+        from libvt.contrib.tmux import TmuxServer
 
         server = TmuxServer(str(pathlib.Path(os.devnull).parent / "missing-tmux"))
         folder = server.socket.parent

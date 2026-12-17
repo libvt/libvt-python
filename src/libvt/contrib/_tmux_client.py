@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shlex
+import typing as t
 from collections import abc
 
 from .. import parser
@@ -197,6 +198,7 @@ class PaneObserver:
         self._pid: str | None = None
         self._capture_lock = asyncio.Lock()
         self._recovering = False
+        self._closed = False
         self.pending: list[tuple[int, bytes]] = []
         self._pending_bytes = 0
         self._lost_through = 0
@@ -209,13 +211,31 @@ class PaneObserver:
 
     def _live(self) -> _PaneTerminal:
         if (
-            self._server._closed
+            self._closed
+            or self._server._closed
             or self._term is None
             or self._server._panes.get(self.pane_id) is not self
         ):
             msg = "tmux pane handle has no live connection"
             raise ClosedSession(msg)
         return self._term
+
+    async def aclose(self) -> None:
+        """Stop observing this pane and release any open subscriptions."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._server._panes.get(self.pane_id) is self:
+            self._server._panes.pop(self.pane_id, None)
+        self._invalidate("pane observer closed")
+
+    async def __aenter__(self) -> t.Self:
+        """Enter this pane observer context."""
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        """Release this pane observer on context exit."""
+        await self.aclose()
 
     @property
     def fidelity(self) -> Fidelity:
@@ -400,6 +420,7 @@ class ControlClient:
         self._tasks: set[asyncio.Task[None]] = set()
         self._scope_task: asyncio.Task[None] | None = None
         self._scope_dirty = False
+        self._close_task: asyncio.Task[None] | None = None
         self._reader = asyncio.create_task(self._pump())
 
     def _recover(self, pane: PaneObserver, reason: str) -> None:
@@ -515,9 +536,11 @@ class ControlClient:
                             name, _, value = event.data.partition(b" : ")
                             if name.partition(b" ")[0] == b"libvt_occupant":
                                 self._pane_state(p, value)
-                        elif event.kind in ("pane-died", "pane-exited") or (
-                            event.kind == "pause" and not p._capture_lock.locked()
-                        ):
+                        elif event.kind in ("pane-died", "pane-exited"):
+                            p._invalidate(event.kind)
+                            if self._panes.get(event.pane_id) is p:
+                                self._panes.pop(event.pane_id, None)
+                        elif event.kind == "pause" and not p._capture_lock.locked():
                             p._invalidate(event.kind)
                         elif (
                             event.kind == "continue"
@@ -682,15 +705,42 @@ class ControlClient:
             raise ValueError(msg)
         yield PaneControl(self, pane_id)
 
-    async def close(self) -> None:
+    async def aclose(self) -> None:
         """Detach this client and reap its private tmux helper."""
-        if not self._closed:
-            self._stdin.close()
-            await self._stdin.wait_closed()
-        await self._proc.wait()
-        await self._reader
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        from ..aio import _join_owner
+
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._finish_close())
+        await _join_owner(self._close_task)
+
+    async def _finish_close(self) -> None:
+        pump_error: BaseException | None = None
+        try:
+            if not self._closed:
+                with contextlib.suppress(OSError):
+                    self._stdin.close()
+                    await self._stdin.wait_closed()
+        finally:
+            try:
+                await self._proc.wait()
+            finally:
+                try:
+                    await self._reader
+                except Exception as exc:  # noqa: BLE001
+                    pump_error = exc
+                finally:
+                    if self._tasks:
+                        await asyncio.gather(*self._tasks, return_exceptions=True)
+        if pump_error is not None:
+            raise pump_error
+
+    async def __aenter__(self) -> t.Self:
+        """Enter this control client context."""
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        """Detach and close this control client on context exit."""
+        await self.aclose()
 
 
 @contextlib.asynccontextmanager
@@ -730,4 +780,4 @@ async def connect(
             task.add_done_callback(client._tasks.discard)
         yield client
     finally:
-        await client.close()
+        await client.aclose()

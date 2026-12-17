@@ -45,7 +45,7 @@ acknowledgment.
 ...     code = "print('Ready', flush=True); print('ACK ' + input(), flush=True)"
 ...     async with aio.open_pty([sys.executable, "-c", code], rows=4, cols=16) as child:
 ...         await child.wait_for("Ready", timeout=10)
-...         child.send_line("42")
+...         await child.send_line("42")
 ...         await child.drain()
 ...         await child.wait_for("ACK 42", timeout=10)
 ...         return "ACK 42" in child.frame.text
@@ -85,7 +85,7 @@ acknowledges its hex value.
 ...     mode: aio.TtyMode = "raw"
 ...     async with aio.open_pty([sys.executable, "-c", code], tty_mode=mode) as child:
 ...         await child.wait_for("READ", timeout=10)
-...         child.send(b"Z")
+...         await child.send(b"Z")
 ...         await child.drain()
 ...         await child.wait_for("5a", timeout=10)
 ...         return "5a" in child.frame.text

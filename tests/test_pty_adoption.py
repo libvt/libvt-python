@@ -45,7 +45,7 @@ def test_close_delivers_each_buffered_publication(
             f"\x1b[?2026h\rF{i:03}\x1b[?2026l".encode() for i in range(count)
         )
         master, slave = os.openpty()
-        closers: list[asyncio.Task[int]] = []
+        closers: list[asyncio.Task[None]] = []
         seen: list[Frame] = []
         handle = None
         try:
@@ -84,14 +84,17 @@ def test_close_delivers_each_buffered_publication(
             closers.extend(asyncio.create_task(handle.aclose()) for _ in range(2))
             left, right = await asyncio.gather(*closers, return_exceptions=True)
             assert (
-                isinstance(left, asyncio.CancelledError) if cancel_first else left == 0
+                isinstance(left, asyncio.CancelledError)
+                if cancel_first
+                else left is None
             )
-            assert right == 0
+            assert right is None
             assert await waiting is seen[-1]
             assert term.frame.lines == handle.frame.lines == (f"F{count - 1:03}", "")
             assert [f.lines[0] for f in seen] == [f"F{i:03}" for i in range(count)]
             assert handle.eof and handle.closed_before_eof
-            assert await handle.aclose() == 0
+            assert await handle.aclose() is None
+            assert handle.returncode == 0
             with pytest.raises(OSError, match=os.strerror(errno.EBADF)) as closed:
                 os.fstat(master)
             assert closed.value.errno == errno.EBADF
@@ -158,7 +161,7 @@ os.write(1, f'\\r\\nACK {reply.hex()} {size.columns}x{size.lines}'.encode())
                 frame = await handle.wait_for("XREADY", timeout=30)
                 assert frame[0, 0].style.fg == 2 and Bell() in events
                 await handle.resize(rows=6, cols=38)
-                handle.send(b"!")
+                await handle.send(b"!")
                 await handle.drain()
                 assert await proc.wait() == 0
                 final = await handle.wait_for(lambda _: handle.eof, timeout=30)
@@ -198,8 +201,9 @@ def test_adopted_close_leaves_callers_slave_and_reused_descriptor_open() -> None
         )
         try:
             handle = PtySession(master_fd=master, process=proc, terminal=Terminal())
-            code = await asyncio.wait_for(handle.aclose(), 30)
-            assert code == proc.returncode and code < 0
+            await asyncio.wait_for(handle.aclose(), 30)
+            code = handle.returncode
+            assert code is not None and code == proc.returncode and code < 0
             assert handle.closed_before_eof and not handle.eof
             os.fstat(slave)
             with pytest.raises(OSError, match=os.strerror(errno.EBADF)) as failure:
@@ -207,7 +211,8 @@ def test_adopted_close_leaves_callers_slave_and_reused_descriptor_open() -> None
             assert failure.value.errno == errno.EBADF
             reader, writer = os.pipe()
             try:
-                assert await handle.aclose() == code
+                assert await handle.aclose() is None
+                assert handle.returncode == code
                 os.write(writer, b"r")
                 assert os.read(reader, 1) == b"r"
             finally:
@@ -246,10 +251,11 @@ os.read(receive, 1)
         os.close(slave)
         async with handle:
             ready = await handle.wait_for("READY", timeout=30)
-            assert await handle.aclose() == 12
+            assert await handle.aclose() is None
+            assert handle.returncode == 12
             assert proc.returncode == 12 and handle.eof
             assert ready.lines[:2] == ("READY", "")
             assert handle.frame.lines[:2] == ("READY", "FINAL")
-        assert await handle.aclose() == 12
+        assert await handle.aclose() is None
 
     asyncio.run(exercise())

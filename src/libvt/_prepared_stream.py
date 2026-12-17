@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import types
 import typing as t
 from collections import abc, deque
 from dataclasses import dataclass
@@ -14,10 +15,10 @@ from ._aio_rows import AsyncRows, ByteWrite, Reader, Writer
 from ._buffers import wire_bytes
 from ._pty_session import _watermarks
 from .config import _count
-from .errors import EndOfStream
-from .frame import Frame
-from .input import InputEvent, Key, Paste
-from .observation import Condition, Observer
+from .errors import ClosedSession, EndOfStream, WaitTimeout
+from .frame import CellPixels, Frame
+from .input import InputEvent, Key, NewlineMode, Paste, Text
+from .observation import Condition, Observer, _duration
 from .terminal import Terminal
 
 
@@ -246,25 +247,58 @@ class AsyncTerminalStream[R: Reader]:
         if raw:
             self._enqueue(raw)
 
-    def send(self, data: abc.Buffer | str, /) -> None:
-        """Admit one copied byte buffer or UTF-8 string in wire order."""
-        self._submit(data.encode() if isinstance(data, str) else wire_bytes(data))
+    async def send(self, data: abc.Buffer) -> None:
+        """Admit one copied byte buffer in wire order."""
+        self._submit(wire_bytes(data))
 
-    def send_event(self, event: InputEvent, /) -> None:
+    async def send_text(self, text: str) -> None:
+        """Submit committed Unicode text as a single input operation."""
+        await self.send_event(Text(text))
+
+    async def send_event(self, event: InputEvent) -> None:
         """Encode and admit one event against the live input modes."""
         self._submit(event)
 
-    def send_key(self, chord: str, /) -> None:
+    async def send_key(self, chord: str) -> None:
         """Submit a named key chord."""
-        self.send_event(Key.parse(chord))
+        await self.send_event(Key.parse(chord))
 
-    def paste(self, text: str, /, *, sanitize: bool = False) -> None:
-        """Submit one paste with the current bracketed-paste setting."""
-        self.send_event(Paste(text, sanitize=sanitize))
+    async def paste(
+        self,
+        text: str,
+        *,
+        sanitize: bool = False,
+        newlines: NewlineMode = "preserve",
+        allow_unbracketed_newlines: bool = False,
+    ) -> None:
+        """Submit one paste with the requested newline policy."""
+        await self.send_event(
+            Paste(text, sanitize, newlines, allow_unbracketed_newlines)
+        )
 
-    def send_line(self, text: str, /, *, sanitize: bool = False) -> None:
+    async def send_line(self, text: str, *, sanitize: bool = False) -> None:
         """Admit a line and its encoded Enter together."""
         self._submit(session._line(text, sanitize))
+
+    async def resize(
+        self,
+        *,
+        rows: int,
+        cols: int,
+        cell_pixels: CellPixels | types.EllipsisType | None = ...,
+        reflow: bool | None = None,
+    ) -> None:
+        """Apply an externally confirmed geometry change to the terminal."""
+        with self._rows._cv:
+            if self._closing or self._closed:
+                msg = "terminal session closed"
+                raise ClosedSession(msg)
+            self._rows._host_update(
+                "resize",
+                lambda: self.terminal.resize(
+                    rows=rows, cols=cols, cell_pixels=cell_pixels, reflow=reflow
+                ),
+            )
 
     def write_eof(self) -> None:
         """Queue a supported writer's half-close after previously admitted data."""
@@ -281,19 +315,27 @@ class AsyncTerminalStream[R: Reader]:
     def _drain_target(self) -> int:
         return 0 if self._write_eof else self.write_high_water
 
-    async def drain(self) -> None:
+    async def drain(self, *, timeout: float | None = None) -> None:
         """Wait until buffered writes drop to the high-water mark or EOF finishes."""
         self._ensure_writer()
-        while (
-            not self._closing
-            and self._write_error is None
-            and self._size > self._drain_target()
-        ):
-            assert self._write_task is not None
-            self._write_gate.clear()
-            if self._size <= self._drain_target() or self._write_task.done():
-                break
-            await self._write_gate.wait()
+        duration = _duration(timeout)
+        try:
+            async with asyncio.timeout(duration):
+                while (
+                    not self._closing
+                    and self._write_error is None
+                    and self._size > self._drain_target()
+                ):
+                    assert self._write_task is not None
+                    self._write_gate.clear()
+                    if self._size <= self._drain_target() or self._write_task.done():
+                        break
+                    await self._write_gate.wait()
+        except TimeoutError as exc:
+            msg = "drain"
+            raise WaitTimeout(
+                msg, self.frame, self._rows.capture(), timeout=timeout
+            ) from exc
         if self._write_error is not None:
             raise self._write_error
 
@@ -404,6 +446,9 @@ class AsyncTerminalStream[R: Reader]:
     def _begin_close(self) -> asyncio.Task[None]:
         if self._finish_task is None:
             self._closing = True
+            with self._rows._cv:
+                self._rows._closed = True
+                self._rows._notify_state()
             if self._size and self._write_error is None:
                 msg = "session closed before queued writes finished"
                 self._write_error = OSError(errno.ECANCELED, msg)
