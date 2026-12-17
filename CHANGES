@@ -8,6 +8,25 @@ _Notes on the upcoming release will go here._
 
 ### Features and breaking changes
 
+#### Unified snapshot serialization, masks, and `Rect` slicing (#269)
+
+- Unified {class}`~libvt.contrib.syrupy.VtSnapshotExtension`,
+  {func}`~libvt.testing.serialize_vt_snapshot`, and
+  {func}`~libvt.testing.golden` onto the single versioned `libvt-frame 2`
+  (`rows x cols`) format so `Terminal`, `Frame`, `Region`, and `VtScreenView`
+  serialize identically.
+- Added `mask=` across {func}`~libvt.testing.vt_screen`,
+  {func}`~libvt.testing.serialize_vt_snapshot`, and
+  {meth}`~libvt.contrib.syrupy.VtSnapshotExtension.configure`, added `colors=`
+  and `include_cursor_shape=True` defaulting on
+  {func}`~libvt.testing.serialize_vt_snapshot`, and exported
+  {type}`~libvt.testing.MaskSpec` in {mod}`libvt.testing`.
+- Supported {class}`~libvt.frame.Rect` bounds with nonnegative extent
+  validation, negative-origin clamping, and shared pre-crop URI context for
+  masks and scrubbers in {func}`~libvt.testing.vt_screen`.
+- Changed {func}`~libvt.testing.format_screen_box` soft-wrap markers to `↪` and
+  removed the deprecated `libvt.testing.path_mask()` helper.
+
 #### Unified `libvt.aio` async contracts and `libvt.contrib.tmux` lifecycle (#267)
 
 - Standardized {class}`~libvt.aio.AsyncProcess`,
