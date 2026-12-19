@@ -2,9 +2,9 @@
 
 # Quickstart
 
-Use {py:class}`~libvt.terminal.Terminal` to emulate saved output, or
-{py:func}`~libvt.session.spawn` when a live child needs input and lifetime
-tracking. For one-off buffer conversion or shell pipelines, start with
+Use {py:class}`~libvt.terminal.Terminal` to parse ANSI output into a virtual
+screen, or {py:func}`~libvt.session.spawn` to run and drive a CLI or TUI.
+For one-shot text extraction or shell pipes, see
 {doc}`one-shot helpers and the CLI <topics/cli>`.
 
 ## Install
@@ -41,30 +41,9 @@ assert ready.lines == ("界!", "")
 
 The row, cell, and cursor use zero-based display coordinates, and `ready`
 retains what was on screen before the second write. See the
-{doc}`frame recipe <examples/terminal-basics/snapshots>` for a color repaint.
-
-### Synchronized updates and device replies (optional)
-
-When an application wraps a redraw in synchronized output (`?2026`),
-`term.frame` stays at the previous committed publication until the hold ends,
-while {py:meth}`~libvt.terminal.Terminal.working_frame` inspects the in-progress
-grid. Device queries queue reply bytes for
-{py:meth}`~libvt.terminal.Terminal.take_replies` in one-based coordinates:
-
-```python
-import libvt as vt
-
-term = vt.Terminal(rows=2, cols=8)
-term.feed_text("ready")
-committed = term.frame
-
-term.feed(b"\x1b[?2026h\r\x1b[2Kdone")
-assert term.frame is committed
-assert term.working_frame().lines == ("done", "")
-term.feed(b"\x1b[?2026l\x1b[6n")
-assert term.frame.lines == ("done", "")
-assert term.take_replies() == b"\x1b[1;5R"
-```
+{doc}`frame recipe <examples/terminal-basics/snapshots>` for a color repaint,
+or {doc}`protocols <topics/protocols>` and {doc}`publications <topics/publications>`
+for synchronized updates (`?2026`) and device query replies.
 
 ## Drive a program
 
@@ -84,15 +63,12 @@ with vt.spawn([sys.executable, "-u", "-c", program], rows=5, cols=20) as child:
     assert "ACK:enip" in child.wait_eof(timeout=15).lines
 ```
 
-Each `timeout` is a failure deadline. A wait returns as soon as its text
-appears, so a passing run does not spend the 15 seconds. In pytest,
-pass a deadline through the {fixture}`vt_timeout` fixture and set
-`LIBVT_TIMEOUT_SCALE=3` to give a slow CI runner three times as long.
-
-{py:meth}`~libvt.observation.Observer.wait_for_appearance` can recognize a publication even when the program
-immediately paints over it. Exit status and final output have independent
-waits. See {doc}`sessions and adapters <topics/hosting>` for input draining,
-deadlines, async sessions and externally owned streams.
+Each `timeout` is a failure deadline — passing waits return immediately.
+In pytest, pass deadlines through {fixture}`vt_timeout` and set
+`LIBVT_TIMEOUT_SCALE=3` for slow CI runners.
+{py:meth}`~libvt.observation.Observer.wait_for_appearance` catches redraws even if
+the program immediately paints over them. See {doc}`sessions and adapters <topics/hosting>`
+for async sessions and external streams.
 
 ## Assert a physical screen
 

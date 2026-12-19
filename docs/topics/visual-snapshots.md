@@ -2,37 +2,29 @@
 
 # Store a styled snapshot
 
-Install `libvt[syrupy]` and request the
-{py:func}`~libvt.contrib.syrupy.vt_snapshot` fixture. The
-{doc}`Syrupy recipe </examples/testing/syrupy-snapshots>` shows a saved terminal
-alongside the matching cells.
+Install `libvt[syrupy]` and use the {py:func}`~libvt.contrib.syrupy.vt_snapshot`
+fixture to save and diff styled terminal screens. See the
+{doc}`Syrupy recipe </examples/testing/syrupy-snapshots>` for a complete example.
 
-Syrupy stores terminals, bare frames, regions and
-{py:func}`~libvt.testing.vt_screen` views in the same versioned
-{py:func}`~libvt.testing.golden` format (`rows x cols`), including inside lists
-and mappings. Scrubbers replace selected text before formatting the rows,
-including text that a soft wrap split across rows.
+```python
+from libvt.testing import golden
 
-Use `assert term.frame == vt_snapshot` or `assert term == vt_snapshot` to
-compare styled cells, cursor shape and the positions of written spaces. Check
-`term.frame.modes`, `term.frame.buffer_kind` and `term.frame.input_state`
-directly for active buffer, private modes and keyboard protocol settings. The
-pytest plugin loads the Amber adapter on demand.
 
-```{doctest}
->>> from libvt import Terminal
->>> from libvt.contrib.syrupy import VtSnapshotExtension
->>> from libvt.modes import DecMode
->>> term = Terminal(rows=1, cols=6)
->>> term.feed(b"ready\x1b[?2004h")
->>> extension = VtSnapshotExtension()
->>> extension.serialize(term) == extension.serialize(term.frame)
-True
->>> DecMode.BRACKETED_PASTE in term.frame.modes
-True
->>> extension.serialize(term.frame).splitlines()[0]
-'libvt-frame 2 1x6'
+def test_ready(vt_terminal, vt_snapshot):
+    vt_terminal.feed(b"\x1b[1;32mOK")
+    assert vt_snapshot == golden(vt_terminal.frame)
 ```
+
+Run `pytest --snapshot-update` once to save the expected screen, then `pytest`
+to compare future runs. `assert term.frame == vt_snapshot` and
+`assert term == vt_snapshot` also compare styled cells, cursor shape, and
+written spaces. Check `term.frame.modes`, `term.frame.buffer_kind`, and
+`term.frame.input_state` directly for modes and keyboard protocol state.
+
+Syrupy stores terminals, frames, regions, and {py:func}`~libvt.testing.vt_screen`
+views in the same versioned {py:func}`~libvt.testing.golden` format (`rows x cols`),
+including inside lists and mappings. Scrubbers replace dynamic text before
+formatting, even across soft wraps.
 
 ## Mask a machine-specific path
 
@@ -216,21 +208,30 @@ were reported when you slice the frame.
 Use `include_cursor=False` to compare cells alone. Inspect
 {py:attr}`~libvt.frame.Frame.fidelity` for other capture details.
 
-## Check the stored value
+## Serialize without pytest
 
-```python
-from libvt.testing import golden
+Use {py:class}`~libvt.contrib.syrupy.VtSnapshotExtension` directly when
+serializing frames outside a fixture:
 
-
-def test_ready(vt_terminal, vt_snapshot):
-    vt_terminal.feed(b"\x1b[1;32mOK")
-    assert vt_snapshot == golden(vt_terminal.frame)
+```{doctest}
+>>> from libvt import Terminal
+>>> from libvt.contrib.syrupy import VtSnapshotExtension
+>>> from libvt.modes import DecMode
+>>> term = Terminal(rows=1, cols=6)
+>>> term.feed(b"ready\x1b[?2004h")
+>>> extension = VtSnapshotExtension()
+>>> extension.serialize(term) == extension.serialize(term.frame)
+True
+>>> DecMode.BRACKETED_PASTE in term.frame.modes
+True
+>>> extension.serialize(term.frame).splitlines()[0]
+'libvt-frame 2 1x6'
 ```
 
-Run `pytest --snapshot-update` once to save the expected value. A later failure
-identifies the changed physical columns. A nested mapping retains each value's
-key path. See {py:class}`~libvt.contrib.syrupy.VtSnapshotExtension` for shared
-scrubbers and {py:func}`~libvt.testing.vt_screen` for a selected region.
+A later failure identifies the changed physical columns, and nested mappings
+retain each key path. See {py:class}`~libvt.contrib.syrupy.VtSnapshotExtension`
+for shared scrubbers and {py:func}`~libvt.testing.vt_screen` for a selected
+region.
 
 ## Locate a change inside a collection
 

@@ -6,12 +6,11 @@ hide-toc: true
 
 # libvt
 
-Run a terminal application with {py:func}`~libvt.session.spawn`, or feed
-recorded bytes to {py:class}`~libvt.terminal.Terminal`. Each published
-{py:class}`~libvt.frame.Frame` keeps its cells, cursor and styles. The
-{doc}`quickstart <quickstart>` drives a child and checks its reply. Python 3.12+
-is the only runtime requirement. The {doc}`object diagrams <topics/object-graph>`
-trace child output through the emulator to readers.
+libvt is a headless terminal emulator and ANSI/VT parser for Python 3.12+.
+Run an interactive CLI or TUI with {py:func}`~libvt.session.spawn`, or feed output
+to {py:class}`~libvt.terminal.Terminal` and inspect the {py:class}`~libvt.frame.Frame`
+it displays. Start with the {doc}`quickstart <quickstart>` or see the
+{doc}`object diagrams <topics/object-graph>`.
 
 :::{vt-player}
 :::
@@ -32,23 +31,23 @@ $ uv pip install libvt
 $ python -m pip install libvt
 ```
 
-| Package | What it installs |
+| Package | Includes |
 | --- | --- |
-| `libvt` | Core terminal emulator, parser, sessions, and optional bundled `_vtengine` on CPython platform wheels (zero runtime dependencies) |
-| `libvt[pytest]` | Pytest fixtures (`vt_terminal`, `vt_factory`, `vt_spawn`, `vt_async_spawn`, `vt_tmux`, `vt_timeout`) |
-| `libvt[syrupy]` | Syrupy `vt_snapshot` Amber extension plus the pytest fixtures |
+| `libvt` | Terminal emulator, ANSI parser, PTY runner (zero dependencies) |
+| `libvt[pytest]` | Pytest fixtures for terminals, CLIs, and `tmux` |
+| `libvt[syrupy]` | Syrupy screen snapshots plus the pytest fixtures |
 
 ## Start by task
 
-| Task | Primary entry point | Guide |
+| Goal | Primary entry point | Guide |
 | --- | --- | --- |
-| One-shot text or CLI inspection | {func}`~libvt.terminal.render`, {func}`~libvt.terminal.strip`, `python -m libvt` | {doc}`topics/cli` |
-| Streamed bytes in memory | {class}`~libvt.terminal.Terminal`, {class}`~libvt.frame.Frame` | {doc}`quickstart` |
-| Interactive child process | {func}`~libvt.session.spawn`, {func}`~libvt.session.run` | {doc}`topics/native-child` |
-| Async streams or POSIX PTY | {mod}`libvt.aio` | {doc}`topics/attached-streams` |
-| Screen assertions & snapshots | {func}`~libvt.testing.assert_screen`, {func}`~libvt.testing.assert_box`, `vt_snapshot` | {doc}`topics/testing` |
-| `tmux` captures & live panes | {mod}`libvt.contrib.tmux` | {doc}`topics/tmux-pane` |
-| Domain terms & sequence support | Core vocabulary, C0/ESC/CSI/OSC/DCS/DEC matrix | {doc}`topics/glossary` · {doc}`project/conformance` |
+| Strip ANSI or render to text | {func}`~libvt.terminal.render`, {func}`~libvt.terminal.strip`, `python -m libvt` | {doc}`topics/cli` |
+| Parse ANSI into a screen | {class}`~libvt.terminal.Terminal`, {class}`~libvt.frame.Frame` | {doc}`quickstart` |
+| Run and drive a CLI or TUI | {func}`~libvt.session.spawn`, {func}`~libvt.session.run` | {doc}`topics/native-child` |
+| Use with `asyncio` | {mod}`libvt.aio` | {doc}`topics/attached-streams` |
+| Test screens in `pytest` | {func}`~libvt.testing.assert_screen`, {func}`~libvt.testing.assert_box`, `vt_snapshot` | {doc}`topics/testing` |
+| Capture or watch a `tmux` pane | {mod}`libvt.contrib.tmux` | {doc}`topics/tmux-pane` |
+| Supported escape codes | Glossary & VT matrix | {doc}`topics/glossary` · {doc}`project/conformance` |
 
 ## Keep a cell after a redraw
 

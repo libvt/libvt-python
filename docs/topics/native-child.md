@@ -1,13 +1,13 @@
 # Drive a native child
 
-Start with {py:func}`~libvt.session.spawn` when the child needs a terminal. The
+Use {py:func}`~libvt.session.spawn` to run a CLI or TUI inside a PTY (POSIX) or
+ConPTY (Windows). See the
 {doc}`interactive process recipe </examples/subprocesses-async/subprocess-pty>`
-shows the bytes, screen and cursor at each step.
+for step-by-step bytes, screen, and cursor output.
 
-By default the child inherits your environment with `TERM` set from the
-selected profile. Passing `env` supplies the entire environment, even for
-an empty mapping. A POSIX PTY accepts up to 65,535 rows or columns and
-ConPTY up to 32,767. The configured grid cell limit also applies.
+The child inherits your environment with `TERM` set from the active profile;
+passing `env` replaces the whole environment (even `{}`). PTYs allow up to
+65,535 rows/cols on POSIX and 32,767 on Windows ConPTY.
 
 ## Send a line and read its acknowledgement
 
@@ -26,43 +26,20 @@ ConPTY up to 32,767. The configured grid cell limit also applies.
 (0, True, True)
 ```
 
-{py:meth}`~libvt.session.Process.drain` confirms native acceptance of queued
-input. If output ends during a write,
-{py:meth}`Process.drain() <libvt.session.Process.drain>` or
-{py:meth}`AsyncProcess.drain() <libvt.aio.AsyncProcess.drain>` can still confirm
-that write's accepted bytes. A drain with unsent bytes raises
-{py:exc}`~libvt.errors.ClosedSession`. The child's ACK establishes which text
-reached the application. {py:meth}`~libvt.session.Process.send_line` accepts one
-logical line. An embedded CR or LF raises
-{py:exc}`~libvt.errors.UnsafePasteError`, including with `sanitize=True`. For
-multiline text use {py:meth}`~libvt.session.Process.paste` when the peer has
-enabled bracketed paste. Without brackets, the default is to reject line breaks.
-Pass `allow_unbracketed_newlines=True` only when the application should receive
-each line as input. {py:meth}`~libvt.session.Process.wait_exit` observes the
-direct child.
+- **`drain()`**: {py:meth}`Process.drain() <libvt.session.Process.drain>` (and
+  {py:meth}`AsyncProcess.drain() <libvt.aio.AsyncProcess.drain>`) waits for the
+  OS to accept queued input; unsent bytes on close raise
+  {py:exc}`~libvt.errors.ClosedSession`.
+- **`send_line()`**: sends one logical line. Embedded CR or LF raises
+  {py:exc}`~libvt.errors.UnsafePasteError` (even with `sanitize=True`).
+- **`paste()`**: sends multiline text using bracketed paste. Without brackets,
+  line breaks are rejected unless `allow_unbracketed_newlines=True`.
+- **`wait_exit()` / `wait_eof()`**: {py:meth}`~libvt.session.Process.wait_exit`
+  observes the direct child; {py:meth}`~libvt.session.Process.wait_eof` returns
+  the final screen after output ends.
 
-For a POSIX child using canonical mode, the session accounts for input
-already queued on the current line, including encoded paste markers.
-A {py:meth}`~libvt.session.Process.send_line` that would lose bytes raises
-{py:exc}`ValueError` before queuing its text or Enter. On Linux the standard
-line discipline allows 4,096 bytes including the delimiter. Other POSIX
-hosts use the terminal's reported `PC_MAX_CANON` when available.
-The check samples the current line discipline on each submission. Raw-mode
-children receive the full encoded line.
-
-On Linux, a PTY input flush discards the pending line. When packet mode is
-available, the session follows that notification and still counts bytes
-waiting in its writer. An output-only flush leaves the line intact. If a
-child flushes while you type, wait for the child's acknowledgment before
-sending the next line. The kernel can combine notifications, so they cannot
-identify the exact byte where a concurrent write crossed the flush.
-
-For an application with its own smaller line budget, use
-{py:func}`~libvt.backends.canonical_line` and send its bytes. The budget counts
-the encoded text and final CR. A cooked slave can translate CR to LF. A raw
-slave receives the original CR. The child's response establishes which bytes its
-program read. {py:meth}`~libvt.session.Process.wait_eof` returns the final
-display after output ends.
+See [POSIX line limits and flushes](#posix-line-limits-and-flushes) for
+canonical-mode byte limits and kernel flush edge cases.
 
 ## Release the terminal channel
 
@@ -206,6 +183,30 @@ when it begins reading and how it finishes a write.
 Closing the last slave while handling a buffered frame sets
 {py:attr}`~libvt.aio.PtySession.eof`. A caller that keeps a slave open can still
 use it after closing the session.
+
+## POSIX line limits and flushes
+
+For a POSIX child using canonical mode, the session accounts for input
+already queued on the current line, including encoded paste markers.
+A {py:meth}`~libvt.session.Process.send_line` that would lose bytes raises
+{py:exc}`ValueError` before queuing its text or Enter. On Linux the standard
+line discipline allows 4,096 bytes including the delimiter. Other POSIX
+hosts use the terminal's reported `PC_MAX_CANON` when available.
+The check samples the current line discipline on each submission. Raw-mode
+children receive the full encoded line.
+
+On Linux, a PTY input flush discards the pending line. When packet mode is
+available, the session follows that notification and still counts bytes
+waiting in its writer. An output-only flush leaves the line intact. If a
+child flushes while you type, wait for the child's acknowledgment before
+sending the next line. The kernel can combine notifications, so they cannot
+identify the exact byte where a concurrent write crossed the flush.
+
+For an application with its own smaller line budget, use
+{py:func}`~libvt.backends.canonical_line` and send its bytes. The budget counts
+the encoded text and final CR. A cooked slave can translate CR to LF. A raw
+slave receives the original CR. The child's response establishes which bytes its
+program read.
 
 ## Closing with ignored child signals on macOS
 

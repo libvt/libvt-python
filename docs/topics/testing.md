@@ -13,7 +13,7 @@ Use {py:func}`~libvt.testing.assert_box` for cursor and display-column layout.
 >>> assert_screen(term.frame, ["ready", "OK"], cursor=(1, 2))
 ```
 
-## Choose the evidence your test needs
+## Testing tools
 
 ::::{grid} 1 1 2 2
 :gutter: 2 2 3 3
@@ -29,7 +29,7 @@ Locate the first different glyph or written space.
 :link: visual-snapshots
 :link-type: doc
 
-Compare styles or scrub a path in Amber.
+Save and diff styled screen snapshots with Syrupy.
 :::
 
 :::{grid-item-card} Full-screen programs

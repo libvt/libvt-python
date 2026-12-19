@@ -15,13 +15,9 @@ earlier can be lost or echoed twice. Wait for text the program draws once it is
 ready, such as a prompt, and send after that. Then wait for the effect of the
 keys and assert on it. Do not wait for a fixed time.
 
-Each `timeout` in these recipes is a failure deadline. A wait returns the moment
-its condition holds, so a passing test spends no time on the deadline. The
-deadline decides how long a failing test waits before it reports
-{py:exc}`~libvt.errors.WaitTimeout`. The README uses 5 seconds and the
-quickstart uses 15 seconds for the same child program; both only set that limit,
-and neither changes what a passing run does. See {ref}`scale-wait-deadlines` to
-lengthen every deadline on a slow machine.
+Each `timeout` is a failure deadline before {py:exc}`~libvt.errors.WaitTimeout` —
+passing waits return as soon as their text appears. See {ref}`scale-wait-deadlines`
+to lengthen every deadline on a slow machine.
 
 ## Complete a command with readline
 
