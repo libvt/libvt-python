@@ -1,6 +1,6 @@
 <div align="center">
   <h1>libvt</h1>
-  <p><strong>Test terminal apps in Python. Send keystrokes and check what appears on screen.</strong></p>
+  <p><strong>Test terminal apps from Python. Send keystrokes and check what appears on screen.</strong></p>
   <p>
     <a href="https://libvt.git-pull.com/">
       <picture>
@@ -20,7 +20,7 @@
 Headless Python terminal emulator and ANSI/VT parser. Install with
 `python -m pip install libvt` or `uv add libvt` (Python 3.12+, zero runtime dependencies).
 
-## Read the screen after a progress update
+## Read the screen
 
 `\r` moves the cursor back to column 0, overwriting the previous text.
 
@@ -39,8 +39,8 @@ assert term.frame.text == "Downloading 100%"
 [`term.frame`][Terminal.frame] gives you a snapshot of the screen.
 [`before.text`][Frame.text] still shows 10% after the download reaches 100%.
 
-For saved logs, [`render()`][render] returns the final screen text.
-[`strip()`][strip] removes escape codes and keeps both updates.
+For saved logs, [`render()`][render] returns the final screen text;
+[`strip()`][strip] removes escape codes without redrawing.
 
 ## Choose your starting point
 
@@ -48,8 +48,8 @@ For saved logs, [`render()`][render] returns the final screen text.
 | --- | --- |
 | [Run and drive a CLI](https://libvt.git-pull.com/topics/native-child/) | [`spawn()`][spawn], [`send_line()`][Process.send_line], [`send_key()`][Process.send_key] |
 | [Test a TUI in pytest](https://libvt.git-pull.com/topics/testing/) | [`vt_spawn`][vt_spawn], [`assert_screen()`][assert_screen], [`vt_snapshot`][vt_snapshot] |
-| [Render saved terminal output](https://libvt.git-pull.com/topics/cli/) | [`render()`][render], [`python -m libvt render`][cli] |
-| [Parse ANSI into a screen](https://libvt.git-pull.com/quickstart/) | [`Terminal`][Terminal], [`term.feed()`][Terminal.feed], [`term.frame`][Terminal.frame] |
+| [Render saved output to text](https://libvt.git-pull.com/topics/cli/) | [`render()`][render], [`python -m libvt render`][cli] |
+| [Read text, colors, and cursor](https://libvt.git-pull.com/quickstart/) | [`Terminal`][Terminal], [`term.feed()`][Terminal.feed], [`term.frame`][Terminal.frame] |
 | [Strip ANSI escape codes](https://libvt.git-pull.com/topics/cli/) | [`strip()`][strip], [`python -m libvt strip`][cli] |
 | [Explain an escape code](https://libvt.git-pull.com/topics/cli/) | [`python -m libvt explain`][cli] |
 | [Replay a failed test](https://libvt.git-pull.com/topics/failure-replay/) | [`python -m libvt replay`][cli] |
@@ -58,7 +58,7 @@ For saved logs, [`render()`][render] returns the final screen text.
 
 ## Automate an interactive CLI
 
-Start a program with [`spawn()`][spawn], wait for its prompt, and send input.
+Start an app with [`spawn()`][spawn], wait for its prompt, and send input.
 
 ~~~python
 import sys
@@ -87,8 +87,8 @@ with vt.spawn(command, rows=5, cols=20) as app:
 
 Use [`app.observe()`][Session.observe] before sending input to
 [catch a brief message](https://libvt.git-pull.com/topics/session-waits/),
-or [`run()`][run] for one-shot commands. libvt uses a POSIX PTY or Windows
-ConPTY. [`aio.open_pty()`][aio.open_pty] requires POSIX.
+or [`run()`][run] for one-shot commands. libvt runs in a pseudo-terminal
+(POSIX PTY / Windows ConPTY; [`aio.open_pty()`][aio.open_pty] is POSIX-only).
 
 ## Test a TUI with pytest
 
@@ -133,7 +133,7 @@ Keep recordings private — they may contain raw terminal output.
 
 - [Interactive walkthrough](https://libvt.git-pull.com/) · [Example gallery](https://libvt.git-pull.com/examples/)
 - [curses, readline, and fzf tests](https://libvt.git-pull.com/topics/full-screen-programs/) · [pytest, asyncio, and tmux fixtures](https://libvt.git-pull.com/topics/integrations/)
-- [Guides](https://libvt.git-pull.com/topics/) · [API reference](https://libvt.git-pull.com/api/) · [Glossary](https://libvt.git-pull.com/topics/glossary/) · [Escape sequence support](https://libvt.git-pull.com/project/conformance/)
+- [Guides](https://libvt.git-pull.com/topics/) · [API reference](https://libvt.git-pull.com/api/) · [Glossary](https://libvt.git-pull.com/topics/glossary/) · [Supported escape codes](https://libvt.git-pull.com/project/conformance/)
 - [Changelog](https://libvt.git-pull.com/history/) · [Migration notes](https://libvt.git-pull.com/migration/)
 
 ## Contributing
