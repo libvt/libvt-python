@@ -136,6 +136,9 @@ def _coord(size: Size) -> Coord:
 
 
 class Channel:
+    api: Functions
+    pid: int
+
     def __init__(
         self,
         args: list[str],
