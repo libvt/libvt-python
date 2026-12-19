@@ -686,6 +686,7 @@ os.write(1, b"OK" if line == expected else b"BAD")
         if sys.platform == "linux":
             limit = 4096
         else:
+            assert sys.platform != "win32", "POSIX only"
             from libvt._posix import Channel
 
             assert isinstance(child._ch, Channel)
