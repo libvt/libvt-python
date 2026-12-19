@@ -1,6 +1,22 @@
-# libvt
+<div align="center">
+  <h1>libvt</h1>
+  <p><strong>Run a terminal program from Python and assert the frame it published.</strong></p>
+  <p>
+    <a href="https://libvt.git-pull.com/">
+      <picture>
+        <source srcset="https://raw.githubusercontent.com/libvt/libvt-python/master/docs/_static/brand/logo.svg" type="image/svg+xml">
+        <img src="https://raw.githubusercontent.com/libvt/libvt-python/master/docs/_static/brand/logo-512.png" alt="libvt logo" width="128" height="128">
+      </picture>
+    </a>
+  </p>
+  <p>
+    <a href="https://github.com/libvt/libvt-python/actions/workflows/tests.yml"><img src="https://github.com/libvt/libvt-python/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
+    <a href="https://pypi.org/project/libvt/"><img src="https://img.shields.io/pypi/v/libvt?label=libvt" alt="libvt"></a>
+    <a href="https://libvt.git-pull.com/"><img src="https://img.shields.io/badge/docs-libvt.git--pull.com-0b7285" alt="libvt.git-pull.com"></a>
+    <a href="https://github.com/libvt/libvt-python/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+  </p>
+</div>
 
-Run a terminal program from Python and assert the frame it published.
 Use Python 3.12 or newer. Install with `python -m pip install libvt` (or
 `uv add libvt`).
 
