@@ -26,11 +26,7 @@ from libvt.host import directory_path
 # @step: tip="Collect TitleChanged and Bell events", caption="OSC 2 and BEL emit typed TitleChanged and Bell events.", call="term.feed(wire)", returns="None"
 events: list[Event] = []
 term = libvt.Terminal(rows=3, cols=32, on_event=events.append)
-wire = (
-    b"\x1b]2;deploy\x07\x07"
-    b"\x1b]8;;https://libvt.org\x07"
-    b"libvt docs\x1b]8;;\x07 ready"
-)
+wire = b"\x1b]2;deploy\x07\x07\x1b]8;;https://libvt.org\x07libvt docs\x1b]8;;\x07 ready"
 term.feed(wire)
 # @capture: target=term.frame, trace=wire, result={"title": term.frame.title, "events": [type(ev).__name__ for ev in events]}
 
