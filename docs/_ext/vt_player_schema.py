@@ -784,7 +784,7 @@ def _fallback_json_schema() -> dict[str, object]:
     """Return a clean Draft 2020-12 JSON Schema when pydantic is unavailable."""
     return {
         "$schema": _JSON_SCHEMA_DRAFT,
-        "$id": "https://libvt.git-pull.com/_vt_examples/schema.v1.json",
+        "$id": "https://libvt.org/_vt_examples/schema.v1.json",
         "title": "libvt-player-examples-v1",
         "type": "object",
         "$defs": {
@@ -1053,7 +1053,7 @@ def export_json_schema() -> dict[str, object]:
         defs["ExamplePayload"] = defs.pop("ExamplePayloadModel")
     return {
         "$schema": _JSON_SCHEMA_DRAFT,
-        "$id": "https://libvt.git-pull.com/_vt_examples/schema.v1.json",
+        "$id": "https://libvt.org/_vt_examples/schema.v1.json",
         "title": "libvt-player-examples-v1",
         "type": "object",
         "$defs": defs,

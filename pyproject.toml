@@ -41,10 +41,10 @@ syrupy = [
 ]
 
 [project.urls]
-Homepage = "https://libvt.git-pull.com"
-Documentation = "https://libvt.git-pull.com"
+Homepage = "https://libvt.org"
+Documentation = "https://libvt.org"
 Repository = "https://github.com/libvt/libvt-python"
-Changelog = "https://libvt.git-pull.com/history.html"
+Changelog = "https://libvt.org/history/"
 Issues = "https://github.com/libvt/libvt-python/issues"
 
 [project.entry-points.pytest11]

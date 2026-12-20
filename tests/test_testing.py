@@ -1017,7 +1017,7 @@ def test_vt_screen_tokens_region_and_diff_summary() -> None:
         3,
         16,
         "\x1b[?7l\x1b[4:3;38;5;208;48;2;16;32;48m"
-        "\x1b]8;;https://libvt.git-pull.com\x1b\\LINK\x1b]8;;\x1b\\\x1b[0m",
+        "\x1b]8;;https://libvt.org\x1b\\LINK\x1b]8;;\x1b\\\x1b[0m",
     )
     styled = serialize_vt_snapshot(term)
     for token in (
@@ -1025,7 +1025,7 @@ def test_vt_screen_tokens_region_and_diff_summary() -> None:
         "underline=3",
         "fg=index:208",
         "bg=#102030",
-        'link=[null, "https://libvt.git-pull.com"]',
+        'link=[null, "https://libvt.org"]',
     ):
         assert token in styled
     assert "style " not in serialize_vt_snapshot(term, include_styles=False)

@@ -15,7 +15,7 @@ sys.path.insert(0, str(root / "src"))
 
 import libvt  # noqa: E402
 
-site_url = os.environ.get("LIBVT_DOCS_URL", "https://libvt.git-pull.com")
+site_url = os.environ.get("LIBVT_DOCS_URL", "https://libvt.org")
 github_url = "https://github.com/libvt/libvt-python"
 
 conf = merge_sphinx_config(

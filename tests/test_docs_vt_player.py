@@ -254,11 +254,11 @@ def test_specialized_views_and_terminal_states() -> None:
     ]
     assert (
         json.loads(osc_ex.steps[2].result_json)["hyperlink_uri"]
-        == "https://libvt.git-pull.com"
+        == "https://libvt.org"
     )
     osc_row = osc_ex.steps[2].frame.grid[0]
     for c in range(10):
-        assert osc_row[c].hyperlink == "https://libvt.git-pull.com"
+        assert osc_row[c].hyperlink == "https://libvt.org"
     assert osc_row[10].hyperlink is None
 
     # Polymorphic view kinds and graphics placement boxes
@@ -500,7 +500,7 @@ def test_static_store_emission_and_bootstrap(tmp_path: pathlib.Path) -> None:
     )
     osc_html = render_player_html(osc_cv.example)
     assert (
-        '<a class="vt-cell is-inspected is-link" href="https://libvt.git-pull.com"'
+        '<a class="vt-cell is-inspected is-link" href="https://libvt.org"'
         in osc_html
     )
 

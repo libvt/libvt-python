@@ -1124,10 +1124,10 @@ def test_llms_exports_have_no_unresolved_directives(reference_site: Path) -> Non
     ).read_text(encoding="utf-8")
 
     llms_full = (reference_site / "llms-full.txt").read_text(encoding="utf-8")
-    assert "Source: https://libvt.git-pull.com/" in llms_full
+    assert "Source: https://libvt.org/" in llms_full
     assert "Terminal.feed(data: Buffer" in llms_full
     assert "libvt.terminal.render(" in llms_full
-    assert "](https://libvt.git-pull.com/" in llms_full
+    assert "](https://libvt.org/" in llms_full
 
     # Outside code fences, llms-full.txt must not carry relative ../ links or dup H1s.
     sections = llms_full.split("\n---\n\n")

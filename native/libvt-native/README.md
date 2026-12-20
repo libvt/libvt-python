@@ -1,6 +1,6 @@
 # libvt-native
 
-The optional packed-row engine for [libvt](https://libvt.git-pull.com) accelerates
+The optional packed-row engine for [libvt](https://libvt.org) accelerates
 byte ingestion with automatic pure-Python fallback. CPython release platform
 wheels bundle `libvt._vtengine` directly without an extra on Linux (`x86_64`,
 `aarch64`), macOS (`arm64`, `x86_64`), and Windows (`AMD64`, `ARM64`), matching

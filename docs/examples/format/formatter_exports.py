@@ -35,7 +35,7 @@ fmt_name = "HTML"  # @param:fmt_name
 
 # @step: tip="Draw styled status row", caption="Feeds bold green badge and URL text into a 2x28 buffer.", call="term.frame", returns="Frame"
 term = libvt.Terminal(rows=2, cols=28)
-wire = b"\x1b[1;32mPASS\x1b[0m  18/18 specs\r\nhttps://libvt.git-pull.com"
+wire = b"\x1b[1;32mPASS\x1b[0m  18/18 specs\r\nhttps://libvt.org"
 term.feed(wire)
 snap = term.frame
 # @capture: target=snap, trace=wire, result={"lines": list(snap.lines)}

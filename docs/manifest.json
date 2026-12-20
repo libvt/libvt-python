@@ -5,7 +5,7 @@
   "theme_color": "#3572A5",
   "background_color": "#fff",
   "display": "browser",
-  "start_url": "https://libvt.git-pull.com/",
+  "start_url": "https://libvt.org/",
   "icons": [
     {
       "src": "_static/brand/logo-192.png",

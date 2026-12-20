@@ -2,7 +2,7 @@
   <h1>libvt</h1>
   <p><strong>Test terminal apps from Python. Send keystrokes and check what appears on screen.</strong></p>
   <p>
-    <a href="https://libvt.git-pull.com/">
+    <a href="https://libvt.org/">
       <picture>
         <source srcset="https://raw.githubusercontent.com/libvt/libvt-python/master/docs/_static/brand/logo.svg" type="image/svg+xml">
         <img src="https://raw.githubusercontent.com/libvt/libvt-python/master/docs/_static/brand/logo-512.png" alt="libvt logo" width="128" height="128">
@@ -12,7 +12,7 @@
   <p>
     <a href="https://github.com/libvt/libvt-python/actions/workflows/tests.yml"><img src="https://github.com/libvt/libvt-python/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
     <a href="https://pypi.org/project/libvt/"><img src="https://img.shields.io/pypi/v/libvt?label=libvt" alt="libvt"></a>
-    <a href="https://libvt.git-pull.com/"><img src="https://img.shields.io/badge/docs-libvt.git--pull.com-0b7285" alt="libvt.git-pull.com"></a>
+    <a href="https://libvt.org/"><img src="https://img.shields.io/badge/docs-libvt.org-0b7285" alt="libvt.org"></a>
     <a href="https://github.com/libvt/libvt-python/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
   </p>
 </div>
@@ -46,15 +46,15 @@ For saved logs, [`render()`][render] returns the final screen text;
 
 | Goal | Start with |
 | --- | --- |
-| [Run and drive a CLI](https://libvt.git-pull.com/topics/native-child/) | [`spawn()`][spawn], [`send_line()`][Process.send_line], [`send_key()`][Process.send_key] |
-| [Test a TUI in pytest](https://libvt.git-pull.com/topics/testing/) | [`vt_spawn`][vt_spawn], [`assert_screen()`][assert_screen], [`vt_snapshot`][vt_snapshot] |
-| [Render saved output to text](https://libvt.git-pull.com/topics/cli/) | [`render()`][render], [`python -m libvt render`][cli] |
-| [Read text, colors, and cursor](https://libvt.git-pull.com/quickstart/) | [`Terminal`][Terminal], [`term.feed()`][Terminal.feed], [`term.frame`][Terminal.frame] |
-| [Strip ANSI escape codes](https://libvt.git-pull.com/topics/cli/) | [`strip()`][strip], [`python -m libvt strip`][cli] |
-| [Explain an escape code](https://libvt.git-pull.com/topics/cli/) | [`python -m libvt explain`][cli] |
-| [Replay a failed test](https://libvt.git-pull.com/topics/failure-replay/) | [`python -m libvt replay`][cli] |
-| [Capture or watch a tmux pane](https://libvt.git-pull.com/topics/tmux-pane/) | [`libvt.contrib.tmux`][tmux] ([watch](https://libvt.git-pull.com/topics/tmux-watch/)) |
-| [Use with asyncio](https://libvt.git-pull.com/topics/attached-streams/) | [`aio.spawn()`][aio.spawn], [`aio.attach()`][aio.attach], [`aio.open_pty()`][aio.open_pty] |
+| [Run and drive a CLI](https://libvt.org/topics/native-child/) | [`spawn()`][spawn], [`send_line()`][Process.send_line], [`send_key()`][Process.send_key] |
+| [Test a TUI in pytest](https://libvt.org/topics/testing/) | [`vt_spawn`][vt_spawn], [`assert_screen()`][assert_screen], [`vt_snapshot`][vt_snapshot] |
+| [Render saved output to text](https://libvt.org/topics/cli/) | [`render()`][render], [`python -m libvt render`][cli] |
+| [Read text, colors, and cursor](https://libvt.org/quickstart/) | [`Terminal`][Terminal], [`term.feed()`][Terminal.feed], [`term.frame`][Terminal.frame] |
+| [Strip ANSI escape codes](https://libvt.org/topics/cli/) | [`strip()`][strip], [`python -m libvt strip`][cli] |
+| [Explain an escape code](https://libvt.org/topics/cli/) | [`python -m libvt explain`][cli] |
+| [Replay a failed test](https://libvt.org/topics/failure-replay/) | [`python -m libvt replay`][cli] |
+| [Capture or watch a tmux pane](https://libvt.org/topics/tmux-pane/) | [`libvt.contrib.tmux`][tmux] ([watch](https://libvt.org/topics/tmux-watch/)) |
+| [Use with asyncio](https://libvt.org/topics/attached-streams/) | [`aio.spawn()`][aio.spawn], [`aio.attach()`][aio.attach], [`aio.open_pty()`][aio.open_pty] |
 
 ## Automate an interactive CLI
 
@@ -86,14 +86,14 @@ with vt.spawn(command, rows=5, cols=20) as app:
 [`wait_exit()`][Process.wait_exit] returns the exit status.
 
 Use [`app.observe()`][Session.observe] before sending input to
-[catch a brief message](https://libvt.git-pull.com/topics/session-waits/),
+[catch a brief message](https://libvt.org/topics/session-waits/),
 or [`run()`][run] for one-shot commands. libvt runs in a pseudo-terminal
 (POSIX PTY / Windows ConPTY; [`aio.open_pty()`][aio.open_pty] is POSIX-only).
 
 ## Test a TUI with pytest
 
 Install `'libvt[syrupy]'` for snapshots and pytest fixtures, or `'libvt[pytest]'`
-for fixtures only. Use [`vt_spawn`][vt_spawn] to [test a running app](https://libvt.git-pull.com/topics/full-screen-programs/)
+for fixtures only. Use [`vt_spawn`][vt_spawn] to [test a running app](https://libvt.org/topics/full-screen-programs/)
 or [`vt_factory`][vt_factory] to check sample output with [`term.feed_text()`][Terminal.feed_text].
 
 ~~~python
@@ -121,20 +121,20 @@ because `界` spans two columns.
 Save the test as `test_screen.py`. Run `pytest test_screen.py --snapshot-update`
 once to save the expected screen. On later runs, `pytest test_screen.py`
 compares the screen with [`vt_snapshot`][vt_snapshot].
-See [resize retention](https://libvt.git-pull.com/topics/packed-cells/) and [snapshot scrubbers](https://libvt.git-pull.com/topics/visual-snapshots/).
+See [resize retention](https://libvt.org/topics/packed-cells/) and [snapshot scrubbers](https://libvt.org/topics/visual-snapshots/).
 
 ## Replay a failed test
 
-Run [`pytest --vt-replay-dir=failures`](https://libvt.git-pull.com/topics/failure-replay/),
+Run [`pytest --vt-replay-dir=failures`](https://libvt.org/topics/failure-replay/),
 then inspect the `.vtr` file with [`python -m libvt replay FILE`][cli].
 Keep recordings private — they may contain raw terminal output.
 
 ## More examples and guides
 
-- [Interactive walkthrough](https://libvt.git-pull.com/) · [Example gallery](https://libvt.git-pull.com/examples/)
-- [curses, readline, and fzf tests](https://libvt.git-pull.com/topics/full-screen-programs/) · [pytest, asyncio, and tmux fixtures](https://libvt.git-pull.com/topics/integrations/)
-- [Guides](https://libvt.git-pull.com/topics/) · [API reference](https://libvt.git-pull.com/api/) · [Glossary](https://libvt.git-pull.com/topics/glossary/) · [Supported escape codes](https://libvt.git-pull.com/project/conformance/)
-- [Changelog](https://libvt.git-pull.com/history/) · [Migration notes](https://libvt.git-pull.com/migration/)
+- [Interactive walkthrough](https://libvt.org/) · [Example gallery](https://libvt.org/examples/)
+- [curses, readline, and fzf tests](https://libvt.org/topics/full-screen-programs/) · [pytest, asyncio, and tmux fixtures](https://libvt.org/topics/integrations/)
+- [Guides](https://libvt.org/topics/) · [API reference](https://libvt.org/api/) · [Glossary](https://libvt.org/topics/glossary/) · [Supported escape codes](https://libvt.org/project/conformance/)
+- [Changelog](https://libvt.org/history/) · [Migration notes](https://libvt.org/migration/)
 
 ## Contributing
 
@@ -143,30 +143,30 @@ and [shared wire fixture](https://github.com/libvt/libvt-python/blob/v0.0.1a14/t
 Build docs with `python -m sphinx -W -b html docs docs/_build/html`
 and serve with `python -m http.server --directory docs/_build/html`.
 
-[Terminal]: https://libvt.git-pull.com/api/terminal/terminal/
-[Terminal.feed]: https://libvt.git-pull.com/api/terminal/terminal/feed-bytes-and-read-replies/#libvt.terminal.Terminal.feed
-[Terminal.feed_text]: https://libvt.git-pull.com/api/terminal/terminal/feed-bytes-and-read-replies/#libvt.terminal.Terminal.feed_text
-[Terminal.frame]: https://libvt.git-pull.com/api/terminal/terminal/observe-published-and-working-cells/#libvt.terminal.Terminal.frame
-[Frame.text]: https://libvt.git-pull.com/api/frames/region/#libvt.frame.Region.text
-[Frame.lines]: https://libvt.git-pull.com/api/frames/frame/#libvt.frame.Frame.lines
-[Frame.index]: https://libvt.git-pull.com/api/frames/region/#libvt.frame.Region.__getitem__
-[Cell.width]: https://libvt.git-pull.com/api/frames/cell/#libvt.frame.Cell.width
-[render]: https://libvt.git-pull.com/api/terminal/render/
-[strip]: https://libvt.git-pull.com/api/terminal/strip/
-[cli]: https://libvt.git-pull.com/topics/cli/#run-python-m-libvt
-[spawn]: https://libvt.git-pull.com/api/session/spawn/
-[run]: https://libvt.git-pull.com/api/session/run/
-[Process.send_line]: https://libvt.git-pull.com/api/session/process/send-input/#libvt.session.Process.send_line
-[Process.send_key]: https://libvt.git-pull.com/api/session/process/send-input/#libvt.session.Process.send_key
-[Process.wait_exit]: https://libvt.git-pull.com/api/session/process/manage-the-native-child/#libvt.session.Process.wait_exit
-[Session.wait_for]: https://libvt.git-pull.com/api/session/session/#libvt.session.Session.wait_for
-[Session.observe]: https://libvt.git-pull.com/api/session/session/#libvt.session.Session.observe
-[vt_spawn]: https://libvt.git-pull.com/api/pytest-plugin/vt-spawn/
-[vt_factory]: https://libvt.git-pull.com/api/pytest-plugin/vt-factory/
-[vt_snapshot]: https://libvt.git-pull.com/api/syrupy/vt-snapshot/
-[assert_screen]: https://libvt.git-pull.com/api/testing/assert-screen/
-[assert_box]: https://libvt.git-pull.com/api/testing/assert-box/
-[tmux]: https://libvt.git-pull.com/api/tmux/
-[aio.spawn]: https://libvt.git-pull.com/api/aio/spawn/
-[aio.attach]: https://libvt.git-pull.com/api/aio/attach/
-[aio.open_pty]: https://libvt.git-pull.com/api/aio/open-pty/
+[Terminal]: https://libvt.org/api/terminal/terminal/
+[Terminal.feed]: https://libvt.org/api/terminal/terminal/feed-bytes-and-read-replies/#libvt.terminal.Terminal.feed
+[Terminal.feed_text]: https://libvt.org/api/terminal/terminal/feed-bytes-and-read-replies/#libvt.terminal.Terminal.feed_text
+[Terminal.frame]: https://libvt.org/api/terminal/terminal/observe-published-and-working-cells/#libvt.terminal.Terminal.frame
+[Frame.text]: https://libvt.org/api/frames/region/#libvt.frame.Region.text
+[Frame.lines]: https://libvt.org/api/frames/frame/#libvt.frame.Frame.lines
+[Frame.index]: https://libvt.org/api/frames/region/#libvt.frame.Region.__getitem__
+[Cell.width]: https://libvt.org/api/frames/cell/#libvt.frame.Cell.width
+[render]: https://libvt.org/api/terminal/render/
+[strip]: https://libvt.org/api/terminal/strip/
+[cli]: https://libvt.org/topics/cli/#run-python-m-libvt
+[spawn]: https://libvt.org/api/session/spawn/
+[run]: https://libvt.org/api/session/run/
+[Process.send_line]: https://libvt.org/api/session/process/send-input/#libvt.session.Process.send_line
+[Process.send_key]: https://libvt.org/api/session/process/send-input/#libvt.session.Process.send_key
+[Process.wait_exit]: https://libvt.org/api/session/process/manage-the-native-child/#libvt.session.Process.wait_exit
+[Session.wait_for]: https://libvt.org/api/session/session/#libvt.session.Session.wait_for
+[Session.observe]: https://libvt.org/api/session/session/#libvt.session.Session.observe
+[vt_spawn]: https://libvt.org/api/pytest-plugin/vt-spawn/
+[vt_factory]: https://libvt.org/api/pytest-plugin/vt-factory/
+[vt_snapshot]: https://libvt.org/api/syrupy/vt-snapshot/
+[assert_screen]: https://libvt.org/api/testing/assert-screen/
+[assert_box]: https://libvt.org/api/testing/assert-box/
+[tmux]: https://libvt.org/api/tmux/
+[aio.spawn]: https://libvt.org/api/aio/spawn/
+[aio.attach]: https://libvt.org/api/aio/attach/
+[aio.open_pty]: https://libvt.org/api/aio/open-pty/

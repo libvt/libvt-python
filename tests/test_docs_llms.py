@@ -124,12 +124,12 @@ def test_html_to_markdown_handles_code_langs_unclosed_tags_and_dirhtml_links() -
     full_md = html_to_markdown(
         sample,
         page_uri="guides/intro/",
-        base_url="https://libvt.git-pull.com/",
+        base_url="https://libvt.org/",
     )
-    assert "[session](https://libvt.git-pull.com/api/session/#run)" in full_md
-    assert "[local](https://libvt.git-pull.com/guides/intro/#local)" in full_md
+    assert "[session](https://libvt.org/api/session/#run)" in full_md
+    assert "[local](https://libvt.org/guides/intro/#local)" in full_md
     stripped = _strip_matching_h1(full_md, "Guide")
-    assert "1. [Docs](https://libvt.git-pull.com/guides/)" in stripped
+    assert "1. [Docs](https://libvt.org/guides/)" in stripped
     assert "# Guide" not in stripped
 
     eof_unclosed = html_to_markdown("<article><p><b>bold at eof")

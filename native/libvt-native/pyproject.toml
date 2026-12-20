@@ -22,7 +22,7 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://libvt.git-pull.com"
+Homepage = "https://libvt.org"
 Repository = "https://github.com/libvt/libvt-python"
 
 # A zero-dependency backend: it compiles the engine with the compiler on PATH and

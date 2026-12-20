@@ -28,7 +28,7 @@ events: list[Event] = []
 term = libvt.Terminal(rows=3, cols=32, on_event=events.append)
 wire = (
     b"\x1b]2;deploy\x07\x07"
-    b"\x1b]8;;https://libvt.git-pull.com\x07"
+    b"\x1b]8;;https://libvt.org\x07"
     b"libvt docs\x1b]8;;\x07 ready"
 )
 term.feed(wire)

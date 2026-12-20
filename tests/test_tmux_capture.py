@@ -779,7 +779,7 @@ def test_composed_window_matches_the_attached_client(
         "10",
         "printf '\\033[1;38;5;208mTOP-L\\033[0m 日本語\\r\\n"
         "wrap_long_alpha_beta_gamma\\r\\n"
-        "界\\033]8;id=lnk1;https://libvt.git-pull.com\\033\\\\"
+        "界\\033]8;id=lnk1;https://libvt.org\\033\\\\"
         "DOCS\\033]8;;\\033\\\\ P0_OK'; sleep 60",
     )
     live_tmux("set-option", "-g", "status", "off")
@@ -836,7 +836,7 @@ def test_composed_window_matches_the_attached_client(
             i for i, line in enumerate(picture.lines) if line.startswith("界DOCS")
         )
         link = picture[row, 2].hyperlink
-        assert link is not None and link.uri == "https://libvt.git-pull.com"
+        assert link is not None and link.uri == "https://libvt.org"
         if tmux.parse_version(version) >= (3, 4):
             assert link.id == "lnk1"
         assert not picture.grid[0].wrapped

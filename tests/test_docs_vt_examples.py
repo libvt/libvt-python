@@ -219,8 +219,8 @@ def test_render_recipe_and_frontpage_modes_and_html_context() -> None:
         SimpleNamespace(
             builder=_FakeBuilder(),
             config=SimpleNamespace(
-                ogp_site_url="https://libvt.git-pull.com/",
-                site_url="https://libvt.git-pull.com/",
+                ogp_site_url="https://libvt.org/",
+                site_url="https://libvt.org/",
                 html_theme_options={
                     "source_repository": "https://github.com/libvt/libvt-python",
                     "source_branch": "master",
