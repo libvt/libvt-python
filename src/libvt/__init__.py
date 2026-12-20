@@ -23,7 +23,7 @@ if t.TYPE_CHECKING:
     from .style import Style
     from .terminal import Terminal, render, strip
 
-__version__ = "0.0.1a14"
+__version__ = "0.0.1a15"
 
 _exports = {
     "Frame": "frame",

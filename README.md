@@ -139,7 +139,7 @@ Keep recordings private — they may contain raw terminal output.
 ## Contributing
 
 See the [project constitution](https://github.com/libvt/libvt-python/blob/master/CONSTITUTION.md)
-and [shared wire fixture](https://github.com/libvt/libvt-python/blob/v0.0.1a14/tests/styled-wide-cursor-reply-v1.json).
+and [shared wire fixture](https://github.com/libvt/libvt-python/blob/v0.0.1a15/tests/styled-wide-cursor-reply-v1.json).
 Build docs with `python -m sphinx -W -b html docs docs/_build/html`
 and serve with `python -m http.server --directory docs/_build/html`.
 
