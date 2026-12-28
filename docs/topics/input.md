@@ -64,6 +64,27 @@ modifiers or pixel position can produce another report. Mode 1003 reports
 all motion. For an independent connection, use
 {py:class}`~libvt.input.MouseTracker` and reset it when the connection changes.
 
+## Send a mouse click
+
+Pass a single `Mouse("click", (row, col), "left")` to
+{py:meth}`~libvt.session.Process.send_event`. The session encodes the press
+and release with the same live modes and queues them together. Use separate
+`press` and `release` events to hold a button across other input.
+
+```{doctest}
+>>> from libvt import Terminal
+>>> from libvt.input import Mouse
+>>> term = Terminal()
+>>> term.feed(b"\x1b[?1000;1006h")
+>>> term.encode(Mouse("click", (2, 10), "left"))
+b'\x1b[<0;11;3M\x1b[<0;11;3m'
+```
+
+Choose `left`, `middle` or `right` (button numbers 0, 1 or 2). A missing
+button or a wheel button raises `ValueError` even when tracking is off.
+A valid click sends no bytes with tracking off. X10 tracking sends only
+the press.
+
 ## Paste more than one line
 
 Without bracketed paste, a line break can submit a command. The encoder

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import typing as t
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .errors import UnsafePasteError, UnsupportedFeature
 from .frame import CellPixels, PixelPosition, Position
@@ -13,7 +13,9 @@ type KeyAction = t.Literal["press", "repeat", "release"]
 type KeyModifier = t.Literal[
     "shift", "alt", "ctrl", "super", "hyper", "meta", "capslock", "numlock"
 ]
-type MouseAction = t.Literal["press", "release", "move", "motion", "drag", "wheel"]
+type MouseAction = t.Literal[
+    "press", "release", "click", "move", "motion", "drag", "wheel"
+]
 type MouseButton = t.Literal["left", "middle", "right", "wheel_up", "wheel_down"]
 
 
@@ -204,7 +206,7 @@ class MouseTracker:
     def _next(
         self, event: Mouse, state: InputState
     ) -> tuple[Mouse | None, _Drag | None]:
-        if not state.mouse_tracking or event.action == "release":
+        if not state.mouse_tracking or event.action in ("release", "click"):
             return event, None
         row, col = event.position
         button = _button(event)
@@ -502,6 +504,13 @@ def encode(
     if isinstance(event, Key):
         return _key(event, state, encoding)
     if isinstance(event, Mouse):
+        if event.action == "click":
+            if _button(event) not in (0, 1, 2):
+                msg = "click requires a left, middle or right button"
+                raise ValueError(msg)
+            return _mouse(replace(event, action="press"), state, cell_pixels) + _mouse(
+                replace(event, action="release"), state, cell_pixels
+            )
         return _mouse(event, state, cell_pixels)
     if isinstance(event, Paste):
         return paste_text(event, state.bracketed_paste, encoding)

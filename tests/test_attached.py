@@ -421,7 +421,9 @@ def test_posix_and_windows_visual_masks_retain_original_wire() -> None:
     assert r.replay().frame.lines == ("/tmp/a/x", "C:\\work\\a\\x")
 
 
-def test_live_drag_filter_and_atomic_empty_line() -> None:
+def test_live_drag_filter_and_atomic_empty_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Writer admission owns drag history, text negotiation and whole-line packets."""
     from libvt.frame import CellPixels
     from libvt.input import Mouse
@@ -466,6 +468,19 @@ def test_live_drag_filter_and_atomic_empty_line() -> None:
                 b"\x1b[0;;120u\x1b[13u",
                 b"\x1b[0;;27700:233u",
             ]
+            click = Mouse("click", (1, 2), "left", frozenset({"shift"}))
+            with monkeypatch.context() as limits:
+                limits.setattr(s._stream, "_input_limit", 10)
+                with pytest.raises(ValueError, match="exceeds byte limit"):
+                    await s.send_event(click)
+            await s.send_event(shifted)
+            await s.send_event(click)
+            await s.send_event(shifted)
+            await s.drain(timeout=2)
+            assert writer.chunks[5:] == [
+                b"\x1b[<4;3;2M\x1b[<4;3;2m",
+                b"\x1b[<36;3;2M",
+            ]
             reader.feed_data(b"\x1b[?1016hNEXT")
             await s.wait_for("NEXT", timeout=2)
             for _ in range(2):
@@ -476,7 +491,7 @@ def test_live_drag_filter_and_atomic_empty_line() -> None:
     asyncio.run(check())
 
 
-def test_cancelled_drag_leaves_next_motion_and_input_order_intact() -> None:
+def test_cancelled_mouse_input_leaves_next_motion_and_input_order_intact() -> None:
     """A stalled writer may change modes and cancel earlier work before admission."""
     from libvt.input import Mouse
 
@@ -506,12 +521,13 @@ def test_cancelled_drag_leaves_next_motion_and_input_order_intact() -> None:
             await stream.send(bytes(8_388_608))
             await asyncio.wait_for(entered.wait(), 2)
             move = Mouse("move", (0, 1), "left")
-            abandoned = asyncio.create_task(stream.send_event(move))
-            await asyncio.sleep(0)
-            assert not abandoned.done()
-            abandoned.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await abandoned
+            for event in (move, Mouse("click", (0, 1), "left")):
+                abandoned = asyncio.create_task(stream.send_event(event))
+                await asyncio.sleep(0)
+                assert not abandoned.done()
+                abandoned.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await abandoned
             first = asyncio.create_task(stream.send_text("é"))
             second = asyncio.create_task(stream.send_event(move))
             await asyncio.sleep(0)

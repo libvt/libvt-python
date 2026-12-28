@@ -211,3 +211,29 @@ def test_pointer_filter_and_paste_preflight() -> None:
     assert is_safe_paste("A\r\nB") and not is_safe_paste("A\r\nB", bracketed=False)
     for code in (*range(9), 11, 12, *range(14, 32), *range(127, 160)):
         assert not is_safe_paste("a" + chr(code) + "b")
+
+
+def test_logical_click_uses_live_mouse_modes() -> None:
+    """One click encodes the reports allowed by the same live mouse mode."""
+    term = vt.Terminal()
+    click = Mouse("click", (2, 10), "left")
+    assert term.encode(click) == b""
+    with pytest.raises(ValueError, match="button"):
+        term.encode(Mouse("click", (2, 10)))
+    term.feed(b"\x1b[?9h")
+    assert term.encode(click) == b"\x1b[M +#"
+    term.feed(b"\x1b[?1000h")
+    assert term.encode(click) == b"\x1b[M +#\x1b[M#+#"
+    term.feed(b"\x1b[?1006h")
+    assert term.encode(click) == b"\x1b[<0;11;3M\x1b[<0;11;3m"
+    published = term.frame
+    term.feed(b"\x1b[?2026h\x1b[?1000l")
+    assert term.frame is published
+    assert term.encode(click) == b""
+    term.feed(b"\x1b[?1002;1016h")
+    with pytest.raises(UnsupportedFeature, match="geometry"):
+        term.encode(click)
+    pixel = Mouse("click", (2, 10), "right", frozenset({"ctrl"}), (84, 40))
+    assert term.encode(pixel) == b"\x1b[<18;84;40M\x1b[<18;84;40m"
+    with pytest.raises(ValueError, match="button"):
+        term.encode(Mouse("click", (2, 10), "wheel_up"))
