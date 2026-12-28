@@ -1245,25 +1245,28 @@ static PyObject *feed_with(EngineObject *self, PyObject *data, int seal) {
 static PyObject *engine_feed(EngineObject *self, PyObject *data) { return feed_with(self, data, 1); }
 static PyObject *engine_apply(EngineObject *self, PyObject *data) { return feed_with(self, data, 0); }
 
-static PyObject *engine_seal(EngineObject *self, PyObject *Py_UNUSED(ignored)) {
+static PyObject *seal_with(EngineObject *self, int force, int end_read) {
     if (!need_engine(self))
         return NULL;
     ENGINE_LOCK(self);
-    const int sealed = vtp_seal(self->engine);
-    self->busy = 0; /* a seal ends the read */
+    const int sealed = force ? vtp_seal_force(self->engine) : vtp_seal(self->engine);
+    if (end_read)
+        self->busy = 0;
     ENGINE_UNLOCK(self);
     return PyBool_FromLong(sealed);
 }
 
-/* Seal now even when nothing changed: the commit of a synchronized update. */
+static PyObject *engine_seal(EngineObject *self, PyObject *Py_UNUSED(ignored)) {
+    return seal_with(self, 0, 1);
+}
+
 static PyObject *engine_seal_force(EngineObject *self, PyObject *Py_UNUSED(ignored)) {
-    if (!need_engine(self))
-        return NULL;
-    ENGINE_LOCK(self);
-    const int sealed = vtp_seal_force(self->engine);
-    self->busy = 0;
-    ENGINE_UNLOCK(self);
-    return PyBool_FromLong(sealed);
+    return seal_with(self, 1, 1);
+}
+
+/* A synchronized update publishes inside a read. Keep the gate until the last byte. */
+static PyObject *engine_seal_sync(EngineObject *self, PyObject *force) {
+    return seal_with(self, force == Py_True, 0);
 }
 
 /* Hold or release publication (synchronized output). */
@@ -2124,6 +2127,7 @@ static PyMethodDef engine_methods[] = {
     {"seal", (PyCFunction)engine_seal, METH_NOARGS, NULL},
     {"leave", (PyCFunction)engine_leave, METH_NOARGS, NULL},
     {"seal_force", (PyCFunction)engine_seal_force, METH_NOARGS, NULL},
+    {"seal_sync", (PyCFunction)engine_seal_sync, METH_O, NULL},
     {"hold", (PyCFunction)engine_hold, METH_O, NULL},
     {"modes", (PyCFunction)engine_modes, METH_VARARGS, NULL},
     {"claim", (PyCFunction)engine_claim, METH_VARARGS, NULL},

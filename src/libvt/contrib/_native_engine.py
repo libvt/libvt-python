@@ -220,7 +220,7 @@ class _Engine(t.Protocol):
     def feed(self, data: abc.Buffer, /) -> int: ...
     def apply(self, data: abc.Buffer, /) -> int: ...
     def seal(self) -> bool: ...
-    def seal_force(self) -> bool: ...
+    def seal_sync(self, force: bool, /) -> bool: ...
     def hold(self, hold: object, /) -> None: ...
     def modes(self, own: abc.Buffer, own_sync: bool, /) -> None: ...
     def leave(self) -> None: ...
@@ -1089,7 +1089,8 @@ class NativeBinding:
         committing = False
         if n == 2026:
             if enabled and not d["_hold"]:
-                term._commit_input()  # Terminal._publish() before the hold starts
+                d["_dirty"] = False
+                self._seal_sync(term, eng, force=False)
             self.catch_up(term)
             if enabled and not d["_hold"]:
                 d["_token_serial"] += 1
@@ -1120,17 +1121,15 @@ class NativeBinding:
         if n == 2026:
             eng.hold(d["_hold"] is not None)
         if committing:
-            # Terminal._end_hold: the commit publishes even when nothing changed.
-            if term._listeners:
-                with d["_pubs"].lock:
-                    eng.seal_force()
-                    self._native_deliver(term)
-            else:
-                eng.seal_force()
-                if term._listeners:
-                    with d["_pubs"].lock:
-                        self._native_deliver(term)
+            self._seal_sync(term, eng, force=True)
         self.tokens += 1
+
+    def _seal_sync(self, term: Terminal, eng: _Engine, *, force: bool) -> None:
+        """Publish inside a read without letting a restore take its remaining bytes."""
+        with term.__dict__["_pubs"].lock:
+            eng.seal_sync(force)
+            if term._listeners:
+                self._native_deliver(term)
 
     def handback(self, term: Terminal, raw: bytes, left: int) -> None:
         """Adopt the engine state, then let Python parse the bytes it did not own."""
@@ -1390,7 +1389,8 @@ class NativeBinding:
             if term._fixed_mode_status(10000 + ansi) is None:
                 bit = _OWN_ANSI + ansi
                 own[bit >> 3] |= 1 << (bit & 7)
-        sync = term._fixed_mode_status(2026) is None
+        # Older standalone shims release the read gate at every publication.
+        sync = term._fixed_mode_status(2026) is None and hasattr(engine, "seal_sync")
         engine.modes(bytes(own), sync)
         engine.hold(bool(term._hold))
         engine.set_link(term._link)

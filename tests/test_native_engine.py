@@ -1486,6 +1486,42 @@ def test_restore_while_checking_the_feed_boundary(
     assert term.frame.lines[0] == "onetwo"
 
 
+@pytest.mark.parametrize("boundary", [BEGIN, END])
+def test_restore_waits_for_the_bytes_after_a_sync_boundary(
+    monkeypatch: pytest.MonkeyPatch, boundary: bytes
+) -> None:
+    """Publishing a synchronized update can leave bytes in the same read."""
+    from libvt.contrib import _native_engine, accelerator
+
+    pure, term, binding = pair_with("cow")
+    prefix = b"one" + (BEGIN if boundary == END else b"")
+    for target in (pure, term):
+        target.feed(prefix)
+    apply_mode = binding._mode_token
+    handles_sync = hasattr(term._eng, "seal_sync")
+    monkeypatch.setattr(_native_engine, "_CLAIM_SECONDS", 0.0)
+
+    def restore_after_mode(
+        owner: vt.Terminal, engine: _native_engine._Engine, mode: int, enabled: bool
+    ) -> None:
+        apply_mode(owner, engine, mode, enabled)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            restore = pool.submit(accelerator.select, owner, None)
+            with pytest.raises(RuntimeError, match="restore timed out"):
+                restore.result(timeout=5)
+
+    monkeypatch.setattr(binding, "_mode_token", restore_after_mode)
+    for target in (pure, term):
+        target.feed(boundary + b"two")
+    if handles_sync:
+        assert binding.counters()["bytes_applied"] == len(prefix) + len(boundary) + 3
+    accelerator.select(term, None)
+    for target in (pure, term):
+        target.feed(END)
+    assert term.frame.lines[0] == "onetwo"
+    same(pure, term)
+
+
 @pytest.mark.parametrize("strategy", ["cow", "copy"])
 def test_a_restore_on_another_thread_waits_for_the_read_in_flight(
     strategy: str,

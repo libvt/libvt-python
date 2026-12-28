@@ -44,6 +44,11 @@ bytes applied and handed back, and attaches. Neither loads the engine.
 {py:func}`~libvt.contrib.accelerator.select` still overrides the choice for one
 terminal, and `select(term, None)` keeps that terminal on pure Python.
 
+A second thread can call `select(term, None)` while a read is in progress.
+If the engine has started the read, the switch waits for it to finish, even
+when the read publishes a synchronized update partway through. With older
+standalone engines, Python handles the synchronized update boundaries.
+
 The engine hands a sequence it does not own back at its exact byte. Python
 parses that sequence, and the engine takes the read up again where Python
 stopped, so the rest of the read is still applied natively. A read that starts
