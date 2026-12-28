@@ -1260,22 +1260,33 @@ def test_interactive_and_passive_query_policy_matrix_and_reply_bounds() -> None:
     assert bounded.take_replies() == b"\x1b[1;1R\x1b[1;1R"
 
 
+def test_xterm_omits_unsupported_rectangular_editing_from_device_attributes() -> None:
+    """DA1 parameter 28 would invite the guest to modify a rectangular area."""
+    term = vt.Terminal(config=vt.Config(profile=vt.profiles.XTERM))
+    term.feed(b"\x1b[c")
+    assert term.take_replies() == b"\x1b[?64;1;2;4;6;9;15;16;17;18;21;22c"
+
+
 @pytest.mark.parametrize("split", [False, True])
 def test_rectangles_leave_window_requests_and_saved_titles_alone(split: bool) -> None:
     """Only plain CSI t operates on the window and title stack."""
     seen: list[events.Event] = []
-    term = vt.Terminal(rows=24, cols=80, on_event=seen.append)
+    config = vt.Config(policy=vt.Policy(allow_title_report=True))
+    term = vt.Terminal(rows=24, cols=80, config=config, on_event=seen.append)
     term.feed(b"\x1b]2;saved\x07\x1b[22;2t\x1b]2;live\x07")
-    raw = b"\x1b[8;1;8;3;7$t\x1b[18;1;18;3;7$t\x1b[23;2;23;3;7$t\x1b[?18t"
+    raw = (
+        b"\x1b[8;1;8;3;7$t\x1b[18;1;18;3;7$t"
+        b"\x1b[21;1;21;3;7$t\x1b[23;2;23;3;7$t\x1b[?18t"
+    )
     step = 1 if split else len(raw)
     for start in range(0, len(raw), step):
         term.feed(raw[start : start + step])
     assert term.frame.title == "live"
     assert not term.take_replies()
     assert not any(isinstance(e, events.WindowResizeRequested) for e in seen)
-    term.feed(b"\x1b[23;2t\x1b[18t\x1b[8;40;100t")
+    term.feed(b"\x1b[23;2t\x1b[18t\x1b[21t\x1b[8;40;100t")
     assert term.frame.title == "saved"
-    assert term.take_replies() == b"\x1b[8;24;80t"
+    assert term.take_replies() == b"\x1b[8;24;80t\x1b]lsaved\x1b\\"
     assert [
         tuple(e.size) for e in seen if isinstance(e, events.WindowResizeRequested)
     ] == [(40, 100)]

@@ -19,6 +19,10 @@ Linux-console presets. {py:func}`~libvt.contrib.tmux.profile` describes a
 versioned inner tmux pane. Selecting that profile for emulation leaves the
 outer native transport under the session's control.
 
+The xterm preset omits rectangular editing (parameter 28) from its primary
+device attributes. libvt ignores `CSI … $ t` (reverse attributes in a
+rectangle) by default. Only plain `CSI … t` can request a window operation.
+
 ## Choose a specific behavior
 
 {py:class}`~libvt.config.ScreenBehavior` controls reflow, clearing and wide-cell
