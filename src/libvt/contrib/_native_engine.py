@@ -698,9 +698,12 @@ class NativeBinding:
             self._detach(term)
             return 0, tried
         want = own_sync and sync
-        if d.get("_native_engine_sync", sync) != want:
-            eng.modes(own, want)
-        d["_native_engine_sync"] = want
+        if d.get("_native_engine_sync") != want:
+            with d["_pubs"].lock:
+                if d["_eng"] is not eng:  # A restore adopted it before the mode change.
+                    return 0, tried
+                eng.modes(own, want)
+                d["_native_engine_sync"] = want
         try:
             consumed, left = self._run(term, raw, seal=False)
         except BaseException:
@@ -1423,6 +1426,7 @@ class NativeBinding:
             d["_eng"] = engine
             d["_native_own"] = bytes(own)
             d["_native_sync"] = sync
+            d["_native_engine_sync"] = sync
             d["_native_hist"] = hist_rows > 0
             if not inactive_same:
                 d["_native_inactive"] = retained

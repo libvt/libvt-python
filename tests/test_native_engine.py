@@ -1418,6 +1418,33 @@ def test_a_full_style_table_rolls_over_without_changing_any_frame(
     assert counters["live_bytes"] - live0 < 4_000_000
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_restore_immediately_after_attach(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A restore can adopt the engine before its first read configures modes."""
+    from libvt.contrib import accelerator
+
+    _, term, binding = pair_with("cow")
+    attach = binding._attach
+
+    def attach_then_restore(owner: vt.Terminal) -> bool:
+        assert attach(owner)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(accelerator.select, owner, None).result(timeout=5)
+        return True
+
+    monkeypatch.setattr(binding, "_attach", attach_then_restore)
+    if partial:
+        assert term.feed_until(b"!one", offset=1).offset == 4
+    else:
+        term.feed(b"one")
+    assert term._native is None
+    assert "_native_engine_sync" not in vars(term)
+    assert term._parser.offset == 3
+    assert term.frame.lines[0] == "one"
+
+
 def _restore_before_apply(
     monkeypatch: pytest.MonkeyPatch, binding: NativeBinding
 ) -> None:
