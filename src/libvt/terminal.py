@@ -70,6 +70,7 @@ from .host import ReportedDirectory, _shell_bytes, reported
 from .input import InputEvent, InputState, encode
 from .modes import _ANSI_INSERT, _ANSI_NEWLINE, _WIRE_MODES, DecMode, ModeSet
 from .observation import Observer, Publications, View
+from .recorder import _passive_recorder
 from .status import ProgramStatus, StatusState, _report
 from .style import Hyperlink, Style, sgr, wire
 from .unicode import width as glyph_width
@@ -647,7 +648,7 @@ class Terminal:
 
     def _native_blocker(self) -> str | None:
         """Identify terminal state that requires Python dispatch or publication."""
-        if self._recorders or self._raw_recorder is not None:
+        if self._recorders or not _passive_recorder(self._raw_recorder):
             return "recorder attached"
         if self._on_event is not None:
             return "event handler attached"
@@ -703,8 +704,11 @@ class Terminal:
             binding = state.get("_native_binding")
             parser = state.get("_nparser")
             if state["_on_event"] is not None or state["_raw_recorder"] is not None:
-                # A handler or sink set on a live terminal sees every later byte.
-                self._quiesce_native()
+                # Record once in _begin_feed, before any native retry after a restore.
+                if state["_on_event"] is not None or not _passive_recorder(
+                    self._raw_recorder
+                ):
+                    self._quiesce_native()
             elif binding is not None and parser is not None:
                 raw = wire_bytes(data)
                 try:

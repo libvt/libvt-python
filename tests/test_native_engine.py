@@ -25,7 +25,9 @@ from libvt.config import Policy
 from libvt.errors import ObservationGap
 from libvt.frame import Position
 from libvt.observation import Observer, frame_bytes
+from libvt.recorder import FlightRecorder
 from libvt.style import Style
+from libvt.terminal import Boundary
 from tests.implementation_contract import (
     NO_ENGINE,
     engine_library,
@@ -2843,3 +2845,96 @@ def test_unhashable_terminal_subclass_skips_cooldown_cleanly() -> None:
     term.feed(b"subclass\r\nok")
     assert term.frame.lines[:2] == ("subclass", "ok")
     assert binding.counters()["refusals"]["terminal or grid subclass"] >= 1
+
+
+def test_default_fixture_records_native_input_once(
+    vt_terminal: vt.Terminal,
+    vt_recorder: FlightRecorder,
+    pytestconfig: pytest.Config,
+) -> None:
+    """Keep the raw tail across attachment, later reads and a partial step."""
+    from libvt.contrib import accelerator
+
+    assert LIBRARY is not None
+    accelerator.select(vt_terminal, LIBRARY, mode="engine")
+    binding = served(vt_terminal)
+    vt_terminal.feed(b"one")
+    vt_terminal.feed(b"two")
+    step = vt_terminal.feed_until(
+        b"!three" + BEGIN + b"held", offset=1, stop=Boundary.SYNC_START
+    )
+    assert step.offset == 6 + len(BEGIN)
+    assert vt_recorder.tail() == b"onetwothree" + BEGIN
+    assert vt_recorder.total_bytes == 11 + len(BEGIN)
+    expected = 0 if pytestconfig.getoption("--vt-replay-dir") else 11
+    assert binding.counters()["bytes_applied"] == expected
+
+
+@pytest.mark.parametrize("kind", ["subclass", "instance", "class"])
+def test_custom_flight_recorder_stays_in_python(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """A customized recorder can run user code and must keep Python dispatch."""
+    from libvt.contrib import accelerator
+
+    class Custom(FlightRecorder):
+        pass
+
+    recorder = Custom() if kind == "subclass" else FlightRecorder()
+    term = vt.Terminal(recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY, mode="engine")
+    term.feed(b"start")
+    binding = served(term)
+    expected = 0 if kind == "subclass" else 5
+    assert binding.counters()["bytes_applied"] == expected
+    original = recorder.on_feed
+
+    def record(data: memoryview) -> None:
+        assert term._eng is None
+        original(data)
+
+    if kind == "instance":
+        monkeypatch.setattr(recorder, "on_feed", record)
+    elif kind == "class":
+        monkeypatch.setattr(FlightRecorder, "on_feed", staticmethod(record))
+    term.feed(b"first")
+    term.feed_until(b"next")
+    assert recorder.tail() == b"startfirstnext"
+    assert binding.counters()["bytes_applied"] == expected
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_restore_before_native_apply_keeps_one_raw_read(
+    monkeypatch: pytest.MonkeyPatch,
+    partial: bool,
+) -> None:
+    """Restore Python between prefix selection and applying a recorded read."""
+    from libvt.contrib import accelerator
+
+    recorder = FlightRecorder()
+    term = vt.Terminal(recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY, mode="engine")
+    term.feed(b"before")
+    binding = served(term)
+    assert binding.counters()["bytes_applied"] == 6
+    _restore_before_apply(monkeypatch, binding)
+    expected = b"beforeafter"
+    with term.observe() as seen:
+        if partial:
+            step = term.feed_until(
+                b"!after" + BEGIN + b"suffix", offset=1, stop=Boundary.SYNC_START
+            )
+            assert step.offset == 6 + len(BEGIN)
+            expected += BEGIN
+        else:
+            term.feed(b"after")
+        assert (
+            seen.wait_for_appearance("beforeafter", timeout=0).lines[0] == "beforeafter"
+        )
+    assert term._native is None
+    assert term.frame.lines[0] == "beforeafter"
+    assert recorder.total_bytes == len(expected)
+    assert recorder.tail() == expected

@@ -51,6 +51,7 @@ from ..grid import Grid, _same_origins, _same_row_objects
 from ..modes import ModeSet
 from ..observation import frame_bytes
 from ..parser import Print, _AbortedOsc
+from ..recorder import _passive_recorder
 from ..style import RGB, AnsiColor, Hyperlink, Indexed, Style, UnderlineStyle
 from ..terminal import Boundary, HoldToken, Terminal, _hyperlink
 
@@ -693,7 +694,7 @@ class NativeBinding:
         sync = d.get("_native_sync")
         if eng is None or own is None or sync is None:  # a restore adopted it
             return 0, tried
-        if d["_on_event"] is not None or d["_raw_recorder"] is not None:
+        if d["_on_event"] is not None or not _passive_recorder(d["_raw_recorder"]):
             # A handler or sink set on a live terminal sees every later byte.
             self._detach(term)
             return 0, tried
