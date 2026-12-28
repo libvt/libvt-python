@@ -819,10 +819,13 @@ class NativeBinding:
             # Under a hold _publish returns early, and every action since the hold began
             # (or since the engine attached to one) has set the flag. Bytes the engine
             # keeps as the start of an unfinished sequence have not dispatched one yet.
-            offset = d["_nparser"].offset - engine.pending_length
-            if offset > d["_native_mark"]:
-                d["_dirty"] = True
-            d["_native_mark"] = offset
+            with d["_pubs"].lock:
+                if d["_eng"] is not engine:  # An empty step can race a restore.
+                    return
+                offset = d["_nparser"].offset - engine.pending_length
+                if offset > d["_native_mark"]:
+                    d["_dirty"] = True
+                d["_native_mark"] = offset
         if term._listeners:
             # Seal and offer under the hub lock, so a reader's catch-up cannot take the
             # publication between them and leave an armed Observer without it.
@@ -945,41 +948,27 @@ class NativeBinding:
 
     def feed(self, term: Terminal, raw: bytes) -> None:
         """Feed one read to an attached terminal and publish it."""
-        d = term.__dict__
-        if d["_listeners"]:
-            # One lock spans the feed and the offer to armed Observers, so a
-            # reader thread's catch-up cannot drain the publication between.
-            with d["_pubs"].lock:
-                self._feed(term, raw)
-        else:
-            self._feed(term, raw)
-
-    def _feed(self, term: Terminal, raw: bytes) -> None:
-        _, left = self._run(term, raw, seal=True)
-        if left == _CLAIMED:  # a restore on another thread owns the engine
-            self._detach(term)
-            term.feed(raw)
-        elif left:
-            self._handback(term, raw, left)
-        elif term._listeners:
-            self._native_deliver(term)
+        # Hold the publication lock until armed observers have the read.
+        # A restore may already have removed the engine's listener list.
+        with term.__dict__["_pubs"].lock:
+            _, left = self._run(term, raw, seal=True)
+            if left == _CLAIMED:
+                self._detach(term)
+                term.feed(raw)
+            elif left:
+                self._handback(term, raw, left)
+            elif term._listeners:
+                self._native_deliver(term)
 
     def finish_feed(self, term: Terminal, raw: bytes, left: int) -> None:
         """Finish a read whose first call did not consume everything."""
         d = term.__dict__
-        if (
-            left == _CLAIMED
-        ):  # a restore on another thread claimed the engine before any byte
-            with d["_pubs"].lock:  # serialized with the adoption, which may be running
-                self._detach(term)
-                d["_parser"].offset -= len(raw)  # Terminal.feed counted the read
+        if left == _CLAIMED:  # No byte was accepted before the restore.
+            self._detach(term)
             term.feed(raw)
             return
         eng = d["_eng"]
         parser = d["_nparser"]
-        parser.offset -= len(
-            raw
-        )  # Terminal.feed counted the read; count what was consumed
         if left < 0:  # stopped at a token: continue from there
             left = ~left
             parser.offset += len(raw) - left
@@ -1008,7 +997,7 @@ class NativeBinding:
         parser = d.get("_nparser")
         if eng is None or parser is None:  # A restore finished before this read.
             return 0, _CLAIMED
-        run = eng.feed if seal else eng.apply
+        run = eng.apply
         total = len(raw)
         pos = 0
         view = raw
@@ -1022,14 +1011,12 @@ class NativeBinding:
             step = len(view) - left
             parser.offset += step
             pos += step
-            if not token:
-                return pos, left
-            self._token(term, eng)
-            if not left:
-                # The read ended on the token, so nothing sealed it yet.
-                if seal:
+            if token:
+                self._token(term, eng)
+            if not token or not left:
+                if seal and not left:
                     eng.seal()
-                return pos, 0
+                return pos, left
             view = memoryview(raw)[pos:total]
 
     def _token(self, term: Terminal, eng: _Engine) -> None:

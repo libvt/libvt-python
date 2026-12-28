@@ -198,29 +198,6 @@ def _parse_rgb(spec: str) -> RGB | None:
     return RGB(red, green, blue)
 
 
-class _Restored:
-    """Stand in for an engine binding once a restore adopted the engine mid-feed.
-
-    A feed that read the engine before the restore finds the instance binding gone;
-    this finishes its read in Python without the feed path guarding every access.
-    """
-
-    @staticmethod
-    def feed(term: Terminal, raw: bytes) -> None:
-        term.feed(raw)
-
-    @staticmethod
-    def finish_feed(term: Terminal, raw: bytes, left: int) -> None:
-        # The engine claimed by the restore applied no byte of this read.
-        with term._pubs.lock:  # the adoption may still be running
-            term._parser.offset -= len(raw)
-        term.feed(raw)
-
-    @staticmethod
-    def deliver(term: Terminal) -> None:
-        """Offer nothing: the adoption already offered every publication."""
-
-
 # State & publication overview:
 # - Primary and alternate Grids track live working state; working_frame() views
 #   them immediately, while self._frame freezes the latest complete publication.
@@ -240,7 +217,6 @@ class Terminal:
     _recorded_clipboard_targets: frozenset[str] = frozenset()
     _native: NativeBinding | None = None
     _resolved: bool = False  # the implementation choice ran, at the first construction
-    _native_binding: NativeBinding | type[_Restored] = _Restored
     _nparser: parser.Parser
     _eng: _Engine | None = None
     _listeners: abc.Collection[object] | bool = ()
@@ -721,10 +697,8 @@ class Terminal:
         """
         engine = self._eng
         if engine is not None:
-            # An optional engine owns the viewport: one call applies and seals the
-            # read. The binding and the parser are read once, before anything can run:
-            # a restore on another thread may adopt the engine at any later point, and
-            # the engine then reports itself claimed instead of applying a byte.
+            # A restore can adopt the viewport before apply. Once apply accepts
+            # a read, the engine keeps it until we count the bytes and seal it.
             state = self.__dict__
             binding = state.get("_native_binding")
             parser = state.get("_nparser")
@@ -737,11 +711,10 @@ class Terminal:
                     if self._listeners:
                         binding.feed(self, raw)
                         return
-                    parser.offset += len(
-                        raw
-                    )  # the whole read; undone when the engine stops short
-                    left = engine.feed(raw)
+                    left = engine.apply(raw)
                     if not left:
+                        parser.offset += len(raw)
+                        engine.seal()
                         if self._listeners:  # an Observer attached while the engine fed
                             binding.deliver(self)
                     else:
