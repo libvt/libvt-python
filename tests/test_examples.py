@@ -321,3 +321,54 @@ while (key := os.read(0, 1)) != b"!":
         wires: list[bytes] = []
         mux.draw(wires.append)
         assert wires == [b""]
+
+
+@pytest.mark.parametrize("color", [31, 32])
+def test_failure_report_preserves_color_and_omits_links(color: int) -> None:
+    """Hidden OSC 8 fields disappear even when visible text wraps at a wide glyph."""
+    term = Terminal(rows=4, cols=12)
+    frames = []
+    for side, digits, ink in (("old", "1234", 31), ("new", "9876", color)):
+        term.feed(
+            (
+                f"\x1b[H\x1b[2J\x1b]2;{side}title\x07"
+                f"\x1b]8;id={side}id;https://example.invalid/{side}token\x07"
+                f"\x1b[{ink}m{side}token{digits}界</pre><script>&"
+                "\x1b[m\x1b]8;;\x07"
+            ).encode()
+        )
+        frames.append(term.frame)
+    before, after = frames
+    rules = [(r"\w{3}token", "[token]")]
+    masks = [r"\d+"]
+    example = runpy.run_path(str(_EXAMPLES / "failure_report.py"))
+    report = example["failure_report"](before, after, scrubbers=rules, mask=masks)
+    for side, frame in zip(("old", "new"), frames, strict=True):
+        link = frame[1, 1].hyperlink
+        assert link and link.id == f"{side}id"
+        assert frame.title == f"{side}title"
+        assert side + "id" not in report
+        assert side + "token" not in report
+        assert frame.title not in report
+    for forbidden in (
+        "https:",
+        "1234",
+        "9876",
+        "href=",
+        "link=",
+        "<script",
+        "\x1b",
+        "replay",
+    ):
+        assert forbidden not in report
+    assert "│[token]···· │↪" in report
+    assert "│界&lt;/pre&gt;&lt;scr│↪" in report
+    assert "│ipt&gt;&amp;" in report
+    assert "cell 0,11 width=0 role=spacer" in report
+    assert "cell 1,1 width=0 role=continuation" in report
+    assert "cursor 2,5 block visible" in report
+    if color == 32:
+        assert "- style 0,0:11 fg=ansi:red" in report
+        assert "+ style 0,0:11 fg=ansi:green" in report
+    else:
+        assert "(unchanged)" in report
