@@ -3166,3 +3166,37 @@ def test_repeated_controls_keep_native_screen_erases(
     native.feed(data)
     same(pure, native)
     assert binding.counters()["erase_applied"] == 104
+
+
+@pytest.mark.parametrize("strategy", ["cow", "copy"])
+def test_short_mixed_control_reads_cooldown_avoids_attach_thrashing(
+    strategy: str,
+) -> None:
+    """Repeated short reads mixing text with handed-back controls avoid thrashing."""
+    pure, native, binding = pair_with(strategy, rows=6, cols=40)
+    for i in range(200):
+        chunk = f"row-{i:03d}\x1b[1L".encode()
+        pure.feed(chunk)
+        native.feed(chunk)
+    same(pure, native)
+    counters = binding.counters()
+    assert counters["attaches"] <= 10
+    assert counters["refusals"]["short read during hand-back cooldown"] > 0
+
+
+def test_unhashable_terminal_subclass_skips_cooldown_cleanly() -> None:
+    """An unhashable Terminal subclass is refused without TypeError in actions()."""
+    from libvt.contrib import _native_engine
+
+    class UnhashableTerminal(vt.Terminal):
+        def __eq__(self, other: object) -> bool:
+            return self is other
+
+    assert LIBRARY is not None
+    binding = _native_engine.admit(LIBRARY, "cow", "strict")
+    assert binding is not None
+    term = UnhashableTerminal(rows=4, cols=20)
+    term._native = binding
+    term.feed(b"subclass\r\nok")
+    assert term.frame.lines[:2] == ("subclass", "ok")
+    assert binding.counters()["refusals"]["terminal or grid subclass"] >= 1
