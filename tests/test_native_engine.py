@@ -1458,6 +1458,34 @@ def test_restore_before_native_apply_keeps_each_byte_once(
     assert term.frame.lines[0] == "onetwo"
 
 
+def test_restore_while_checking_the_feed_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restore can clear the selection while feed_until checks its stop flags."""
+    from libvt.contrib import accelerator
+    from libvt.terminal import Boundary
+
+    _, term, binding = pair_with("cow")
+    term.feed(b"one")
+    check = Boundary.__and__
+
+    def restore_then_check(stop: Boundary, flag: Boundary) -> Boundary:
+        if flag is Boundary.GROUND:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(accelerator.select, term, None).result(timeout=5)
+        return check(stop, flag)
+
+    monkeypatch.setattr(Boundary, "__and__", restore_then_check)
+    step = term.feed_until(
+        b"!two" + BEGIN + b"held", offset=1, stop=Boundary.SYNC_START
+    )
+    assert step.offset == 4 + len(BEGIN)
+    assert term._native is None
+    assert binding.counters()["bytes_applied"] == 3
+    assert term._parser.offset == 6 + len(BEGIN)
+    assert term.frame.lines[0] == "onetwo"
+
+
 @pytest.mark.parametrize("strategy", ["cow", "copy"])
 def test_a_restore_on_another_thread_waits_for_the_read_in_flight(
     strategy: str,

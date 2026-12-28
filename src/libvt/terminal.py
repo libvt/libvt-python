@@ -848,8 +848,9 @@ class Terminal:
         start = offset
         self._flags = Boundary(0)
         try:
-            if self._native is not None and not stop & Boundary.GROUND:
-                offset += self._native.prefix(
+            engine = self._native  # A restore can clear the selection during the check.
+            if engine is not None and not stop & Boundary.GROUND:
+                offset += engine.prefix(
                     self,
                     raw[offset:],
                     not stop & (Boundary.SYNC_START | Boundary.SYNC_END),
