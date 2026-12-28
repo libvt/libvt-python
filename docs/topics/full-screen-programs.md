@@ -140,15 +140,14 @@ from libvt.input import Mouse
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX tty")
 MENU = r"""
 import os
+import sys
 import tty
 
 tty.setraw(0)
 os.write(1, b"\x1b[?1000h\x1b[?1006h")
 os.write(1, "Store\r\nParis     [Open]\r\n東京 cafe\u0301 [Open]\r\nReady".encode())
 expected = b"\x1b[<0;11;3M\x1b[<0;11;3m"
-received = b""
-while len(received) < len(expected):
-    received += os.read(0, len(expected) - len(received))
+received = sys.stdin.buffer.read(len(expected))
 assert received == expected, received
 os.write(1, b"\r\nOpened Tokyo")
 """
