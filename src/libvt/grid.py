@@ -506,7 +506,9 @@ class Grid:
         if not protect:
             self._erase_graphic_cells(y, start, stop)
         requested_start, requested_stop = start, stop
-        if row[start].role == "continuation" or _spacer_pair(row.cells, start):
+        if row[start].role == "continuation" or (
+            start > 0 and _spacer_pair(row.cells, start)
+        ):
             start -= 1
         if row[stop - 1].width == 2:
             stop = min(stop + 1, self.size.cols)
@@ -525,6 +527,20 @@ class Grid:
                 spacer_only=command == "ECH"
                 or (stop < self.size.cols and not prefix_erase),
             )
+        if (
+            not protect
+            and requested_start == 0
+            and requested_stop == self.size.cols
+            and style.bg is None
+            and row[-1].role != "spacer"
+            and not row._reflow_glyph
+        ):
+            cols = self.size.cols
+            self.lines[y] = PackedRow.from_columns(
+                blank_columns(cols), False, row.identity, metrics=blank_metrics(cols)
+            )
+            self.anchor = None
+            return
         cells = list(row.cells)
         blank = dataclasses.replace(BLANK, style=Style(bg=style.bg))
         next_wide = (

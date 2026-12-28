@@ -258,3 +258,25 @@ def test_ascii_run_replaces_the_second_half_of_a_published_wide_cell(link: str) 
     assert term.frame[0, 1].text == "x" and term.frame[0, 1].width == 1
     assert saved[0, 0].text == "界" and saved[0, 0].width == 2
     assert saved[0, 1].role == "continuation"
+
+
+@pytest.mark.parametrize("command", [b"\x1b[2K", b"\x1b[8X", b"\x1b[2J"])
+def test_full_erase_reuses_blank_columns_without_replacing_row_identity(
+    command: bytes,
+) -> None:
+    """The Python grid can clear a whole row without repacking its cells."""
+    from libvt._packed import blank_columns
+
+    term = Terminal(rows=2, cols=8, on_event=lambda _: None)
+    term.feed(b"abcdefghij\x1b[H")
+    before = term.frame
+    term.feed(command)
+    cleared = term.frame
+    row = cleared[0]
+    assert isinstance(row, PackedRow)
+    assert row.identity == before[0].identity
+    assert not row.wrapped and row.used == row.text_used == 0
+    assert row._columns is blank_columns(8)
+    term.feed(b"new")
+    assert before[0].text == "abcdefgh" and before[0].wrapped
+    assert not cleared[0].text and term.frame[0].text == "new"
