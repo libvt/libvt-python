@@ -195,7 +195,8 @@ The menu stays still and keeps mouse tracking enabled until it receives
 both events. Each {py:meth}`~libvt.session.Process.send_event` uses the modes
 in effect when the session accepts that event. If the child disables tracking
 after the press, the release sends no bytes. Wait for the application's
-response to check which action it took.
+response to check which action it took. See the {doc}`input guide <input>` for
+mouse coordinates and how to submit events.
 
 ## Filter a list with fzf
 
