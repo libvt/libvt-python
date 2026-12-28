@@ -45,8 +45,13 @@ bytes applied and handed back, and attaches. Neither loads the engine.
 terminal, and `select(term, None)` keeps that terminal on pure Python.
 
 A second thread can call `select(term, None)` while a read is in progress.
-If the engine has started the read, the switch waits for it to finish, even
-when the read publishes a synchronized update partway through. With older
+The switch waits until the engine finishes its part of the read or hands
+the remaining bytes to Python. The writer may still be processing those
+bytes when the switch returns. If the wait times out, the call raises
+{py:exc}`RuntimeError` and the terminal keeps its previous selection.
+
+Publishing a synchronized update partway through a read keeps the engine
+busy until it finishes or hands back the remaining bytes. With older
 standalone engines, Python handles the synchronized update boundaries.
 
 The engine hands a sequence it does not own back at its exact byte. Python

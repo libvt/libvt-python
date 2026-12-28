@@ -68,11 +68,12 @@ def select(
     A terminal restored with ``None`` stays on Python even when automatic
     activation chose the engine for new terminals.
 
-    Thread contract: writes to a terminal belong to the thread that feeds it.
-    ``select(term, None)`` from another thread during ``feed`` waits for the read
-    in flight, adopts the engine and leaves Python in charge; no byte is lost and
-    no engine stays attached. Reading frames and observing are safe from any
-    thread, including during attach and detach.
+    One thread writes to a terminal. Other threads can read frames, observe
+    changes or call ``select(term, None)``. The switch waits for the engine to
+    finish its part of the read, then adopts its state. The writer may still
+    be processing the rest in Python when the switch returns. If the engine
+    stays busy until the wait times out, the call raises :exc:`RuntimeError`
+    and the terminal keeps its previous selection.
     """
     if mode not in ("engine", "scanner"):
         msg = f"mode must be 'scanner' or 'engine', not {mode!r}"

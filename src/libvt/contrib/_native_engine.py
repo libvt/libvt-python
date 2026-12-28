@@ -1,14 +1,14 @@
-"""Opt-in native engine for packed rows: one call per read, lazy publication.
+"""Native emulation of packed rows with lazy publication.
 
-The engine owns the viewport rows between hand-backs. A read made of printable
-ASCII, line controls, styled text (SGR), cursor movement, erase, REP and opaque
-control strings is parsed, applied and sealed in one native call. A sequence split
-across reads stays inside the engine as pending bytes. The first byte or sequence the
-engine does not own stops the call at its exact offset; this module then moves the
-native state into the Python grid, replays any pending bytes through the Python
-parser, and Python parses the rest of the read. A finished OSC 0, 1, 2 or 8 comes back
-as a token that this module applies without giving up the viewport; the engine writes
-the current hyperlink into every cell and keeps it across ESC 7 and ESC 8.
+The engine owns the viewport between transfers to Python. It applies printable
+ASCII, line controls, styled text (SGR), cursor movement, erasure, REP and opaque
+control strings. The binding counts the bytes the engine accepted before it
+seals the read. A split sequence stays in the engine until more input arrives.
+
+When the engine stops at a sequence it cannot handle, the binding adopts the
+viewport and replays any pending bytes through the Python parser. Python can
+return the rest of the read to the engine. Finished OSC 0, 1, 2 and 8 tokens
+let the binding update titles and links without transferring the viewport.
 
 A terminal reads the latest sealed frame through its binding. A change that needs
 the Python grid first transfers the viewport back. The terminal, its grid and
@@ -728,12 +728,11 @@ class NativeBinding:
     def actions(
         self, term: Terminal, raw: bytes, own_sync: bool = True
     ) -> abc.Iterator[_Token]:
-        """Yield the actions Python parses from one read; the engine takes the rest.
+        """Yield the actions Python parses during one read.
 
-        The engine applies every stretch it owns. When it hands bytes back, Python
-        parses them, and at the next ground state the engine is offered the remainder
-        again. Nothing is published in between: the final seal, or Python's publish
-        after a last hand-back, decides against the frame published before the read.
+        Python handles sequences the engine returns to it. The engine can
+        resume at a later ground state. A synchronized update can publish
+        a frame before the end of the read.
         """
         if type(term) is Terminal and term._eng is None:
             skip = False
@@ -2009,9 +2008,9 @@ def install(
 def restore(term: Terminal) -> None:
     """Return one terminal to the pure Python path, adopting any native state first.
 
-    Safe against a feed on another thread: the selection is dropped first, so no later
-    attach finds it; the engine is claimed, which waits for a read in flight and makes
-    the next one apply nothing; and the adoption then runs under the publication lock.
+    Clear the selection to prevent a new attach. Claiming the engine waits for
+    its part of the current read and makes the next call apply no bytes. Adopt
+    the viewport under the publication lock.
     """
     d = term.__dict__
     with d["_pubs"].lock:
