@@ -1955,7 +1955,7 @@ class Terminal:
                 + b"\x1b\\"
             )
             return
-        if f == "t":
+        if f == "t" and not pre and not mid:
             self._csi_window_op(g, p, zero)
             return
         if f in ("J", "K") and pre in ("", "?") and not mid:

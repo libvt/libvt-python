@@ -98,6 +98,8 @@ def test_c0_refused_by_the_sink_keeps_the_open_csi() -> None:
     [
         (b"\x1b[999z", "CSI z"),
         (b"\x1b[?999z", "CSI ?z"),
+        (b"\x1b[18;1;18;3;7$t", "CSI $t"),
+        (b"\x1b[?18t", "CSI ?t"),
         (b"\x1bQ", "ESC Q"),
         (b"\x1b]9999;private\x07", "OSC 9999"),
         (b"\x1bPzprivate\x1b\\", "DCS z"),
