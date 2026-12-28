@@ -2829,6 +2829,32 @@ def test_short_mixed_control_reads_cooldown_avoids_attach_thrashing(
     assert counters["refusals"]["short read during hand-back cooldown"] > 0
 
 
+@pytest.mark.parametrize(
+    "chunk", [b"x\x1b[1Lok", b"\x1b[3;1H\x1b[1L" + b"x" * 48 + b"\r\n"]
+)
+def test_short_recorded_reads_after_a_native_prefix(chunk: bytes) -> None:
+    """A warm engine still charges for reattaching after a line edit."""
+    from libvt.contrib import accelerator
+
+    recorder = FlightRecorder(max_bytes=64)
+    pure = vt.Terminal(rows=24, cols=80)
+    native = vt.Terminal(rows=24, cols=80, recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(pure, None)
+    accelerator.select(native, LIBRARY)
+    for term in (pure, native):
+        term.feed(b"hello")
+    binding = served(native)
+    assert binding.counters()["bytes_applied"] == 5
+    for _ in range(128):
+        pure.feed(chunk)
+        native.feed(chunk)
+    same(pure, native)
+    assert binding.counters()["attaches"] <= 6
+    assert recorder.total_bytes == 5 + 128 * len(chunk)
+    assert recorder.tail() == (chunk * 128)[-64:]
+
+
 def test_unhashable_terminal_subclass_skips_cooldown_cleanly() -> None:
     """An unhashable Terminal subclass is refused without TypeError in actions()."""
     from libvt.contrib import _native_engine

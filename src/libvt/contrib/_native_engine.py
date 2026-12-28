@@ -735,7 +735,8 @@ class NativeBinding:
         resume at a later ground state. A synchronized update can publish
         a frame before the end of the read.
         """
-        if type(term) is Terminal and term._eng is None:
+        attached = term._eng is not None
+        if type(term) is Terminal and not attached:
             skip = False
             with self._cooldown_lock:
                 cooldown = self._cooldown.get(term, 0)
@@ -754,7 +755,7 @@ class NativeBinding:
         # sequence is done, as any read does. After the engine ran, each further
         # re-entry must repay what an attach and an adoption cost.
         yield from self._python(
-            term, raw, consumed, consumed > 0 or not tried, tried, own_sync
+            term, raw, consumed, consumed > 0 or not tried, attached or tried, own_sync
         )
 
     def _python(
