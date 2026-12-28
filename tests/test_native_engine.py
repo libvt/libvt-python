@@ -3075,3 +3075,64 @@ def test_restore_claimed_before_recorded_feed(
     assert term.frame.lines[0] == "onetwo!"
     assert term._parser.offset == recorder.total_bytes == 7
     assert recorder.tail() == b"etwo!"
+
+
+@pytest.mark.parametrize("strategy", ["cow", "copy"])
+@pytest.mark.parametrize("vary", [False, True])
+def test_dense_edits_do_not_attach_for_every_line(strategy: str, vary: bool) -> None:
+    """Varying the line count keeps the hand-back cost bounded."""
+    pure, native, binding = pair_with(strategy, rows=24, cols=80)
+    data = b"".join(
+        b"\x1b[3;1H" + f"\x1b[{i + 1 if vary else 1}L".encode() + b"x" * 48 + b"\r\n"
+        for i in range(128)
+    )
+    pure.feed(data)
+    native.feed(data)
+    same(pure, native)
+    assert 0 < binding.counters()["attaches"] <= 12
+
+
+@pytest.mark.parametrize("strategy", ["cow", "copy"])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        b"L" * 6400,
+        "é".encode() * 3200,
+        (b"\x1b[32mLOG " + b"x" * 50 + b"\x1b[m\r\n") * 100,
+        (b"\x1b[2;5H" + b"a" * 51 + b"\x1b[2K") * 100,
+    ],
+    ids=["plain", "unicode", "sgr", "cursor"],
+)
+def test_sparse_edits_keep_the_printable_or_styled_tail(
+    strategy: str, tail: bytes
+) -> None:
+    """The last short control can precede a long, cheap native span."""
+    pure, native, binding = pair_with(strategy, rows=24, cols=80)
+    data = (b"\x1b[3;1H\x1b[1L" + b"z" * 48 + b"\r\n") * 8 + tail
+    pure.feed(data)
+    native.feed(data)
+    same(pure, native)
+    assert binding.counters()["bytes_applied"] >= len(tail)
+
+
+@pytest.mark.parametrize("strategy", ["cow", "copy"])
+def test_ordinary_style_after_oversize_parameter_stays_native(strategy: str) -> None:
+    """A long parameter and an ordinary SGR happen to share their final."""
+    pure, native, binding = pair_with(strategy, rows=24, cols=80)
+    tail = (b"\x1b[32mLOG " + b"z" * 50 + b"\x1b[m\r\n") * 100
+    data = (b"x" * 48 + b"\x1b[100000000000000m\r\n") * 8 + tail
+    pure.feed(data)
+    native.feed(data)
+    same(pure, native)
+    assert binding.counters()["bytes_applied"] >= len(tail)
+
+
+@pytest.mark.parametrize("strategy", ["cow", "copy"])
+def test_invalid_bytes_keep_native_printable_spans(strategy: str) -> None:
+    """A decoder hand-back does not predict an expensive editing control."""
+    pure, native, binding = pair_with(strategy, rows=24, cols=80)
+    data = (b"x" * 48 + b"\xff\r\n") * 128
+    pure.feed(data)
+    native.feed(data)
+    same(pure, native)
+    assert binding.counters()["bytes_applied"] >= len(data) // 2

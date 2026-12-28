@@ -71,6 +71,7 @@ _DSR = 1_000_000  # token code of CSI 5 n and CSI 6 n: base + parameter
 # also the engine's autowrap). The engine hands each to the host as a token and goes on.
 _FLAG_MODES = (1, 6, 7, 8, 25, 66, 67, 1004, 2004)
 _REENTRY_BYTES_PER_ROW = 64  # see NativeBinding._python
+_COUNTED_CSI = re.compile(rb"\x1b\[[0-9]+[@-~]")
 _START_MODES = frozenset((*_FLAG_MODES, 2026))
 _PRIVATE = re.compile(rb"\x1b\[\?([0-9]{1,4})[hl]")
 _MODE = 2_000_000  # token code of CSI ? n h and l: base + 2 n + (1 for h)
@@ -773,6 +774,8 @@ class NativeBinding:
         # a byte, so a hand-back is only worth leaving for when the rest of the read
         # is longer than _REENTRY_BYTES_PER_ROW bytes a row.
         worth = _REENTRY_BYTES_PER_ROW * term._g.size.rows if ran else 0
+        retry_at = pos
+        short_run = False
         while pos < total:
             parser = term._parser
             origin = parser.offset
@@ -789,8 +792,22 @@ class NativeBinding:
                         type(action) is Print
                         and (raw[at - 1] < 0x20 or raw[at - 1] == 0x7F)
                     )
+                    if short_run and not unflushed:
+                        short_run = False
+                        # Estimate when the control that stopped the engine recurs.
+                        # The parser still owns every byte until a fresh ground state.
+                        if _COUNTED_CSI.fullmatch(raw, pos, at):
+                            for match in _COUNTED_CSI.finditer(raw, at, at + worth):
+                                if (
+                                    match.end() - match.start() == at - pos
+                                    and raw[match.end() - 1] == raw[at - 1]
+                                ):
+                                    retry_at = match.end()
+                        elif 0 < at - pos <= 16 and raw[pos] < 0x20:
+                            retry_at = raw.rfind(raw[pos:at], at, at + worth) + 1
                     if (
                         not unflushed
+                        and at >= retry_at
                         and at < total
                         and total - at >= worth
                         and self._starts_native(term, raw[at : at + 12])
@@ -806,6 +823,7 @@ class NativeBinding:
             if retry:
                 worth = _REENTRY_BYTES_PER_ROW * term._g.size.rows
             pos += consumed
+            short_run = retry and consumed < worth
 
     # -- publication: what Terminal asks of an attached engine -------------------------
 
