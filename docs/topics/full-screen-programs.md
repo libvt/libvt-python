@@ -3,10 +3,10 @@
 # Test a full-screen program
 
 Start the program on a pseudo-terminal, wait for the screen that shows it is
-ready, send keys, wait for the screen those keys produce, then wait for the
-exit. The recipes below run that handshake against a `readline` prompt, a
-`curses` menu and, when it is installed, `fzf`. Each recipe is a test the
-documentation suite executes.
+ready, send input, wait for the screen it produces, then wait for the exit.
+The recipes below run that handshake against a `readline` prompt, a
+`curses` menu, a mouse-driven menu and, when it is installed, `fzf`. The
+documentation suite runs each recipe.
 
 ## Wait before you send
 
@@ -22,10 +22,10 @@ to lengthen every deadline on a slow machine.
 ## Complete a command with readline
 
 `input()` reads through `readline` when a terminal is attached, so Tab
-completion works in the child. Open an observer before the keys so the wait
-sees the repaint that completion makes, even if the program draws over it
-afterwards. Read the result from the prompt's row: PyPy's `readline` draws
-its prompt one row lower than CPython's.
+completion works in the child. Open an observer before sending keys to keep
+the {doc}`published frames <session-waits>` that show the completion. Read the
+result from the prompt's row. PyPy's `readline` draws its prompt one row lower
+than CPython's.
 
 ```{doctest}
 :skipif: __import__("sys").platform == "win32"
@@ -113,6 +113,90 @@ output with {py:meth}`~libvt.session.Session.wait_eof`.
 >>> status, final.lines[0]
 (0, 'CHOSE:beta')
 ```
+
+## Click a label that appears twice
+
+Both rows have an `[Open]` button. Wait for the menu's final `Ready` marker,
+then use {py:meth}`~libvt.frame.Region.find_cells` on that frame. Keep only
+matches on the Tokyo row. Fail before sending input if the row has no button
+or more than one. The assertion shows the matching spans and menu rows.
+
+The two wide characters in `東京` occupy four cells. The `e` and combining
+accent occupy one. The button starts at display column 10, although Python
+finds the opening bracket at string index 9. Pass the zero-based row and
+column to {py:class}`~libvt.input.Mouse`. The POSIX child checks both reports
+for the one-based column 11 and row 3.
+
+```python
+import asyncio
+import sys
+
+import pytest
+
+from libvt import Frame
+from libvt.frame import Position
+from libvt.input import Mouse
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX tty")
+MENU = r"""
+import os
+import tty
+
+tty.setraw(0)
+os.write(1, b"\x1b[?1000h\x1b[?1006h")
+os.write(1, "Store\r\nParis     [Open]\r\n東京 cafe\u0301 [Open]\r\nReady".encode())
+expected = b"\x1b[<0;11;3M\x1b[<0;11;3m"
+received = b""
+while len(received) < len(expected):
+    received += os.read(0, len(expected) - len(received))
+assert received == expected, received
+os.write(1, b"\r\nOpened Tokyo")
+"""
+argv = [sys.executable, "-c", MENU]
+
+
+def open_button(frame: Frame, prefix: str) -> Position:
+    hits = [
+        span
+        for span in frame.find_cells("[Open]")
+        if frame[span.row].text.startswith(prefix)
+    ]
+    assert len(hits) == 1, (prefix, hits, frame.lines)
+    return Position(hits[0].row, hits[0].start)
+
+
+def test_click(vt_spawn, vt_timeout):
+    child = vt_spawn(argv, rows=6, cols=40)
+    menu = child.wait_for("Ready", timeout=vt_timeout(5))
+    point = open_button(menu, "東京 ")
+    assert point == (2, 10)
+    assert menu[point.row].text.index("[Open]") == 9
+    with child.observe() as seen:
+        child.send_event(Mouse("press", point, "left"))
+        child.send_event(Mouse("release", point, "left"))
+        seen.wait_for_appearance("Opened Tokyo", timeout=vt_timeout(5))
+    assert child.wait_exit(timeout=vt_timeout(5)) == 0
+
+
+def test_async_click(vt_async_spawn, vt_timeout):
+    async def drive():
+        async with vt_async_spawn(argv, rows=6, cols=40) as child:
+            menu = await child.wait_for("Ready", timeout=vt_timeout(5))
+            point = open_button(menu, "東京 ")
+            async with child.observe() as seen:
+                await child.send_event(Mouse("press", point, "left"))
+                await child.send_event(Mouse("release", point, "left"))
+                await seen.wait_for_appearance("Opened Tokyo", timeout=vt_timeout(5))
+            assert await child.wait_exit(timeout=vt_timeout(5)) == 0
+
+    asyncio.run(drive())
+```
+
+The menu stays still and keeps mouse tracking enabled until it receives
+both events. Each {py:meth}`~libvt.session.Session.send_event` uses the modes
+in effect when the session accepts that event. If the child disables tracking
+after the press, the release sends no bytes. Wait for the application's
+response to check which action it took.
 
 ## Filter a list with fzf
 
