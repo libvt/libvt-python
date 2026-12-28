@@ -73,6 +73,8 @@ _DSR = 1_000_000  # token code of CSI 5 n and CSI 6 n: base + parameter
 _FLAG_MODES = (1, 6, 7, 8, 25, 66, 67, 1004, 2004)
 _REENTRY_BYTES_PER_ROW = 64  # see NativeBinding._python
 _EDIT = re.compile(rb"\x1b\[[0-9]*[@LMPST]")
+_ERASE_OR_REPEAT = re.compile(rb"\x1b\[[0-9;:?]*[JKXb]")
+_PRINTABLE_ASCII = bytes(range(0x20, 0x7F))
 _START_MODES = frozenset((*_FLAG_MODES, 2026))
 _PRIVATE = re.compile(rb"\x1b\[\?([0-9]{1,4})[hl]")
 _MODE = 2_000_000  # token code of CSI ? n h and l: base + 2 n + (1 for h)
@@ -128,27 +130,34 @@ def _escape_native(raw: bytes) -> bool:
 
 def _next_retry(raw: bytes, pos: int, at: int, worth: int) -> int:
     """Delay a retry through repeats of the control Python just handled."""
-    size = at - pos
-    if not 0 < size <= 64:
+    if not 0 < at - pos <= 64:
         return at
+    marker = raw[pos:at]
     # Only editing counts may vary. For a query or style the parameter
     # can decide whether the engine owns the sequence.
-    if _EDIT.fullmatch(raw, pos, at):
-        stop = at
-        repeats = 0
-        for count, match in enumerate(_EDIT.finditer(raw, at, at + worth), 1):
-            stop, repeats = match.end(), count
-    else:
-        marker = raw[pos:at]
-        repeat = raw.rfind(marker, at, at + worth)
-        if repeat < 0:
-            return at
-        stop = repeat + size
-        repeats = raw.count(marker, at, stop) if marker.startswith(b"\x1b") else 0
-    # Repeated controls can bracket a screen of native erases. Retry
-    # immediately above one unrelated escape per eight bytes.
-    other = raw.count(b"\x1b", at, stop) - repeats
-    return at if other * 8 > stop - at else stop
+    edit = _EDIT.fullmatch(marker) is not None
+    limit = at + worth
+    while at < limit:
+        if edit:
+            match = _EDIT.search(raw, at, limit)
+            if match is None:
+                break
+            start, end = match.span()
+        else:
+            start = raw.find(marker, at, limit)
+            if start < 0:
+                break
+            end = start + len(marker)
+        # Allow a redraw line with a few controls or a short UTF-8 label.
+        # Even a short erase or repeat can update the entire viewport.
+        if start - at > 192:
+            break
+        gap = raw[at:start]
+        other = gap.translate(None, _PRINTABLE_ASCII)
+        if len(other) > 16 or other.count(b"\x1b") > 8 or _ERASE_OR_REPEAT.search(gap):
+            break
+        at = end
+    return at
 
 
 type _Key = tuple[int, int, int, int]
