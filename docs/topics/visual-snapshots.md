@@ -270,3 +270,33 @@ indexed underline without writing new cells.
 >>> "+style 0,1:4 bg=#304050" in changed, "underline-rgb=#abcdef" in changed
 (True, True)
 ```
+
+## Review a failure offline
+
+The {download}`report example <../../examples/failure_report.py>` compares two
+viewports and puts the changes and current screen in one HTML file. Run this
+from the source tree, then open `failure.html` in a browser.
+
+```python
+import pathlib
+
+from examples.failure_report import failure_report
+from libvt import Terminal
+
+term = Terminal(rows=2, cols=24)
+term.feed(b"job 1234: waiting")
+before = term.frame
+term.feed(b"\rjob 5678: \x1b[31mfailure")
+report = failure_report(before, term.frame, scrubbers=(), mask=[r"\d+"])
+assert "job ····: failure" in report
+pathlib.Path("failure.html").write_text(report, encoding="utf-8")
+```
+
+The example omits scrollback and hyperlink targets. It blanks concealed
+cells, applies your substitutions, then masks matching cells on both
+screens. Use trusted regular expressions. Each viewport can contain up to
+16,384 cells and 65,536 code points.
+
+Review both sections before sharing. A password or URL printed on screen
+remains readable unless a rule covers it, including text from the old
+screen in the diff.
