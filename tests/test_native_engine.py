@@ -2870,7 +2870,9 @@ def test_default_fixture_records_native_input_once(
     assert binding.counters()["bytes_applied"] == expected
 
 
-@pytest.mark.parametrize("kind", ["subclass", "instance", "class"])
+@pytest.mark.parametrize(
+    "kind", ["subclass", "instance", "class", "buffer", "descriptor", "resize"]
+)
 def test_custom_flight_recorder_stays_in_python(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
@@ -2895,11 +2897,28 @@ def test_custom_flight_recorder_stays_in_python(
         assert term._eng is None
         original(data)
 
+    class Hook:
+        def __get__(
+            self, instance: FlightRecorder | None, owner: type[FlightRecorder]
+        ) -> Callable[[memoryview], None]:
+            assert instance is recorder
+            return record
+
+    class Input:
+        def __buffer__(self, flags: int) -> memoryview:
+            monkeypatch.setattr(recorder, "on_feed", record)
+            return memoryview(b"first")
+
     if kind == "instance":
         monkeypatch.setattr(recorder, "on_feed", record)
     elif kind == "class":
         monkeypatch.setattr(FlightRecorder, "on_feed", staticmethod(record))
-    term.feed(b"first")
+    elif kind == "descriptor":
+        monkeypatch.setattr(FlightRecorder, "on_feed", Hook())
+    elif kind == "resize":
+        monkeypatch.setattr(recorder, "on_resize", recorder.on_resize)
+
+    term.feed(Input() if kind == "buffer" else b"first")
     term.feed_until(b"next")
     assert recorder.tail() == b"startfirstnext"
     assert binding.counters()["bytes_applied"] == expected
@@ -2938,3 +2957,39 @@ def test_restore_before_native_apply_keeps_one_raw_read(
     assert term.frame.lines[0] == "beforeafter"
     assert recorder.total_bytes == len(expected)
     assert recorder.tail() == expected
+
+
+def test_restore_claimed_before_recorded_feed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python must adopt the grid before writing a read to it."""
+    from libvt.contrib import accelerator
+
+    recorder = FlightRecorder(max_bytes=5)
+    term = vt.Terminal(recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY)
+    term.feed(b"one")
+    binding = served(term)
+    detach = binding._detach
+    claimed = threading.Event()
+    resume = threading.Event()
+    writer = threading.current_thread()
+
+    def pause_restore(owner: vt.Terminal) -> None:
+        if threading.current_thread() is not writer:
+            claimed.set()
+            assert resume.wait(5)
+        detach(owner)
+
+    monkeypatch.setattr(binding, "_detach", pause_restore)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        restore = pool.submit(accelerator.select, term, None)
+        try:
+            assert claimed.wait(5)
+            term.feed(b"two")
+        finally:
+            resume.set()
+        restore.result(timeout=5)
+    term.feed(b"!")
+    assert term.frame.lines[0] == "onetwo!"
+    assert term._parser.offset == recorder.total_bytes == 7
+    assert recorder.tail() == b"etwo!"

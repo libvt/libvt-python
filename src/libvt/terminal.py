@@ -703,13 +703,13 @@ class Terminal:
             state = self.__dict__
             binding = state.get("_native_binding")
             parser = state.get("_nparser")
-            if state["_on_event"] is not None or state["_raw_recorder"] is not None:
-                # Record once in _begin_feed, before any native retry after a restore.
-                if state["_on_event"] is not None or not _passive_recorder(
-                    self._raw_recorder
-                ):
-                    self._quiesce_native()
-            elif binding is not None and parser is not None:
+            if state["_on_event"] is not None:
+                self._quiesce_native()
+            elif (
+                state["_raw_recorder"] is None
+                and binding is not None
+                and parser is not None
+            ):
                 raw = wire_bytes(data)
                 try:
                     if self._listeners:
@@ -737,6 +737,9 @@ class Terminal:
             msg = "terminal requires hard reset"
             raise ValueError(msg)
         if self._raw_recorder is not None and raw:
+            # Exporting the input buffer can replace the callback.
+            if self._eng is not None and not _passive_recorder(self._raw_recorder):
+                self._quiesce_native()
             self._raw_recorder.on_feed(memoryview(raw))
 
     def _commit_input(self) -> None:
@@ -774,6 +777,9 @@ class Terminal:
             # update boundary: the engine hands mode 2026 back instead of applying the
             # whole read before the caller can look.
             return engine.actions(self, raw, own_sync=not journal)
+        if self._eng is not None:
+            # A restore clears the selection before it adopts the grid.
+            self._quiesce_native()
         return self._journalled_actions(raw) if journal else self._parser._tokens(raw)
 
     def _ingest(self, raw: bytes, *, native: bool = True) -> None:

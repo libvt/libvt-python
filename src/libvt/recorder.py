@@ -81,8 +81,8 @@ def _passive_recorder(recorder: TerminalRecorder | None) -> bool:
         type(recorder) is FlightRecorder
         and "on_feed" not in vars(recorder)
         and "on_resize" not in vars(recorder)
-        and FlightRecorder.on_feed is _BUILTIN_FEED
-        and FlightRecorder.on_resize is _BUILTIN_RESIZE
+        and vars(FlightRecorder).get("on_feed") is _BUILTIN_FEED
+        and vars(FlightRecorder).get("on_resize") is _BUILTIN_RESIZE
     )
 
 

@@ -26,11 +26,14 @@ nothing. The engine is used only when the package imports, its ABI matches, the
 CPU is supported and a known-answer self-test passes. Otherwise the terminal
 stays on pure Python, with no message. PyPy always stays on pure Python.
 
-The built-in {py:class}`~libvt.recorder.FlightRecorder` used by the
-{fixture}`vt_terminal` fixture can keep a byte tail during native emulation.
-A custom recorder, a replay journal, an event handler, strict protocol
-diagnostics or limits wider than the engine's integers keep a terminal on
-Python. So does subclassing `Terminal`.
+The {fixture}`vt_terminal` fixture can use the engine while its
+{py:class}`~libvt.recorder.FlightRecorder` keeps the last 4 KiB of input.
+Passing `--vt-replay-dir` attaches a {doc}`replay journal <failure-replay>`
+and switches the fixture to Python.
+
+Custom recorders, replay journals, event handlers, strict protocol diagnostics
+and limits wider than the engine's integers require Python. So do subclasses
+of `Terminal`.
 
 `LIBVT_IMPLEMENTATION` is read once, at that first construction:
 
