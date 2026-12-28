@@ -372,3 +372,61 @@ def test_failure_report_preserves_color_and_omits_links(color: int) -> None:
         assert "+ style 0,0:11 fg=ansi:green" in report
     else:
         assert "(unchanged)" in report
+
+
+def test_failure_report_projects_both_screens_before_comparing() -> None:
+    """Rules apply to both sides, even with single-pass inputs and split UTF-8."""
+    example = runpy.run_path(str(_EXAMPLES / "failure_report.py"))
+    term = Terminal(rows=2, cols=40)
+    frames = []
+    for side in ("old", "new"):
+        wire = (
+            f"\x1b[H\x1b[2J{side} public user42 key56 "
+            "\x1b[8mhidden界e\u0301\x1b[m!\r\n"
+            "</pre><img src=x onerror=alert(1)>\u202e"
+        ).encode()
+        if side == "old":
+            term.feed(wire)
+        else:
+            for value in wire:
+                term.feed(bytes([value]))
+        frames.append(term.frame)
+    report = example["failure_report"](
+        *frames, scrubbers=iter([(r"user\d+", "USER")]), mask=iter([r"key\d+"])
+    )
+    assert "hidden" not in report
+    assert "user42" not in report and "key56" not in report
+    for side, frame in zip(("old", "new"), frames, strict=True):
+        assert f"{side} public USER ····· " in report
+        assert "hidden界e\u0301!" in frame.text
+    assert "&lt;/pre&gt;&lt;img" in report and "<img" not in report
+    assert "\u202e" not in report
+    assert "Review" in report and "before sharing" in report
+
+
+def test_failure_report_rejects_oversized_viewports() -> None:
+    """Reject either oversized input before rendering the comparison."""
+    example = runpy.run_path(str(_EXAMPLES / "failure_report.py"))
+    small = Terminal(rows=1, cols=1).frame
+    large = Terminal(rows=129, cols=128).frame
+    for before, after in ((small, large), (large, small)):
+        with pytest.raises(ValueError, match="cells"):
+            example["failure_report"](before, after, scrubbers=(), mask=())
+    dense = Terminal(rows=64, cols=64)
+    dense.feed(("e" + "\u0301" * 16 + "\x1b[4095b").encode())
+    with pytest.raises(ValueError, match="code points"):
+        example["failure_report"](small, dense.frame, scrubbers=(), mask=())
+
+
+def test_failure_report_shows_palette_changes_without_scrollback() -> None:
+    """An indexed color can change while the glyph and its style stay the same."""
+    example = runpy.run_path(str(_EXAMPLES / "failure_report.py"))
+    term = Terminal(rows=1, cols=10)
+    term.feed(b"private\r\n\x1b[38;5;19mA")
+    before = term.frame
+    term.feed(b"\x1b]4;19;#abcdef\x07")
+    report = example["failure_report"](before, term.frame, scrubbers=(), mask=())
+    assert before.history[0].text == "private"
+    assert "private" not in report
+    assert "- style 0,0:1 fg=index:19 bg=default #0000af" in report
+    assert "+ style 0,0:1 fg=index:19 bg=default #abcdef" in report
