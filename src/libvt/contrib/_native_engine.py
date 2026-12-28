@@ -1002,7 +1002,9 @@ class NativeBinding:
         """Apply raw natively, taking each token on the way: (consumed, left)."""
         d = term.__dict__
         eng = d["_eng"]
-        parser = d["_nparser"]
+        parser = d.get("_nparser")
+        if eng is None or parser is None:  # A restore finished before this read.
+            return 0, _CLAIMED
         run = eng.feed if seal else eng.apply
         total = len(raw)
         pos = 0

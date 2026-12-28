@@ -1418,6 +1418,46 @@ def test_a_full_style_table_rolls_over_without_changing_any_frame(
     assert counters["live_bytes"] - live0 < 4_000_000
 
 
+def _restore_before_apply(
+    monkeypatch: pytest.MonkeyPatch, binding: NativeBinding
+) -> None:
+    """Switch to Python on another thread before the engine accepts a byte."""
+    from libvt.contrib import accelerator
+
+    run = binding._run
+
+    def restore_then_run(
+        owner: vt.Terminal, raw: bytes, *, seal: bool
+    ) -> tuple[int, int]:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(accelerator.select, owner, None, mode="engine").result(
+                timeout=5
+            )
+        return run(owner, raw, seal=seal)
+
+    monkeypatch.setattr(binding, "_run", restore_then_run)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_restore_before_native_apply_keeps_each_byte_once(
+    monkeypatch: pytest.MonkeyPatch,
+    partial: bool,
+) -> None:
+    """Restore after prefix selection and before the engine accepts any byte."""
+    _, term, binding = pair_with("cow")
+    _restore_before_apply(monkeypatch, binding)
+    data = b"one" + BEGIN + b"two" + END
+    if partial:
+        step = term.feed_until(b"!" + data + b"tail", offset=1)
+        assert step.offset == 1 + len(data)
+    else:
+        term.feed(data)
+    assert term._native is None
+    assert binding.counters()["bytes_applied"] == 0
+    assert term._parser.offset == len(data)
+    assert term.frame.lines[0] == "onetwo"
+
+
 @pytest.mark.parametrize("strategy", ["cow", "copy"])
 def test_a_restore_on_another_thread_waits_for_the_read_in_flight(
     strategy: str,
