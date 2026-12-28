@@ -192,7 +192,7 @@ def test_async_click(vt_async_spawn, vt_timeout):
 ```
 
 The menu stays still and keeps mouse tracking enabled until it receives
-both events. Each {py:meth}`~libvt.session.Session.send_event` uses the modes
+both events. Each {py:meth}`~libvt.session.Process.send_event` uses the modes
 in effect when the session accepts that event. If the child disables tracking
 after the press, the release sends no bytes. Wait for the application's
 response to check which action it took.
