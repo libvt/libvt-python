@@ -236,7 +236,7 @@ for i in range(2):
         data.extend(os.read(0, 1))
     os.write(1, f'HEX{i}={data.hex()}\r\n'.encode())
 data = bytearray()
-while b'M' not in data or b't' not in data:
+while b'm' not in data or b't' not in data:
     data.extend(os.read(0, 64))
 os.write(1, b'RECEIVED ' + data.replace(b'\x1b', b'ESC') + b'\r\n')
 """
@@ -253,9 +253,9 @@ os.write(1, b'RECEIVED ' + data.replace(b'\x1b', b'ESC') + b'\r\n')
         encoded = next(line[5:] for line in frame.lines if line.startswith("HEX0="))
         assert bytes.fromhex(encoded) == b"pear\r"
         child.resize(rows=6, cols=44)
-        child.send_event(Mouse("press", (1, 2), "left"))
+        child.send_event(Mouse("click", (1, 2), "left"))
         child.drain(timeout=15)
-        received = child.wait_for("ESC[<0;3;2M", timeout=15)
+        received = child.wait_for("ESC[<0;3;2MESC[<0;3;2m", timeout=15)
         assert "RECEIVED ESC[48;6;44;" in received.unwrapped_text
         assert child.wait_exit(timeout=15) == 0
 

@@ -521,3 +521,34 @@ def test_prepared_stream_resize_while_closing_raises_closed_session() -> None:
         await closer
 
     asyncio.run(exercise())
+
+
+def test_click_admission_requires_room_for_both_edges() -> None:
+    """Refusal leaves a drag active even when the press alone would fit."""
+    from libvt.input import Mouse
+
+    async def run() -> None:
+        reader = asyncio.StreamReader()
+        writer = _Writer()
+        writer.accept.clear()
+        drag = Mouse("move", (0, 1), "left")
+        click = Mouse("click", (0, 1), "left")
+        packet = b"\x1b[<0;2;1M\x1b[<0;2;1m"
+        async with AsyncTerminalStream(
+            reader, writer, max_write_buffer=len(packet), write_high_water=0
+        ) as stream:
+            reader.feed_data(b"\x1b[?1002;1006hREADY")
+            await stream.wait_for("READY")
+            await stream.send_event(Mouse("press", (0, 1), "left"))
+            with pytest.raises(BufferError, match="full"):
+                await stream.send_event(click)
+            await stream.send_event(drag)
+            writer.accept.set()
+            await asyncio.wait_for(stream.drain(), 2)
+            await stream.send_event(click)
+            await asyncio.wait_for(stream.drain(), 2)
+            await stream.send_event(drag)
+            await asyncio.wait_for(stream.drain(), 2)
+            assert writer.writes == [b"\x1b[<0;2;1M", packet, b"\x1b[<32;2;1M"]
+
+    asyncio.run(run())

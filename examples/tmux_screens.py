@@ -338,9 +338,7 @@ async def _demo(
                 if stale_origin:
                     outer_col = old_left + PIN[1]
 
-                # Submit the window-local coordinates for each button edge.
-                for edge in ("press", "release"):
-                    await client.send_event(Mouse(edge, (outer_row, outer_col), "left"))
+                await client.send_event(Mouse("click", (outer_row, outer_col), "left"))
                 press_row = 1 + top + 4
                 release_row = 1 + top + 5
                 receipt = await expect(

@@ -518,26 +518,36 @@ def test_cancelled_mouse_input_leaves_next_motion_and_input_order_intact() -> No
         async with aio.attach(reader, Writer()) as stream:
             reader.feed_data(b"\x1b[?1002;1006hready")
             await stream.wait_for("ready", timeout=2)
-            await stream.send(bytes(8_388_608))
+            held = Mouse("move", (0, 0), "left")
+            await stream.send_event(held)
+            await stream.send(bytes(stream._stream._input_limit - stream._stream.bytes))
             await asyncio.wait_for(entered.wait(), 2)
-            move = Mouse("move", (0, 1), "left")
-            for event in (move, Mouse("click", (0, 1), "left")):
+            move = Mouse("move", (0, 1), "left", pixels=(11, 8))
+            click = Mouse("click", (0, 1), "middle", pixels=(13, 8))
+            for event in (move, click):
                 abandoned = asyncio.create_task(stream.send_event(event))
                 await asyncio.sleep(0)
                 assert not abandoned.done()
                 abandoned.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await abandoned
-            first = asyncio.create_task(stream.send_text("é"))
-            second = asyncio.create_task(stream.send_event(move))
+            await asyncio.wait_for(stream.send_event(held), 2)
+            first = asyncio.create_task(stream.send_event(click))
+            second = asyncio.create_task(stream.send_text("é"))
+            third = asyncio.create_task(stream.send_event(move))
             await asyncio.sleep(0)
-            reader.feed_data(b"\x1b[>24uMODE")
+            reader.feed_data(b"\x1b[>24u\x1b[?1016hMODE")
             await stream.wait_for("MODE", timeout=2)
-            assert not first.done() and not second.done()
+            assert not first.done() and not second.done() and not third.done()
             release.set()
-            await asyncio.wait_for(asyncio.gather(first, second), 2)
+            await asyncio.wait_for(asyncio.gather(first, second, third), 2)
             await stream.drain(timeout=2)
-            assert calls[1:] == [b"\x1b[0;;233u", b"\x1b[<32;2;1M"]
+            assert calls[0] == b"\x1b[<32;1;1M"
+            assert calls[2:] == [
+                b"\x1b[<1;13;8M\x1b[<1;13;8m",
+                b"\x1b[0;;233u",
+                b"\x1b[<32;11;8M",
+            ]
 
     asyncio.run(check())
 
