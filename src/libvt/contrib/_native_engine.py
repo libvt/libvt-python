@@ -943,7 +943,9 @@ class NativeBinding:
         else:
             start = eng.state()[9]
             if start >= 0:
-                d["_parser"].start = d["_native_base"] + start
+                with d["_pubs"].lock:
+                    if d["_eng"] is eng:  # Otherwise adoption already set the offset.
+                        d["_parser"].start = d["_native_base"] + start
         return d["_parser"]
 
     def feed(self, term: Terminal, raw: bytes) -> None:

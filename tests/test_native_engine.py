@@ -1445,12 +1445,42 @@ def test_restore_immediately_after_attach(
     assert term.frame.lines[0] == "one"
 
 
+def _restore_on_engine_access(term: vt.Terminal, *methods: str) -> None:
+    """Switch threads when the attached engine is about to serve a read."""
+    from libvt.contrib import accelerator
+
+    engine = term._eng
+    assert engine is not None
+
+    class RestoreOnRead:
+        def __getattr__(self, name: str) -> object:
+            if name in methods and term._native is not None:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(accelerator.select, term, None).result(timeout=5)
+            return getattr(engine, name)
+
+    vars(term)["_eng"] = RestoreOnRead()
+
+
+def test_restore_during_feed_text_encoding_lookup() -> None:
+    """Adoption can finish while feed_text is looking up the active codec."""
+    pure, term = pair("cow")
+    for target in (pure, term):
+        target.feed(b"abc\x1b[31m")
+    _restore_on_engine_access(term, "state")
+    for target in (pure, term):
+        target.feed_text("界")
+    assert term._native is None
+    assert term._parser.offset == pure._parser.offset
+    assert term._parser.start == pure._parser.start
+    same(pure, term)
+
+
 @pytest.mark.parametrize(("prefix", "tail"), [(b"abc\x1b[", b"31"), (b"\xe7", b"\x95")])
 def test_restore_before_a_warm_read_preserves_pending_input(
     prefix: bytes, tail: bytes
 ) -> None:
     """Adoption replays pending bytes at the offset the engine actually reached."""
-    from libvt.contrib import accelerator
     from libvt.errors import CheckpointError
 
     pure, term = pair("cow", vt.Limits(max_continuation_bytes=2))
@@ -1458,17 +1488,7 @@ def test_restore_before_a_warm_read_preserves_pending_input(
         if prefix == b"\xe7":
             target.feed(BEGIN)
         target.feed_until(prefix)
-    engine = term._eng
-    assert engine is not None
-
-    class RestoreOnRead:
-        def __getattr__(self, name: str) -> object:
-            if name in {"feed", "apply"}:
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    pool.submit(accelerator.select, term, None).result(timeout=5)
-            return getattr(engine, name)
-
-    vars(term)["_eng"] = RestoreOnRead()
+    _restore_on_engine_access(term, "feed", "apply")
     for target in (pure, term):
         target.feed(tail)
     assert term._native is None
