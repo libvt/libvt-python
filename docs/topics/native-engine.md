@@ -69,12 +69,15 @@ Once the parser finishes a sequence in Python, the engine can take over
 again. Both paths publish the same frames, including synchronized updates
 that finish partway through a read.
 
-Each transfer copies the viewport. After a hand-back, the engine retries
-only if at least 64 bytes per row remain in the read. On a 24-row terminal
-that means 1,536 bytes. If the engine soon hands back another control,
-Python looks ahead by at most that many bytes for repeats.
-For example, it can handle a series of insert-line commands in one pass,
-even when the number of lines changes. The parser still processes every byte.
+Each transfer copies the viewport. After a hand-back, the engine usually
+retries only if at least 64 bytes per row remain in the read. On a 24-row
+terminal that means 1,536 bytes. If the engine soon hands back another
+control, Python looks ahead by at most that many bytes for repeats.
+
+For example, Python can handle a series of insert-line commands in one
+pass, even when the number of lines changes. The engine can still handle
+a block of text between edits, or an erase or repeat command that updates
+many cells. The parser processes every byte.
 
 Native memory has two costs that a frame's byte count does not show. A frame you
 hold keeps the style table of the generation it was published in: the table
@@ -106,17 +109,17 @@ the transfer count with {py:func}`~libvt.contrib.accelerator.counters`.
 
 The contract suite compares frames, replies and checkpoints for each
 split across Python and native runs. The table shows the share of bytes
-the engine applied across 67 streams (40,315 bytes) on CPython 3.15.2
-on Linux aarch64.
+the engine applied on CPython 3.15.2 on Linux aarch64. Each split covers
+67 streams, 40,315 bytes in all.
 
 | Split of every stream | Share applied by the engine |
 | --- | --- |
-| one read | 52.0% |
+| one read | 51.9% |
 | 1 byte per read | 88.5% |
 | 2 bytes per read | 85.7% |
 | 7 bytes per read | 82.6% |
 | 64 bytes per read | 51.8% |
-| 4,096 bytes per read | 53.8% |
+| 4,096 bytes per read | 60.2% |
 | seeded random sizes | 53.0% |
 
 Print the shares on your machine with:
