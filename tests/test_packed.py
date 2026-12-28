@@ -265,12 +265,17 @@ def test_full_erase_reuses_blank_columns_without_replacing_row_identity(
     command: bytes,
 ) -> None:
     """The Python grid can clear a whole row without repacking its cells."""
-    from libvt._packed import blank_columns
+    import unittest.mock
+
+    from libvt._packed import PackedCells, blank_columns
 
     term = Terminal(rows=2, cols=8, on_event=lambda _: None)
     term.feed(b"abcdefghij\x1b[H")
     before = term.frame
-    term.feed(command)
+    with unittest.mock.patch.object(
+        PackedCells, "cells", side_effect=AssertionError("expanded a row during erase")
+    ):
+        term.feed(command)
     cleared = term.frame
     row = cleared[0]
     assert isinstance(row, PackedRow)

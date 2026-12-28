@@ -7,7 +7,7 @@ import dataclasses
 import typing as t
 from collections import abc
 
-from ._packed import PackedRow, Viewport, as_packed, blank_columns, blank_metrics
+from ._packed import PackedRow, Viewport, as_packed, blank_row
 from .config import Config, _count
 from .frame import (
     BLANK,
@@ -110,10 +110,7 @@ class Grid:
         """Allocate a blank row with this buffer's next row identity."""
         self.sequence += 1
         if style.bg is None:
-            cols = self.size.cols
-            return PackedRow.from_columns(
-                blank_columns(cols), False, self.sequence, metrics=blank_metrics(cols)
-            )
+            return blank_row(self.size.cols, self.sequence)
         return PackedRow(
             (dataclasses.replace(BLANK, style=Style(bg=style.bg)),) * self.size.cols,
             False,
@@ -535,10 +532,7 @@ class Grid:
             and row[-1].role != "spacer"
             and not row._reflow_glyph
         ):
-            cols = self.size.cols
-            self.lines[y] = PackedRow.from_columns(
-                blank_columns(cols), False, row.identity, metrics=blank_metrics(cols)
-            )
+            self.lines[y] = blank_row(self.size.cols, row.identity)
             self.anchor = None
             return
         cells = list(row.cells)

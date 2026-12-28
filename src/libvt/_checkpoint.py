@@ -49,8 +49,7 @@ from ._packed import (
     PackedRow,
     Viewport,
     as_packed,
-    blank_columns,
-    blank_metrics,
+    blank_row,
 )
 from .errors import CheckpointError
 from .grid import Grid, _same_row_objects
@@ -1173,12 +1172,7 @@ class _Reader:
         if used == 0:
             if glyph:
                 _fail("row glyph")
-            return PackedRow.from_columns(
-                blank_columns(cols),
-                wrapped,
-                identity,
-                metrics=blank_metrics(cols),
-            )
+            return blank_row(cols, identity, wrapped=wrapped)
         texts = self._texts(record, used, glyph_limit)
         kinds = self._runs(record.get("kind"), used, _DEFAULT_KIND, 0, 63)
         pens_list = self._pen_table(record, used)
