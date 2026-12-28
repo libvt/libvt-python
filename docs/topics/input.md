@@ -68,8 +68,10 @@ all motion. For an independent connection, use
 
 Pass a single `Mouse("click", (row, col), "left")` to
 {py:meth}`~libvt.session.Process.send_event`. The session encodes the press
-and release with the same live modes and queues them together. Use separate
-`press` and `release` events to hold a button across other input.
+and release with the live modes and geometry in effect when the queue
+accepts the click. This also applies to async sessions. A transport may
+need several writes to deliver those bytes. Use separate `press` and
+`release` events to hold a button across other input.
 
 ```{doctest}
 >>> from libvt import Terminal
@@ -80,10 +82,13 @@ and release with the same live modes and queues them together. Use separate
 b'\x1b[<0;11;3M\x1b[<0;11;3m'
 ```
 
-Choose `left`, `middle` or `right` (button numbers 0, 1 or 2). A missing
-button or a wheel button raises `ValueError` even when tracking is off.
-A valid click sends no bytes with tracking off. X10 tracking sends only
-the press.
+Choose `left`, `middle` or `right` (button numbers 0, 1 or 2). Constructing
+a click with a missing button, a wheel button or a boolean raises
+`ValueError` even when tracking is off. A valid click sends no bytes with
+tracking off. X10 tracking sends only the press.
+
+If the queue refuses a click or you cancel it while waiting for space,
+neither edge enters the queue and the previous drag stays active.
 
 ## Paste more than one line
 

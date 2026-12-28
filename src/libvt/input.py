@@ -83,13 +83,29 @@ class Paste:
 
 @dataclass(frozen=True, slots=True)
 class Mouse:
-    """A pointer action at a zero-based cell and optional pixel position."""
+    """A pointer action at a zero-based cell and optional pixel position.
+
+    A click combines both edges under one input state. Construct it with
+    a left, middle or right button (0, 1 or 2). Any other value, including
+    a boolean, raises ValueError even when tracking is off.
+
+    Give the cell as (row, column) and optional pixels as (x, y). Pixel
+    reports use the cell center when only cell dimensions are available.
+    """
 
     action: MouseAction
     position: Position | tuple[int, int]
     button: int | MouseButton | None = None
     modifiers: frozenset[KeyModifier] = frozenset()
     pixels: PixelPosition | tuple[int, int] | None = None
+
+    def __post_init__(self) -> None:
+        """Reject invalid clicks before a tracker can forget a drag."""
+        if self.action == "click" and (
+            isinstance(self.button, bool) or _button(self) not in (0, 1, 2)
+        ):
+            msg = "click requires a left, middle or right button"
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -505,9 +521,6 @@ def encode(
         return _key(event, state, encoding)
     if isinstance(event, Mouse):
         if event.action == "click":
-            if _button(event) not in (0, 1, 2):
-                msg = "click requires a left, middle or right button"
-                raise ValueError(msg)
             return _mouse(replace(event, action="press"), state, cell_pixels) + _mouse(
                 replace(event, action="release"), state, cell_pixels
             )

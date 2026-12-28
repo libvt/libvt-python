@@ -85,16 +85,16 @@ the wire sequence.
 
 % example-for: input/mouse
 
-A left press in cell (1, 4) becomes the one-based SGR mouse address (5, 2) on
-the wire.
+A left click in cell (1, 4) sends both edges at the one-based SGR mouse
+address (5, 2).
 
 ```{doctest}
 >>> from libvt import Terminal
 >>> term = Terminal(rows=3, cols=8)
 >>> term.feed(b"\x1b[?1000h\x1b[?1006h")
 >>> from libvt.input import Mouse
->>> term.encode(Mouse("press", (1, 4), button="left"))
-b'\x1b[<0;5;2M'
+>>> term.encode(Mouse("click", (1, 4), button="left"))
+b'\x1b[<0;5;2M\x1b[<0;5;2m'
 ```
 
 % example-for: input/mousetracker
