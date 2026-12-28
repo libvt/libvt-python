@@ -39,6 +39,7 @@ from .._implementation import NativeAdmissionError
 from .._packed import _COLUMN, PackedRow, blank_columns, blank_metrics
 from ..config import Limits
 from ..frame import (
+    BLANK,
     Cell,
     Frame,
     Position,
@@ -71,7 +72,7 @@ _DSR = 1_000_000  # token code of CSI 5 n and CSI 6 n: base + parameter
 # also the engine's autowrap). The engine hands each to the host as a token and goes on.
 _FLAG_MODES = (1, 6, 7, 8, 25, 66, 67, 1004, 2004)
 _REENTRY_BYTES_PER_ROW = 64  # see NativeBinding._python
-_COUNTED_CSI = re.compile(rb"\x1b\[[0-9]+[@-~]")
+_EDIT = re.compile(rb"\x1b\[[0-9]*[@LMPST]")
 _START_MODES = frozenset((*_FLAG_MODES, 2026))
 _PRIVATE = re.compile(rb"\x1b\[\?([0-9]{1,4})[hl]")
 _MODE = 2_000_000  # token code of CSI ? n h and l: base + 2 n + (1 for h)
@@ -123,6 +124,31 @@ def _escape_native(raw: bytes) -> bool:
         found = _PRIVATE.match(raw, 0, 12)
         return found is not None and int(found[1]) in _START_MODES
     return True
+
+
+def _next_retry(raw: bytes, pos: int, at: int, worth: int) -> int:
+    """Delay a retry through repeats of the control Python just handled."""
+    size = at - pos
+    if not 0 < size <= 64:
+        return at
+    # Only editing counts may vary. For a query or style the parameter
+    # can decide whether the engine owns the sequence.
+    if _EDIT.fullmatch(raw, pos, at):
+        stop = at
+        repeats = 0
+        for count, match in enumerate(_EDIT.finditer(raw, at, at + worth), 1):
+            stop, repeats = match.end(), count
+    else:
+        marker = raw[pos:at]
+        repeat = raw.rfind(marker, at, at + worth)
+        if repeat < 0:
+            return at
+        stop = repeat + size
+        repeats = raw.count(marker, at, stop) if marker.startswith(b"\x1b") else 0
+    # Repeated controls can bracket a screen of native erases. Retry
+    # immediately above one unrelated escape per eight bytes.
+    other = raw.count(b"\x1b", at, stop) - repeats
+    return at if other * 8 > stop - at else stop
 
 
 type _Key = tuple[int, int, int, int]
@@ -602,7 +628,8 @@ def _payload(row: Row, cols: int) -> _Payload | str:
         styles = columns.styles
         palette = (
             None
-            if len(styles) == 1 and not any(_style_key(styles[0]))
+            if len(styles) == 1
+            and (styles[0] is BLANK.style or not any(_style_key(styles[0])))
             else tuple(_style_key(style) for style in styles)
         )
     except (ValueError, UnicodeEncodeError):
@@ -778,12 +805,15 @@ class NativeBinding:
         short_run = False
         while pos < total:
             parser = term._parser
-            origin = parser.offset
             tokens = parser._tokens(raw[pos:])
+            if not retry or total - pos <= worth:
+                yield from tokens
+                return
+            origin = parser.offset
             reenter = False
             for action in tokens:
                 yield action
-                if retry and parser.ground:
+                if parser.ground:
                     at = pos + parser.offset - origin
                     # Two actions are yielded while the byte that ended them is still
                     # to be acted on: a partial scalar flushed by a control byte, and a
@@ -794,17 +824,8 @@ class NativeBinding:
                     )
                     if short_run and not unflushed:
                         short_run = False
-                        # Estimate when the control that stopped the engine recurs.
-                        # The parser still owns every byte until a fresh ground state.
-                        if _COUNTED_CSI.fullmatch(raw, pos, at):
-                            for match in _COUNTED_CSI.finditer(raw, at, at + worth):
-                                if (
-                                    match.end() - match.start() == at - pos
-                                    and raw[match.end() - 1] == raw[at - 1]
-                                ):
-                                    retry_at = match.end()
-                        elif 0 < at - pos <= 16 and raw[pos] < 0x20:
-                            retry_at = raw.rfind(raw[pos:at], at, at + worth) + 1
+                        if raw[pos] < 0x20:
+                            retry_at = _next_retry(raw, pos, at, worth)
                     if (
                         not unflushed
                         and at >= retry_at

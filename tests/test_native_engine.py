@@ -3078,17 +3078,25 @@ def test_restore_claimed_before_recorded_feed(
 
 
 @pytest.mark.parametrize("strategy", ["cow", "copy"])
-@pytest.mark.parametrize("vary", [False, True])
-def test_dense_edits_do_not_attach_for_every_line(strategy: str, vary: bool) -> None:
+@pytest.mark.parametrize("pattern", ["fixed", "vary", "adjacent"])
+def test_dense_edits_do_not_attach_for_every_line(strategy: str, pattern: str) -> None:
     """Varying the line count keeps the hand-back cost bounded."""
     pure, native, binding = pair_with(strategy, rows=24, cols=80)
-    data = b"".join(
-        b"\x1b[3;1H" + f"\x1b[{i + 1 if vary else 1}L".encode() + b"x" * 48 + b"\r\n"
-        for i in range(128)
-    )
+    if pattern == "adjacent":
+        data = b"x\x1b[1L" * 512
+    else:
+        vary = pattern == "vary"
+        data = b"".join(
+            b"\x1b[3;1H"
+            + f"\x1b[{i + 1 if vary else 1}L".encode()
+            + b"x" * 48
+            + b"\r\n"
+            for i in range(128)
+        )
     pure.feed(data)
     native.feed(data)
     same(pure, native)
+    assert pure._parser.offset == native._parser.offset == len(data)
     assert 0 < binding.counters()["attaches"] <= 12
 
 
@@ -3116,13 +3124,20 @@ def test_sparse_edits_keep_the_printable_or_styled_tail(
 
 
 @pytest.mark.parametrize("strategy", ["cow", "copy"])
-def test_ordinary_style_after_oversize_parameter_stays_native(strategy: str) -> None:
-    """A long parameter and an ordinary SGR happen to share their final."""
+@pytest.mark.parametrize(
+    ("unsupported", "supported"),
+    [(b"100000000000000m", b"32m"), (b"99999999999m", b"00000000032m"), (b"7n", b"6n")],
+    ids=["shorter-style", "same-width-style", "status"],
+)
+def test_retry_distinguishes_params_of_queries_and_styles(
+    strategy: str, unsupported: bytes, supported: bytes
+) -> None:
+    """The parameter decides whether a status request or style can run natively."""
     pure, native, binding = pair_with(strategy, rows=24, cols=80)
-    tail = (b"\x1b[32mLOG " + b"z" * 50 + b"\x1b[m\r\n") * 100
-    data = (b"x" * 48 + b"\x1b[100000000000000m\r\n") * 8 + tail
-    pure.feed(data)
-    native.feed(data)
+    prefix = (b"x" * 48 + b"\x1b[" + unsupported + b"\r\n") * 8
+    tail = (b"\x1b[" + supported + b"LOG " + b"z" * 50 + b"\x1b[m\r\n") * 100
+    pure.feed(prefix + tail)
+    native.feed(prefix + tail)
     same(pure, native)
     assert binding.counters()["bytes_applied"] >= len(tail)
 
@@ -3136,3 +3151,18 @@ def test_invalid_bytes_keep_native_printable_spans(strategy: str) -> None:
     native.feed(data)
     same(pure, native)
     assert binding.counters()["bytes_applied"] >= len(data) // 2
+
+
+@pytest.mark.parametrize("strategy", ["cow", "copy"])
+@pytest.mark.parametrize("control", [b"\x1b[?12l", b"\x1b[1L"])
+def test_repeated_controls_keep_native_screen_erases(
+    strategy: str, control: bytes
+) -> None:
+    """The same control can bracket an entire screen of erase-line commands."""
+    pure, native, binding = pair_with(strategy, rows=52, cols=132)
+    erase = b"\x1b[K\r\n" * 52
+    data = b"\x1b(B\x1b[m" + (control + erase) * 2 + control + b"x" * 4096
+    pure.feed(data)
+    native.feed(data)
+    same(pure, native)
+    assert binding.counters()["erase_applied"] == 104
