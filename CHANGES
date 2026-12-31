@@ -17,6 +17,14 @@ This prevents `KeyError` and `AttributeError` during the switch. A split
 control sequence keeps its original byte offset, so checkpoint limits
 count the whole sequence.
 
+#### Window operations and rectangle commands (#294)
+
+Only a plain `CSI … t` requests a window operation. A rectangle command
+ending in `$t` or a private sequence ending in `t` no longer requests a
+resize, elicits a window reply or changes the saved title stack. The
+{doc}`xterm preset <topics/guest-profiles>` no longer advertises rectangular
+editing to child programs.
+
 ## libvt 0.0.1a15 (2026-12-19)
 
 `libvt` 0.0.1a15 moves the canonical documentation site and package metadata
