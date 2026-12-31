@@ -33,6 +33,14 @@ resize, elicits a window reply or changes the saved title stack. The
 {doc}`xterm preset <topics/guest-profiles>` no longer advertises rectangular
 editing to child programs.
 
+### Documentation
+
+#### Click the right button when labels repeat (#297)
+
+The {doc}`full-screen guide <topics/full-screen-programs>` shows how to
+select a label by row and click it after wide and combining characters.
+The blocking and async examples wait for the program to confirm the click.
+
 ## libvt 0.0.1a15 (2026-12-19)
 
 `libvt` 0.0.1a15 moves the canonical documentation site and package metadata

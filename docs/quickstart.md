@@ -66,9 +66,11 @@ with vt.spawn([sys.executable, "-u", "-c", program], rows=5, cols=20) as child:
 Each `timeout` is a failure deadline — passing waits return immediately.
 In pytest, pass deadlines through {fixture}`vt_timeout` and set
 `LIBVT_TIMEOUT_SCALE=3` for slow CI runners.
-{py:meth}`~libvt.observation.Observer.wait_for_appearance` catches redraws even if
-the program immediately paints over them. See {doc}`sessions and adapters <topics/hosting>`
-for async sessions and external streams.
+{py:meth}`~libvt.observation.Observer.wait_for_appearance` can catch a message
+in a published frame even after a later redraw replaces it. Text overwritten
+before publication can escape the observer. See
+{doc}`Wait for a transient repaint <topics/session-waits>` for both cases and
+{doc}`sessions and adapters <topics/hosting>` for async sessions and external streams.
 
 ## Assert a physical screen
 
@@ -84,5 +86,6 @@ assert_box(term, "┌────┐\n│界! │\n└────┘", cursor=(
 Download and run the {ref}`Syrupy fixture test <save-a-snapshot-with-pytest>`
 to save a styled wide cell and compare it on later runs. See
 {doc}`Test a full-screen program <topics/full-screen-programs>` for curses,
-readline, and fzf drivers, and {doc}`Replay a failed test <topics/failure-replay>`
-to save and inspect the raw wire bytes behind a mismatch.
+readline, mouse input, and fzf. See
+{doc}`Replay a failed test <topics/failure-replay>` to save and inspect the raw
+wire bytes behind a mismatch.

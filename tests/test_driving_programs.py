@@ -59,6 +59,8 @@ def test_every_pytest_recipe_on_the_page_passes(tmp_path: pathlib.Path) -> None:
         if b.language == "python" and "def test_" in b.body
     ]
     assert {m for b in snippets for m in re.findall(r"def (test_\w+)", b.body)} == {
+        "test_click",
+        "test_async_click",
         "test_readline_prompt",
         "test_fzf_picks_a_line",
         "test_async_child",
@@ -74,6 +76,7 @@ def test_every_pytest_recipe_on_the_page_passes(tmp_path: pathlib.Path) -> None:
         expected.append("fzf is not installed")
     if not POSIX:
         expected.append("readline needs a POSIX terminal")
+        expected.extend(["uses POSIX tty"] * 2)
     if shutil.which("tmux") is None:
         expected.append("tmux is not installed")
     assert sorted(skipped) == sorted(expected)
