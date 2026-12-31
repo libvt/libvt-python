@@ -1418,6 +1418,243 @@ def test_a_full_style_table_rolls_over_without_changing_any_frame(
     assert counters["live_bytes"] - live0 < 4_000_000
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_restore_immediately_after_attach(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A restore can adopt the engine before its first read configures modes."""
+    from libvt.contrib import accelerator
+
+    _, term, binding = pair_with("cow")
+    attach = binding._attach
+
+    def attach_then_restore(owner: vt.Terminal) -> bool:
+        assert attach(owner)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(accelerator.select, owner, None).result(timeout=5)
+        return True
+
+    monkeypatch.setattr(binding, "_attach", attach_then_restore)
+    if partial:
+        assert term.feed_until(b"!one", offset=1).offset == 4
+    else:
+        term.feed(b"one")
+    assert term._native is None
+    assert "_native_engine_sync" not in vars(term)
+    assert term._parser.offset == 3
+    assert term.frame.lines[0] == "one"
+
+
+def _restore_on_engine_access(term: vt.Terminal, *methods: str) -> None:
+    """Switch threads when the attached engine is about to serve a read."""
+    from libvt.contrib import accelerator
+
+    engine = term._eng
+    assert engine is not None
+
+    class RestoreOnRead:
+        def __getattr__(self, name: str) -> object:
+            if name in methods and term._native is not None:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(accelerator.select, term, None).result(timeout=5)
+            return getattr(engine, name)
+
+    vars(term)["_eng"] = RestoreOnRead()
+
+
+def test_restore_during_feed_text_encoding_lookup() -> None:
+    """Adoption can finish while feed_text is looking up the active codec."""
+    pure, term = pair("cow")
+    for target in (pure, term):
+        target.feed(b"abc\x1b[31m")
+    _restore_on_engine_access(term, "state")
+    for target in (pure, term):
+        target.feed_text("界")
+    assert term._native is None
+    assert term._parser.offset == pure._parser.offset
+    assert term._parser.start == pure._parser.start
+    same(pure, term)
+
+
+@pytest.mark.parametrize(("prefix", "tail"), [(b"abc\x1b[", b"31"), (b"\xe7", b"\x95")])
+def test_restore_before_a_warm_read_preserves_pending_input(
+    prefix: bytes, tail: bytes
+) -> None:
+    """Adoption replays pending bytes at the offset the engine actually reached."""
+    from libvt.errors import CheckpointError
+
+    pure, term = pair("cow", vt.Limits(max_continuation_bytes=2))
+    for target in (pure, term):
+        if prefix == b"\xe7":
+            target.feed(BEGIN)
+        target.feed_until(prefix)
+    _restore_on_engine_access(term, "feed", "apply")
+    for target in (pure, term):
+        target.feed(tail)
+    assert term._native is None
+    assert term._parser.offset == pure._parser.offset
+    assert term._parser.start == pure._parser.start
+    assert term._dirty == pure._dirty
+    if tail == b"31":
+        for target in (pure, term):
+            with pytest.raises(CheckpointError, match=r"continuation \(4 bytes\)"):
+                target.checkpoint()
+    else:
+        same(pure, term)
+
+
+def test_restore_during_an_empty_held_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ground step at the buffer end has no bytes to keep the engine busy."""
+    from libvt.contrib import _native_engine, accelerator
+    from libvt.terminal import Boundary
+
+    pure, term, binding = pair_with("cow")
+    for target in (pure, term):
+        target.feed(BEGIN)
+        target.feed_until(b"x")
+    commit = binding.commit
+
+    def restore_then_commit(owner: vt.Terminal, engine: _native_engine._Engine) -> None:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(accelerator.select, owner, None).result(timeout=5)
+        commit(owner, engine)
+
+    monkeypatch.setattr(binding, "commit", restore_then_commit)
+    for target in (pure, term):
+        step = target.feed_until(b"!", offset=1, stop=Boundary.GROUND)
+        assert step.offset == 1
+        target.feed(b"y" + END)
+    assert term._native is None
+    same(pure, term)
+
+
+def test_restore_after_selecting_an_observed_feed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An observer still sees the read when restore removes the native listeners."""
+    from libvt.contrib import accelerator
+
+    _, term, binding = pair_with("cow")
+    term.feed(b"one")
+    feed = binding.feed
+
+    def restore_then_feed(owner: vt.Terminal, raw: bytes) -> None:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(accelerator.select, owner, None).result(timeout=5)
+        feed(owner, raw)
+
+    monkeypatch.setattr(binding, "feed", restore_then_feed)
+    with term.observe() as seen:
+        term.feed(b"two")
+        assert seen.wait_for_appearance("onetwo", timeout=0).lines[0] == "onetwo"
+    assert term._native is None
+    assert term._parser.offset == 6
+
+
+def _restore_before_apply(
+    monkeypatch: pytest.MonkeyPatch, binding: NativeBinding
+) -> None:
+    """Switch to Python on another thread before the engine accepts a byte."""
+    from libvt.contrib import accelerator
+
+    run = binding._run
+
+    def restore_then_run(
+        owner: vt.Terminal, raw: bytes, *, seal: bool
+    ) -> tuple[int, int]:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(accelerator.select, owner, None, mode="engine").result(
+                timeout=5
+            )
+        return run(owner, raw, seal=seal)
+
+    monkeypatch.setattr(binding, "_run", restore_then_run)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_restore_before_native_apply_keeps_each_byte_once(
+    monkeypatch: pytest.MonkeyPatch,
+    partial: bool,
+) -> None:
+    """Restore after prefix selection and before the engine accepts any byte."""
+    _, term, binding = pair_with("cow")
+    _restore_before_apply(monkeypatch, binding)
+    data = b"one" + BEGIN + b"two" + END
+    if partial:
+        step = term.feed_until(b"!" + data + b"tail", offset=1)
+        assert step.offset == 1 + len(data)
+    else:
+        term.feed(data)
+    assert term._native is None
+    assert binding.counters()["bytes_applied"] == 0
+    assert term._parser.offset == len(data)
+    assert term.frame.lines[0] == "onetwo"
+
+
+def test_restore_while_checking_the_feed_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restore can clear the selection while feed_until checks its stop flags."""
+    from libvt.contrib import accelerator
+    from libvt.terminal import Boundary
+
+    _, term, binding = pair_with("cow")
+    term.feed(b"one")
+    check = Boundary.__and__
+
+    def restore_then_check(stop: Boundary, flag: Boundary) -> Boundary:
+        if flag is Boundary.GROUND:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(accelerator.select, term, None).result(timeout=5)
+        return check(stop, flag)
+
+    monkeypatch.setattr(Boundary, "__and__", restore_then_check)
+    step = term.feed_until(
+        b"!two" + BEGIN + b"held", offset=1, stop=Boundary.SYNC_START
+    )
+    assert step.offset == 4 + len(BEGIN)
+    assert term._native is None
+    assert binding.counters()["bytes_applied"] == 3
+    assert term._parser.offset == 6 + len(BEGIN)
+    assert term.frame.lines[0] == "onetwo"
+
+
+@pytest.mark.parametrize("boundary", [BEGIN, END])
+def test_restore_waits_for_the_bytes_after_a_sync_boundary(
+    monkeypatch: pytest.MonkeyPatch, boundary: bytes
+) -> None:
+    """Publishing a synchronized update can leave bytes in the same read."""
+    from libvt.contrib import _native_engine, accelerator
+
+    pure, term, binding = pair_with("cow")
+    prefix = b"one" + (BEGIN if boundary == END else b"")
+    for target in (pure, term):
+        target.feed(prefix)
+    apply_mode = binding._mode_token
+    handles_sync = hasattr(term._eng, "seal_sync")
+    monkeypatch.setattr(_native_engine, "_CLAIM_SECONDS", 0.0)
+
+    def restore_after_mode(
+        owner: vt.Terminal, engine: _native_engine._Engine, mode: int, enabled: bool
+    ) -> None:
+        apply_mode(owner, engine, mode, enabled)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            restore = pool.submit(accelerator.select, owner, None)
+            with pytest.raises(RuntimeError, match="restore timed out"):
+                restore.result(timeout=5)
+
+    monkeypatch.setattr(binding, "_mode_token", restore_after_mode)
+    for target in (pure, term):
+        target.feed(boundary + b"two")
+    if handles_sync:
+        assert binding.counters()["bytes_applied"] == len(prefix) + len(boundary) + 3
+    accelerator.select(term, None)
+    for target in (pure, term):
+        target.feed(END)
+    assert term.frame.lines[0] == "onetwo"
+    same(pure, term)
+
+
 @pytest.mark.parametrize("strategy", ["cow", "copy"])
 def test_a_restore_on_another_thread_waits_for_the_read_in_flight(
     strategy: str,

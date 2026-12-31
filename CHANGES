@@ -6,6 +6,17 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Fixes
+
+#### Switching a running terminal to Python (#296)
+
+If another thread calls {func}`select(term, None) <libvt.contrib.accelerator.select>`
+before the native engine accepts a read, {meth}`~libvt.terminal.Terminal.feed`
+and {meth}`~libvt.terminal.Terminal.feed_until` finish the read in Python.
+This prevents `KeyError` and `AttributeError` during the switch. A split
+control sequence keeps its original byte offset, so checkpoint limits
+count the whole sequence.
+
 ## libvt 0.0.1a15 (2026-12-19)
 
 `libvt` 0.0.1a15 moves the canonical documentation site and package metadata

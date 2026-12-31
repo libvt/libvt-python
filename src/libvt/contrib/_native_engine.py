@@ -1,14 +1,14 @@
-"""Opt-in native engine for packed rows: one call per read, lazy publication.
+"""Native emulation of packed rows with lazy publication.
 
-The engine owns the viewport rows between hand-backs. A read made of printable
-ASCII, line controls, styled text (SGR), cursor movement, erase, REP and opaque
-control strings is parsed, applied and sealed in one native call. A sequence split
-across reads stays inside the engine as pending bytes. The first byte or sequence the
-engine does not own stops the call at its exact offset; this module then moves the
-native state into the Python grid, replays any pending bytes through the Python
-parser, and Python parses the rest of the read. A finished OSC 0, 1, 2 or 8 comes back
-as a token that this module applies without giving up the viewport; the engine writes
-the current hyperlink into every cell and keeps it across ESC 7 and ESC 8.
+The engine owns the viewport between transfers to Python. It applies printable
+ASCII, line controls, styled text (SGR), cursor movement, erasure, REP and opaque
+control strings. The binding counts the bytes the engine accepted before it
+seals the read. A split sequence stays in the engine until more input arrives.
+
+When the engine stops at a sequence it cannot handle, the binding adopts the
+viewport and replays any pending bytes through the Python parser. Python can
+return the rest of the read to the engine. Finished OSC 0, 1, 2 and 8 tokens
+let the binding update titles and links without transferring the viewport.
 
 A terminal reads the latest sealed frame through its binding. A change that needs
 the Python grid first transfers the viewport back. The terminal, its grid and
@@ -220,7 +220,7 @@ class _Engine(t.Protocol):
     def feed(self, data: abc.Buffer, /) -> int: ...
     def apply(self, data: abc.Buffer, /) -> int: ...
     def seal(self) -> bool: ...
-    def seal_force(self) -> bool: ...
+    def seal_sync(self, force: bool, /) -> bool: ...
     def hold(self, hold: object, /) -> None: ...
     def modes(self, own: abc.Buffer, own_sync: bool, /) -> None: ...
     def leave(self) -> None: ...
@@ -698,9 +698,12 @@ class NativeBinding:
             self._detach(term)
             return 0, tried
         want = own_sync and sync
-        if d.get("_native_engine_sync", sync) != want:
-            eng.modes(own, want)
-        d["_native_engine_sync"] = want
+        if d.get("_native_engine_sync") != want:
+            with d["_pubs"].lock:
+                if d["_eng"] is not eng:  # A restore adopted it before the mode change.
+                    return 0, tried
+                eng.modes(own, want)
+                d["_native_engine_sync"] = want
         try:
             consumed, left = self._run(term, raw, seal=False)
         except BaseException:
@@ -725,12 +728,11 @@ class NativeBinding:
     def actions(
         self, term: Terminal, raw: bytes, own_sync: bool = True
     ) -> abc.Iterator[_Token]:
-        """Yield the actions Python parses from one read; the engine takes the rest.
+        """Yield the actions Python parses during one read.
 
-        The engine applies every stretch it owns. When it hands bytes back, Python
-        parses them, and at the next ground state the engine is offered the remainder
-        again. Nothing is published in between: the final seal, or Python's publish
-        after a last hand-back, decides against the frame published before the read.
+        Python handles sequences the engine returns to it. The engine can
+        resume at a later ground state. A synchronized update can publish
+        a frame before the end of the read.
         """
         if type(term) is Terminal and term._eng is None:
             skip = False
@@ -816,10 +818,13 @@ class NativeBinding:
             # Under a hold _publish returns early, and every action since the hold began
             # (or since the engine attached to one) has set the flag. Bytes the engine
             # keeps as the start of an unfinished sequence have not dispatched one yet.
-            offset = d["_nparser"].offset - engine.pending_length
-            if offset > d["_native_mark"]:
-                d["_dirty"] = True
-            d["_native_mark"] = offset
+            with d["_pubs"].lock:
+                if d["_eng"] is not engine:  # An empty step can race a restore.
+                    return
+                offset = d["_nparser"].offset - engine.pending_length
+                if offset > d["_native_mark"]:
+                    d["_dirty"] = True
+                d["_native_mark"] = offset
         if term._listeners:
             # Seal and offer under the hub lock, so a reader's catch-up cannot take the
             # publication between them and leave an armed Observer without it.
@@ -937,46 +942,34 @@ class NativeBinding:
         else:
             start = eng.state()[9]
             if start >= 0:
-                d["_parser"].start = d["_native_base"] + start
+                with d["_pubs"].lock:
+                    if d["_eng"] is eng:  # Otherwise adoption already set the offset.
+                        d["_parser"].start = d["_native_base"] + start
         return d["_parser"]
 
     def feed(self, term: Terminal, raw: bytes) -> None:
         """Feed one read to an attached terminal and publish it."""
-        d = term.__dict__
-        if d["_listeners"]:
-            # One lock spans the feed and the offer to armed Observers, so a
-            # reader thread's catch-up cannot drain the publication between.
-            with d["_pubs"].lock:
-                self._feed(term, raw)
-        else:
-            self._feed(term, raw)
-
-    def _feed(self, term: Terminal, raw: bytes) -> None:
-        _, left = self._run(term, raw, seal=True)
-        if left == _CLAIMED:  # a restore on another thread owns the engine
-            self._detach(term)
-            term.feed(raw)
-        elif left:
-            self._handback(term, raw, left)
-        elif term._listeners:
-            self._native_deliver(term)
+        # Hold the publication lock until armed observers have the read.
+        # A restore may already have removed the engine's listener list.
+        with term.__dict__["_pubs"].lock:
+            _, left = self._run(term, raw, seal=True)
+            if left == _CLAIMED:
+                self._detach(term)
+                term.feed(raw)
+            elif left:
+                self._handback(term, raw, left)
+            elif term._listeners:
+                self._native_deliver(term)
 
     def finish_feed(self, term: Terminal, raw: bytes, left: int) -> None:
         """Finish a read whose first call did not consume everything."""
         d = term.__dict__
-        if (
-            left == _CLAIMED
-        ):  # a restore on another thread claimed the engine before any byte
-            with d["_pubs"].lock:  # serialized with the adoption, which may be running
-                self._detach(term)
-                d["_parser"].offset -= len(raw)  # Terminal.feed counted the read
+        if left == _CLAIMED:  # No byte was accepted before the restore.
+            self._detach(term)
             term.feed(raw)
             return
         eng = d["_eng"]
         parser = d["_nparser"]
-        parser.offset -= len(
-            raw
-        )  # Terminal.feed counted the read; count what was consumed
         if left < 0:  # stopped at a token: continue from there
             left = ~left
             parser.offset += len(raw) - left
@@ -1002,8 +995,10 @@ class NativeBinding:
         """Apply raw natively, taking each token on the way: (consumed, left)."""
         d = term.__dict__
         eng = d["_eng"]
-        parser = d["_nparser"]
-        run = eng.feed if seal else eng.apply
+        parser = d.get("_nparser")
+        if eng is None or parser is None:  # A restore finished before this read.
+            return 0, _CLAIMED
+        run = eng.apply
         total = len(raw)
         pos = 0
         view = raw
@@ -1017,14 +1012,12 @@ class NativeBinding:
             step = len(view) - left
             parser.offset += step
             pos += step
-            if not token:
-                return pos, left
-            self._token(term, eng)
-            if not left:
-                # The read ended on the token, so nothing sealed it yet.
-                if seal:
+            if token:
+                self._token(term, eng)
+            if not token or not left:
+                if seal and not left:
                     eng.seal()
-                return pos, 0
+                return pos, left
             view = memoryview(raw)[pos:total]
 
     def _token(self, term: Terminal, eng: _Engine) -> None:
@@ -1087,7 +1080,8 @@ class NativeBinding:
         committing = False
         if n == 2026:
             if enabled and not d["_hold"]:
-                term._commit_input()  # Terminal._publish() before the hold starts
+                d["_dirty"] = False
+                self._seal_sync(term, eng, force=False)
             self.catch_up(term)
             if enabled and not d["_hold"]:
                 d["_token_serial"] += 1
@@ -1118,17 +1112,15 @@ class NativeBinding:
         if n == 2026:
             eng.hold(d["_hold"] is not None)
         if committing:
-            # Terminal._end_hold: the commit publishes even when nothing changed.
-            if term._listeners:
-                with d["_pubs"].lock:
-                    eng.seal_force()
-                    self._native_deliver(term)
-            else:
-                eng.seal_force()
-                if term._listeners:
-                    with d["_pubs"].lock:
-                        self._native_deliver(term)
+            self._seal_sync(term, eng, force=True)
         self.tokens += 1
+
+    def _seal_sync(self, term: Terminal, eng: _Engine, *, force: bool) -> None:
+        """Publish inside a read without letting a restore take its remaining bytes."""
+        with term.__dict__["_pubs"].lock:
+            eng.seal_sync(force)
+            if term._listeners:
+                self._native_deliver(term)
 
     def handback(self, term: Terminal, raw: bytes, left: int) -> None:
         """Adopt the engine state, then let Python parse the bytes it did not own."""
@@ -1388,7 +1380,8 @@ class NativeBinding:
             if term._fixed_mode_status(10000 + ansi) is None:
                 bit = _OWN_ANSI + ansi
                 own[bit >> 3] |= 1 << (bit & 7)
-        sync = term._fixed_mode_status(2026) is None
+        # Older standalone shims release the read gate at every publication.
+        sync = term._fixed_mode_status(2026) is None and hasattr(engine, "seal_sync")
         engine.modes(bytes(own), sync)
         engine.hold(bool(term._hold))
         engine.set_link(term._link)
@@ -1421,6 +1414,7 @@ class NativeBinding:
             d["_eng"] = engine
             d["_native_own"] = bytes(own)
             d["_native_sync"] = sync
+            d["_native_engine_sync"] = sync
             d["_native_hist"] = hist_rows > 0
             if not inactive_same:
                 d["_native_inactive"] = retained
@@ -2014,9 +2008,9 @@ def install(
 def restore(term: Terminal) -> None:
     """Return one terminal to the pure Python path, adopting any native state first.
 
-    Safe against a feed on another thread: the selection is dropped first, so no later
-    attach finds it; the engine is claimed, which waits for a read in flight and makes
-    the next one apply nothing; and the adoption then runs under the publication lock.
+    Clear the selection to prevent a new attach. Claiming the engine waits for
+    its part of the current read and makes the next call apply no bytes. Adopt
+    the viewport under the publication lock.
     """
     d = term.__dict__
     with d["_pubs"].lock:
