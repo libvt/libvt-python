@@ -37,7 +37,7 @@ XTERM = Profile(
     version="xterm/388",
     identity=Identity(
         name="xterm",
-        da1=b"\x1b[?64;1;2;4;6;9;15;16;17;18;21;22;28c",
+        da1=b"\x1b[?64;1;2;4;6;9;15;16;17;18;21;22c",
         da2=b"\x1b[>41;388;0c",
         version_reply="XTerm(388)",
     ),
