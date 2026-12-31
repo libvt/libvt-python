@@ -729,8 +729,12 @@ class Terminal:
                 return
         raw = wire_bytes(data)
         self._begin_feed(raw)
-        self._ingest(raw)
-        self._commit_input()
+        try:
+            self._ingest(raw)
+            self._commit_input()
+        except BaseException:
+            self._abandon_input()
+            raise
 
     def _begin_feed(self, raw: bytes) -> None:
         if self._finished or self._failed:
@@ -751,6 +755,12 @@ class Terminal:
                 return
         self._journal("publish")
         self._publish()
+
+    def _abandon_input(self) -> None:
+        """Free an attached engine's gate when a read raised before its seal."""
+        engine = self._eng
+        if engine is not None:
+            engine.leave()
 
     def _journalled_actions(self, raw: bytes) -> abc.Iterator[parser._Token]:
         origin = self._parser.offset
@@ -790,12 +800,20 @@ class Terminal:
         """Yield execution between existing publications from one input read."""
         self._begin_feed(raw)
         published = self._serial
-        for action in self._input_actions(raw, journal=True):
-            self._dispatch(action)
-            if self._serial != published:
-                yield
-                published = self._serial
-        self._commit_input()
+        try:
+            for action in self._input_actions(raw, journal=True):
+                self._dispatch(action)
+                if self._serial != published:
+                    yield
+                    published = self._serial
+            self._commit_input()
+        except GeneratorExit:
+            # A caller dropped the read between publications, where Python owns the
+            # grid. A late close must not free the gate of a read that began since.
+            raise
+        except BaseException:
+            self._abandon_input()
+            raise
 
     def feed_until(
         self,
@@ -831,27 +849,32 @@ class Terminal:
         start = offset
         self._flags = Boundary(0)
         try:
-            engine = self._native  # A restore can clear the selection during the check.
-            if engine is not None and not stop & Boundary.GROUND:
-                offset += engine.prefix(
-                    self,
-                    raw[offset:],
-                    not stop & (Boundary.SYNC_START | Boundary.SYNC_END),
-                )
-            if offset < len(raw) and self._eng is not None:
-                self._quiesce_native()  # Python takes the rest, a byte at a time
-            while offset < len(raw):
-                offset += 1
-                self._ingest(raw[offset - 1 : offset], native=False)
-                if self._parser.ground:
-                    self._flags |= Boundary.GROUND
-                if self._flags & stop:
-                    break
-                self._flags = Boundary(0)
-        finally:
-            if self._raw_recorder is not None and start < offset:
-                self._raw_recorder.on_feed(memoryview(raw)[start:offset])
-        self._commit_input()
+            try:
+                # A restore can clear the selection during the check.
+                engine = self._native
+                if engine is not None and not stop & Boundary.GROUND:
+                    offset += engine.prefix(
+                        self,
+                        raw[offset:],
+                        not stop & (Boundary.SYNC_START | Boundary.SYNC_END),
+                    )
+                if offset < len(raw) and self._eng is not None:
+                    self._quiesce_native()  # Python takes the rest, a byte at a time
+                while offset < len(raw):
+                    offset += 1
+                    self._ingest(raw[offset - 1 : offset], native=False)
+                    if self._parser.ground:
+                        self._flags |= Boundary.GROUND
+                    if self._flags & stop:
+                        break
+                    self._flags = Boundary(0)
+            finally:
+                if self._raw_recorder is not None and start < offset:
+                    self._raw_recorder.on_feed(memoryview(raw)[start:offset])
+            self._commit_input()
+        except BaseException:
+            self._abandon_input()
+            raise
         return Step(offset, self._flags & stop, offset == len(raw))
 
     def finish(self) -> None:

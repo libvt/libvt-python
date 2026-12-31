@@ -2411,6 +2411,55 @@ def test_a_read_that_raised_frees_the_gate_for_a_restore(
     assert native.__dict__.get("_eng") is None and type(native) is vt.Terminal
 
 
+@pytest.mark.parametrize(
+    ("recorded", "warm", "entry"),
+    [
+        (True, True, "feed"),
+        (True, True, "feed_until"),
+        (True, True, "batches"),
+        (False, False, "feed"),  # a warm read without a recorder takes the fast path
+        (False, True, "feed_until"),
+        (False, True, "batches"),
+    ],
+)
+def test_a_read_interrupted_before_its_seal_frees_the_gate(
+    recorded: bool, warm: bool, entry: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt after the engine applied a read must not hold its gate."""
+    from libvt.contrib import _native_engine, accelerator
+
+    recorder = FlightRecorder() if recorded else None
+    term = vt.Terminal(recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY, mode="engine")
+    if warm:
+        term.feed(b"warm")
+    binding = served(term)
+    seen = (b"warm" if warm else b"") + b"read"
+
+    def interrupt(*args: object) -> None:
+        # Stands in for Ctrl-C or a signal timeout that lands before the seal.
+        raise KeyboardInterrupt
+
+    reads: dict[str, Callable[[bytes], object]] = {
+        "feed": term.feed,
+        "feed_until": term.feed_until,
+        "batches": lambda data: list(term._feed_batches(data)),
+    }
+    with monkeypatch.context() as patch:
+        patch.setattr(binding, "commit", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            reads[entry](b"read")
+    assert binding.counters()["bytes_applied"] == len(seen)  # the engine took the read
+    monkeypatch.setattr(_native_engine, "_CLAIM_SECONDS", 0.3)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(accelerator.select, term, None).result(timeout=5)
+    assert term.__dict__.get("_eng") is None and term._native is None
+    term.feed(b"!")
+    assert term.frame.lines[0] == (seen + b"!").decode()
+    assert recorder is None or recorder.tail() == seen + b"!"
+
+
 def test_the_claim_waits_on_a_clock_and_a_failed_restore_keeps_the_engine(
     monkeypatch: pytest.MonkeyPatch,
     vt_timeout: Callable[[float], float],
