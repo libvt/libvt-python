@@ -694,6 +694,13 @@ def _row_from_state(
     )
 
 
+def blank_row(cols: int, identity: int, *, wrapped: bool = False) -> PackedRow:
+    """Give a row its own identity while sharing untouched columns and metrics."""
+    return PackedRow.from_columns(
+        blank_columns(cols), wrapped, identity, metrics=blank_metrics(cols)
+    )
+
+
 def as_packed(row: Row) -> PackedRow:
     if isinstance(row, PackedRow):
         return row

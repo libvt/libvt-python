@@ -7,7 +7,7 @@ import dataclasses
 import typing as t
 from collections import abc
 
-from ._packed import PackedRow, Viewport, as_packed, blank_columns, blank_metrics
+from ._packed import PackedRow, Viewport, as_packed, blank_row
 from .config import Config, _count
 from .frame import (
     BLANK,
@@ -110,10 +110,7 @@ class Grid:
         """Allocate a blank row with this buffer's next row identity."""
         self.sequence += 1
         if style.bg is None:
-            cols = self.size.cols
-            return PackedRow.from_columns(
-                blank_columns(cols), False, self.sequence, metrics=blank_metrics(cols)
-            )
+            return blank_row(self.size.cols, self.sequence)
         return PackedRow(
             (dataclasses.replace(BLANK, style=Style(bg=style.bg)),) * self.size.cols,
             False,
@@ -506,7 +503,9 @@ class Grid:
         if not protect:
             self._erase_graphic_cells(y, start, stop)
         requested_start, requested_stop = start, stop
-        if row[start].role == "continuation" or _spacer_pair(row.cells, start):
+        if row[start].role == "continuation" or (
+            start > 0 and _spacer_pair(row.cells, start)
+        ):
             start -= 1
         if row[stop - 1].width == 2:
             stop = min(stop + 1, self.size.cols)
@@ -525,6 +524,17 @@ class Grid:
                 spacer_only=command == "ECH"
                 or (stop < self.size.cols and not prefix_erase),
             )
+        if (
+            not protect
+            and requested_start == 0
+            and requested_stop == self.size.cols
+            and style.bg is None
+            and row[-1].role != "spacer"
+            and not row._reflow_glyph
+        ):
+            self.lines[y] = blank_row(self.size.cols, row.identity)
+            self.anchor = None
+            return
         cells = list(row.cells)
         blank = dataclasses.replace(BLANK, style=Style(bg=style.bg))
         next_wide = (

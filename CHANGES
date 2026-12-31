@@ -6,6 +6,14 @@
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### What's new
+
+#### Faster full-line erases in Python (#295)
+
+Programs that clear whole lines before redrawing them spend less time
+erasing cells with the default background. Each cleared row keeps its
+identity. Previously published frames retain their text and styles.
+
 ### Fixes
 
 #### Switching a running terminal to Python (#296)
