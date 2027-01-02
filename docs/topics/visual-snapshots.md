@@ -271,6 +271,8 @@ indexed underline without writing new cells.
 (True, True)
 ```
 
+(topics-snapshots-offline-report)=
+
 ## Review a failure offline
 
 The {download}`report example <../../examples/failure_report.py>` compares two

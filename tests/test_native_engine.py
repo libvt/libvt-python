@@ -2495,6 +2495,45 @@ def test_paused_batch_throw_does_not_abandon_a_later_read(
     assert calls == []
 
 
+def test_resumed_batch_interrupt_frees_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: Callable[[float], float],
+) -> None:
+    """An interrupt after resuming from yield must still release the gate."""
+    from libvt.contrib import _native_engine, accelerator
+
+    term = vt.Terminal()
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY, mode="engine")
+    term.feed(b"warm\r\n")
+    binding = served(term)
+    calls: list[str] = []
+    abandon = term._abandon_input
+
+    def record() -> None:
+        calls.append("abandon")
+        abandon()
+
+    def interrupt(*args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(term, "_abandon_input", record)
+    batches = term._feed_batches(BEGIN + b"one" + END + b"x" * 2048)
+    assert isinstance(batches, Generator)
+    next(batches)
+    assert term.frame.lines[1] == "one"
+    with monkeypatch.context() as patch:
+        patch.setattr(binding, "commit", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            next(batches)
+    assert calls == ["abandon"]
+    assert binding.counters()["bytes_applied"] >= len(b"warm\r\n") + 2048
+    monkeypatch.setattr(_native_engine, "_CLAIM_SECONDS", 0.3)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(accelerator.select, term, None).result(timeout=vt_timeout(10))
+    assert term.__dict__.get("_eng") is None and term._native is None
+
+
 def test_the_claim_waits_on_a_clock_and_a_failed_restore_keeps_the_engine(
     monkeypatch: pytest.MonkeyPatch,
     vt_timeout: Callable[[float], float],
