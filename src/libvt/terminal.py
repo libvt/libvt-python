@@ -806,17 +806,13 @@ class Terminal:
                 self._dispatch(action)
                 if self._serial != published:
                     yielded = True
-                    try:
-                        yield
-                    finally:
-                        yielded = False
+                    yield
+                    yielded = False
                     published = self._serial
             self._commit_input()
-        except GeneratorExit:
-            # A caller dropped the read between publications, where Python owns the
-            # grid. A late close must not free the gate of a read that began since.
-            raise
         except BaseException:
+            # A caller may throw into or close a read paused at yield, where Python
+            # owns the grid. A late exit must not free the gate of a newer read.
             if not yielded:
                 self._abandon_input()
             raise
