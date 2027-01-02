@@ -8,6 +8,12 @@ _Notes on the upcoming release will go here._
 
 ### What's new
 
+#### Send a mouse click as one event (#300)
+
+Pass `Mouse("click", (row, col), "left")` to
+{meth}`~libvt.session.Process.send_event` to queue a press and release using
+the same live modes. X10 tracking sends only the press.
+
 #### Native engine runs with the built-in byte tail (#298)
 
 The {fixture}`vt_terminal` fixture now runs the native engine while its
