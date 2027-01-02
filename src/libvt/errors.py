@@ -238,6 +238,8 @@ class RunTimeout(WaitTimeout):
 
     The final capture describes the output channel. The return code is the
     direct child's status after cleanup, when the operating system supplied it.
+    The message suffix reflects the child's state when the wait expired, before
+    cleanup.
     """
 
     capture: Capture

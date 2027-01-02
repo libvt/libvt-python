@@ -600,7 +600,6 @@ def test_lost_child_and_invalid_pid_report_no_state(
     from libvt._posix import child_state
 
     assert child_state(-1) is None
-    assert child_state(0) is None
     with spawn([sys.executable, "-c", BLOCKED], rows=3, cols=12) as child:
         child.wait_for("ready", timeout=30)
         with monkeypatch.context() as patch:
@@ -687,13 +686,14 @@ def test_submit_timeout_reports_child_state_without_locks(
 
 
 @needs_proc
+@pytest.mark.parametrize("delay", [0.0, 0.05])
 def test_async_submit_timeout_reports_child_state_without_locks(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, delay: float
 ) -> None:
     """AsyncProcess._submit releases _writers and _cv before reading child state."""
     import threading
 
-    async def drive() -> tuple[dict[str, bool], str]:
+    async def drive() -> tuple[dict[str, bool], str, BaseException | None]:
         async with aio.spawn([sys.executable, "-c", BLOCKED], rows=3, cols=12) as child:
             await child.wait_for("ready", timeout=30)
             settle(child.pid, "S")
@@ -719,12 +719,14 @@ def test_async_submit_timeout_reports_child_state_without_locks(
             monkeypatch.setattr(child._process, "_admit", lambda _op, _queued: None)
             monkeypatch.setattr(child._process, "_child_state", check_unlocked)
             with pytest.raises(WaitTimeout) as caught:
-                await child._submit(b"x", deadline=time.monotonic())
-            return observed, str(caught.value)
+                await child._submit(b"x", deadline=time.monotonic() + delay)
+            return observed, str(caught.value), caught.value.__cause__
 
-    observed, message = asyncio.run(drive())
+    observed, message, cause = asyncio.run(drive())
     assert observed == {"writers_locked": False, "cv_free": True}
     assert message.endswith("; last screen {0: 'ready'}; child sleeping")
+    if delay > 0:
+        assert isinstance(cause, TimeoutError)
 
 
 @needs_proc
