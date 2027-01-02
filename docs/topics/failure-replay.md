@@ -23,10 +23,14 @@ When a test using {fixture}`vt_terminal`, {fixture}`vt_factory` or
 assertion or exception message. Replay prints up to 2,048 characters of
 the diagnostic. For a wait, the message names the awaited text or
 predicate, the timeout in seconds when known, and the first rows with
-text. Replay shows the frame the wait saw, even if a `finally` block
-clears it later. Inspect {py:attr}`~libvt.errors.WaitTimeout.frame` for the
-full display. If strict parsing rejects a control, replay stops at the
-last published frame before the error.
+text. A wait on a child you spawned also says whether the child was running,
+sleeping, stopped or exited on Linux before its exit status is collected, and
+names its exit status on any platform once collected. See
+{doc}`session-waits` for the full list of Linux states. Replay shows the frame
+the wait saw, even if a `finally` block clears it later. Inspect
+{py:attr}`~libvt.errors.WaitTimeout.frame` for the full display. If strict
+parsing rejects a control, replay stops at the last published frame before the
+error.
 
 Treat the recording as private. Even when you scrub a snapshot, the
 journal can contain the original bytes and the exception text.

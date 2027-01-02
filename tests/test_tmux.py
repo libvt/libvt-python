@@ -181,6 +181,7 @@ def test_guard_identity_extended_output_and_truncation() -> None:
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")
 def test_respawn_changes_pane_epoch_and_invalidates_detached_handles(
     tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """A respawn starts another epoch and closes the old observation interval."""
     from libvt.errors import ClosedSession, ObservationGap
@@ -197,13 +198,13 @@ def test_respawn_changes_pane_epoch_and_invalidates_detached_handles(
         async def run() -> None:
             async with tmux.connect(socket=socket) as server:
                 source = await server.watch_pane(pane)
-                before = await source.wait_for("OLD", timeout=3)
+                before = await source.wait_for("OLD", timeout=vt_timeout(10))
                 async with source.observe() as previous:
                     cmd("respawn-pane", "-k", "-t", pane, "printf 'NEW'; exec sleep 15")
-                    async with asyncio.timeout(5):
+                    async with asyncio.timeout(vt_timeout(10)):
                         while source.frame.revision.epoch == before.revision.epoch:
                             await asyncio.sleep(0.04)
-                    after = await source.wait_for("NEW", timeout=2)
+                    after = await source.wait_for("NEW", timeout=vt_timeout(10))
                     assert after.text == "NEW" and before.text == "OLD"
                     assert before.revision.source == after.revision.source
                     assert after.revision.epoch > before.revision.epoch
@@ -289,6 +290,7 @@ def test_saved_primary_capture_and_acs_are_independent_from_active_pane() -> Non
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")
 def test_native_capture_supplies_history_styles_and_cursor(
     tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """The native control path restores history, SGR and the sampled cursor."""
     import sys
@@ -317,7 +319,7 @@ def test_native_capture_supplies_history_styles_and_cursor(
     )
     try:
         pane = cmd("display-message", "-p", "#{pane_id}").strip()
-        limit = time.monotonic() + 4
+        limit = time.monotonic() + vt_timeout(10)
         while "END" not in cmd("capture-pane", "-p", "-t", pane):
             assert time.monotonic() < limit
             time.sleep(0.02)
@@ -752,7 +754,9 @@ def test_private_mode_inventory_and_imported_snapshot_header() -> None:
     assert "cursor 0,0 unknown-shape hidden" in serialize_vt_snapshot(known)
 
 
-def test_tmux_exports_and_pane_observer_aclose() -> None:
+def test_tmux_exports_and_pane_observer_aclose(
+    vt_timeout: t.Callable[[float], float],
+) -> None:
     """Export tmux helpers cleanly and make PaneObserver cleanup idempotent."""
     from libvt.contrib._tmux_client import ControlClient, PaneObserver, _PaneTerminal
     from libvt.errors import ClosedSession
@@ -825,8 +829,9 @@ def test_tmux_exports_and_pane_observer_aclose() -> None:
         dead_pane = PaneObserver(client2, "%11")
         dead_pane._term = _PaneTerminal(rows=2, cols=8)
         client2._panes["%11"] = dead_pane
-        while "%11" in client2._panes:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(vt_timeout(5)):
+            while "%11" in client2._panes:
+                await asyncio.sleep(0.005)
         assert not client2._closed
         await client2.aclose()
         with pytest.raises(ClosedSession):
@@ -836,16 +841,19 @@ def test_tmux_exports_and_pane_observer_aclose() -> None:
             [b"%exit\n"], wait_closed_error=BrokenPipeError("broken pipe")
         )
         broken_client = ControlClient(t.cast("t.Any", broken_proc))
+        bg_entered = asyncio.Event()
         bg_finished = False
 
         async def bg_task() -> None:
             nonlocal bg_finished
+            bg_entered.set()
             await asyncio.sleep(0.02)
             bg_finished = True
 
         task = asyncio.create_task(bg_task())
         broken_client._tasks.add(task)
         task.add_done_callback(broken_client._tasks.discard)
+        await bg_entered.wait()
         closer = asyncio.create_task(broken_client.aclose())
         await asyncio.sleep(0)
         closer.cancel()

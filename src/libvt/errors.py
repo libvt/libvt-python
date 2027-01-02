@@ -95,6 +95,7 @@ class _WaitError(VtError):
         self._appearance = False
         self._next_only = False
         self._seconds = timeout
+        self._child_state: str | None = None
         self.parser_state: str | None = None
         self.recent_bytes = capture.raw_tail[-256:] if capture else b""
         self.eof = bool(capture and capture.eof)
@@ -138,9 +139,10 @@ class _WaitError(VtError):
                 else ""
             )
             awaited = f" waiting for {_predicate_name(condition)}{suffix}"
+        child = "" if self._child_state is None else f"; child {self._child_state}"
         return (
             f"{self._headline}{self._after()}{awaited} during {self.phase}; "
-            f"last screen {self._screen}"
+            f"last screen {self._screen}{child}"
         )
 
     def _awaiting(
@@ -194,6 +196,11 @@ class WaitTimeout(_WaitError, TimeoutError):  # noqa: N818 - public contract nam
     The message names what was awaited, the deadline and a few lines of the last
     screen, for example ``timed out after 2 s waiting for text 'ready' during
     observation; last screen {0: 'booting'}``.
+
+    A wait on a child this process started also says what the child was doing.
+    On Linux the message ends with ``; child running``, ``sleeping``,
+    ``stopped`` or another state the kernel reports. Once the exit status is
+    collected it ends with ``; child exited with status 0`` on every platform.
     """
 
     def __init__(
@@ -221,12 +228,18 @@ class WaitTimeout(_WaitError, TimeoutError):  # noqa: N818 - public contract nam
         self._seconds = value
         self.args = (self._text(),)
 
+    def _set_child_state(self, value: str | None) -> None:
+        self._child_state = value
+        self.args = (self._text(),)
+
 
 class RunTimeout(WaitTimeout):
     """One native command exceeded its deadline and released its owned resources.
 
     The final capture describes the output channel. The return code is the
     direct child's status after cleanup, when the operating system supplied it.
+    The message suffix reflects the child's state when the wait expired, before
+    cleanup.
     """
 
     capture: Capture

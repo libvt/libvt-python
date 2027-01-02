@@ -6,6 +6,10 @@ on:
     tags: ['v*']
   pull_request:
 
+env:
+  # Hosted runners can pause a child for seconds. Passing vt_timeout waits return at once.
+  LIBVT_TIMEOUT_SCALE: "3"
+
 jobs:
   test:
     runs-on: ubuntu-latest

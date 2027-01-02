@@ -6,6 +6,7 @@ import os
 import pathlib
 import sys
 import time
+import typing as t
 
 import pytest
 
@@ -76,6 +77,7 @@ asyncio.run(main())
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux controlling terminal hangup")
 def test_wait_closed_releases_a_linux_master_with_a_still_running_leader(
     tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """Natural EOF publishes the frame before releasing a controlling master."""
     from libvt.errors import WaitTimeout
@@ -99,23 +101,23 @@ sys.exit(23)
                 and frame.cursor is not None
                 and frame.cursor.position.row == 1
             ),
-            timeout=1,
+            timeout=vt_timeout(10),
         )
         with pytest.raises(WaitTimeout):
             p.wait_closed(timeout=0)
         p.send_line("finish output")
-        published = p.wait_eof(timeout=10)
+        published = p.wait_eof(timeout=vt_timeout(10))
         assert "READY" in published.lines and not hup.exists()
         assert p.returncode is None
-        capture = p.wait_closed(timeout=10)
+        capture = p.wait_closed(timeout=vt_timeout(10))
         assert capture.frame is published and capture.eof
-        end = time.monotonic() + 5
+        end = time.monotonic() + vt_timeout(10)
         while not hup.exists() and time.monotonic() < end:
             time.sleep(0.005)
         assert hup.exists()
         assert p.returncode is None
         finish.touch()
-        assert p.wait_exit(timeout=10) == 23
+        assert p.wait_exit(timeout=vt_timeout(10)) == 23
 
 
 def test_live_process_frames_and_nonzero_completion() -> None:
@@ -651,7 +653,10 @@ def test_canonical_line_budget_and_raw_bytes_reach_the_guest() -> None:
     "operation", ["TCIFLUSH", "TCIOFLUSH", "TCSAFLUSH", "TCOFLUSH", "VINTR", "partial"]
 )
 def test_send_line_after_a_guest_flush(
-    tmp_path: pathlib.Path, operation: str, monkeypatch: pytest.MonkeyPatch
+    tmp_path: pathlib.Path,
+    operation: str,
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """Only bytes discarded by the guest free space on the canonical line."""
     import threading
@@ -682,7 +687,7 @@ os.write(1, b"OK" if line == expected else b"BAD")
 """
     args = [sys.executable, "-I", "-c", guest, operation, str(gate)]
     with vt.spawn(args, backend=PosixPty(echo=True)) as child:
-        child.wait_for("READY", timeout=5)
+        child.wait_for("READY", timeout=vt_timeout(10))
         if sys.platform == "linux":
             limit = 4096
         else:
@@ -700,7 +705,7 @@ os.write(1, b"OK" if line == expected else b"BAD")
                 if data == b"Xy":
                     return write(data[:1])
                 if data == b"y":
-                    assert resume.wait(5)
+                    assert resume.wait(vt_timeout(25))
                 return write(data)
 
             monkeypatch.setattr(child._ch, "write", partial)
@@ -713,16 +718,16 @@ os.write(1, b"OK" if line == expected else b"BAD")
             room = limit - 2 if operation in {"TCOFLUSH", "VINTR"} else limit - 1
         try:
             # Echo confirms delivery to the line discipline before the flush.
-            child.wait_for("X", timeout=5)
+            child.wait_for("X", timeout=vt_timeout(10))
             gate.touch()
-            child.wait_for("ACK", timeout=5)
+            child.wait_for("ACK", timeout=vt_timeout(10))
             with pytest.raises(ValueError, match="canonical"):
                 child.send_line("a" * (room + 1))
             child.send_line("a" * room)
         finally:
             resume.set()
-        assert child.wait_exit(timeout=5) == 0
-        child.wait_eof(timeout=5)
+        assert child.wait_exit(timeout=vt_timeout(10)) == 0
+        child.wait_eof(timeout=vt_timeout(10))
         tail = child.capture().raw_tail
         assert tail.startswith(b"\x00\x01READY")
         assert tail.endswith(b"X\x00\x02ACKOK")

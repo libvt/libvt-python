@@ -57,6 +57,10 @@ __all__ = [
 ]
 
 
+class _SubmitTimeoutError(Exception):
+    """Sentinel so AsyncProcess._submit builds its timeout outside _writers."""
+
+
 class AsyncObserver:
     """Await publications in one bounded continuous observation interval."""
 
@@ -349,9 +353,7 @@ class _AsyncHandle:
         await self._wait_state(
             self._owner._closed_ready,
             deadline=deadline,
-            on_timeout=lambda: WaitTimeout(
-                "close", self.frame, self.capture(), timeout=timeout
-            ),
+            on_timeout=lambda: self._owner._timed_out("close", timeout),
         )
         if isinstance(self._owner, session.Process):
             remaining = (
@@ -376,9 +378,7 @@ class _AsyncHandle:
         await self._wait_state(
             lambda: self._owner._reason != "open",
             deadline=_deadline(timeout),
-            on_timeout=lambda: WaitTimeout(
-                "eof", self.frame, self.capture(), timeout=timeout
-            ),
+            on_timeout=lambda: self._owner._timed_out("eof", timeout),
         )
         return self._owner.wait_eof(timeout=0)
 
@@ -453,24 +453,33 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
         self, operation: session._Submission, *, deadline: float | None = None
     ) -> None:
         p = self._process
+        timed_out = False
+        cause: BaseException | None = None
         async with self._writers:
             if deadline is not None and time.monotonic() >= deadline:
-                raise p._drain_timeout()
+                timed_out = True
+            else:
 
-            def try_submit() -> bool:
-                p._check_write()
-                data = p._admit(operation, p._queued)
-                if data is None:
-                    return False
-                if data:
-                    p._enqueue(data, is_input=True)
-                return True
+                def try_submit() -> bool:
+                    p._check_write()
+                    data = p._admit(operation, p._queued)
+                    if data is None:
+                        return False
+                    if data:
+                        p._enqueue(data, is_input=True)
+                    return True
 
-            await self._wait_state(
-                try_submit,
-                deadline=deadline,
-                on_timeout=p._drain_timeout,
-            )
+                try:
+                    await self._wait_state(
+                        try_submit,
+                        deadline=deadline,
+                        on_timeout=_SubmitTimeoutError,
+                    )
+                except _SubmitTimeoutError as exc:
+                    timed_out = True
+                    cause = exc.__cause__
+        if timed_out:
+            raise p._drain_timeout() from cause
 
     async def drain(self, *, timeout: float | None = None) -> None:
         """Await transport acceptance of queued input and replies."""
@@ -508,9 +517,7 @@ class AsyncProcess(_AsyncHandle, _AsyncInput):
         await self._wait_state(
             lambda: p._exit_notified or p._child_error is not None,
             deadline=_deadline(timeout),
-            on_timeout=lambda: WaitTimeout(
-                "exit", self.frame, self.capture(), timeout=timeout
-            ),
+            on_timeout=lambda: p._timed_out("exit", timeout),
         )
         return p.wait_exit(timeout=0)
 
@@ -1036,7 +1043,7 @@ async def run(
     except WaitTimeout as exc:
         if child is None or timeout is None:
             raise
-        raise child._process._run_timeout(exc.phase, timeout) from None
+        raise child._process._run_timeout(exc, timeout) from None
     result = child._process._completed(rc, requested)
     if check:
         result.check_returncode()

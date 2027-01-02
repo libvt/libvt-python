@@ -89,7 +89,6 @@ def run_pytest(
     environment = {
         **os.environ,
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-        "LIBVT_TIMEOUT_SCALE": "",
         **(env or {}),
     }
     return subprocess.run(
@@ -114,6 +113,22 @@ def run_pytest(
         check=False,
         timeout=120,
     )
+
+
+def test_run_pytest_inherits_timeout_scale(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nested pytest runs keep the caller's ``LIBVT_TIMEOUT_SCALE``."""
+    monkeypatch.setenv("LIBVT_TIMEOUT_SCALE", "5")
+    (tmp_path / "test_scale_env.py").write_text(
+        "import os\n"
+        "def test_inherited(vt_timeout):\n"
+        "    assert os.environ.get('LIBVT_TIMEOUT_SCALE') == '5'\n"
+        "    assert vt_timeout(5) == 25\n",
+        encoding="utf-8",
+    )
+    done = run_pytest(tmp_path, "test_scale_env.py")
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def reap(pid: int) -> None:
@@ -459,7 +474,10 @@ class TestTimeoutScale:
 @pytest.mark.parametrize(
     "allow_color", [True, False], ids=["default-color", "no-color"]
 )
-def test_herdr_live_color_queries_input_resize_and_detach(allow_color: bool) -> None:
+def test_herdr_live_color_queries_input_resize_and_detach(
+    allow_color: bool,
+    vt_timeout: Callable[[float], float],
+) -> None:
     """Host live Herdr with color policy, pane split, resize and stop."""
     import libvt as vt
     from libvt.backends import clean_environment
@@ -496,20 +514,20 @@ def test_herdr_live_color_queries_input_resize_and_detach(allow_color: bool) -> 
                 env=env,
                 config=config,
             ) as child:
-                initial = child.wait_for("│", timeout=5)
+                initial = child.wait_for("│", timeout=vt_timeout(10))
                 assert initial.size == Size(24, 80)
-                child.wait_for("$ ", timeout=5)
+                child.wait_for("$ ", timeout=vt_timeout(10))
                 if allow_color:
                     left_id = json.loads(
                         subprocess.check_output(
                             ["herdr", "--session", session, "pane", "list"],
                             env=env,
                             text=True,
-                            timeout=5,
+                            timeout=vt_timeout(10),
                         )
                     )["result"]["panes"][0]["pane_id"]
                     child.send_line("L=left; printf '%s_%s\\n' \"L_${L}\" '界'")
-                    child.wait_for("L_left_界", timeout=5)
+                    child.wait_for("L_left_界", timeout=vt_timeout(10))
                     subprocess.run(
                         [
                             "herdr",
@@ -524,14 +542,14 @@ def test_herdr_live_color_queries_input_resize_and_detach(allow_color: bool) -> 
                         env=env,
                         check=True,
                         capture_output=True,
-                        timeout=5,
+                        timeout=vt_timeout(10),
                     )
                     panes = json.loads(
                         subprocess.check_output(
                             ["herdr", "--session", session, "pane", "list"],
                             env=env,
                             text=True,
-                            timeout=5,
+                            timeout=vt_timeout(10),
                         )
                     )["result"]["panes"]
                     assert len(panes) == 2
@@ -540,48 +558,48 @@ def test_herdr_live_color_queries_input_resize_and_detach(allow_color: bool) -> 
                     )
                     assert next(p["pane_id"] for p in panes if p["focused"]) == right_id
                     child.send_line("R=right; printf '%s_%s\\n' \"R_${R}\" '界'")
-                    child.wait_for("R_right_界", timeout=5)
+                    child.wait_for("R_right_界", timeout=vt_timeout(10))
                     left_text = subprocess.check_output(
                         ["herdr", "--session", session, "pane", "read", left_id],
                         env=env,
                         text=True,
-                        timeout=5,
+                        timeout=vt_timeout(10),
                     )
                     right_text = subprocess.check_output(
                         ["herdr", "--session", session, "pane", "read", right_id],
                         env=env,
                         text=True,
-                        timeout=5,
+                        timeout=vt_timeout(10),
                     )
                     assert "L_left_界" in left_text and "R_right_界" not in left_text
                     assert "R_right_界" in right_text and "L_left_界" not in right_text
                     child.resize(rows=22, cols=80)
                     child.wait_for(
                         lambda f: f.size == Size(22, 80) and "┘" in f.lines[21],
-                        timeout=5,
+                        timeout=vt_timeout(10),
                     )
                     child.send_line('set -- $(stty size); echo "PSZ_${1}"')
-                    resized = child.wait_for("PSZ_19", timeout=5)
+                    resized = child.wait_for("PSZ_19", timeout=vt_timeout(10))
                     assert resized.size == Size(22, 80)
                 else:
                     child.send_line("N=ok; printf '%s_%s\\n' 'NC' \"${N}\"")
-                    child.wait_for("NC_ok", timeout=5)
+                    child.wait_for("NC_ok", timeout=vt_timeout(10))
                 subprocess.run(
                     ["herdr", "--session", session, "server", "stop"],
                     env=env,
                     check=True,
                     capture_output=True,
-                    timeout=5,
+                    timeout=vt_timeout(10),
                 )
-                assert child.wait_exit(timeout=5) in (0, 1)
-                assert child.wait_closed(timeout=5).eof
+                assert child.wait_exit(timeout=vt_timeout(10)) in (0, 1)
+                assert child.wait_closed(timeout=vt_timeout(10)).eof
         finally:
             subprocess.run(
                 ["herdr", "--session", session, "server", "stop"],
                 env=env,
                 check=False,
                 capture_output=True,
-                timeout=5,
+                timeout=vt_timeout(10),
             )
 
 

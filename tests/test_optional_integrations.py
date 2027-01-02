@@ -261,7 +261,10 @@ def test_child(vt_pty):
 
 @pytest.mark.parametrize("release", [False, True], ids=["close-pending", "drain-first"])
 def test_close_during_a_full_pty_write_reports_cancelled_input(
-    vt_pty: PtyFactory, monkeypatch: pytest.MonkeyPatch, release: bool
+    vt_pty: PtyFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    release: bool,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """The peer confirms the prefix before close or delivery of the suffix."""
     import asyncio
@@ -287,7 +290,7 @@ def test_close_during_a_full_pty_write_reports_cancelled_input(
         if n:
             accepted.append(n)
             if sum(accepted) == 1024:
-                assert report.wait(5)
+                assert report.wait(vt_timeout(25))
         return n
 
     monkeypatch.setattr(Channel, "write", write)
@@ -316,22 +319,22 @@ print('confirmed' if rest == b'z' * 1023 else 'incomplete', flush=True)
             await child.wait_for("prefix z", timeout=30)
             # The peer can read the first byte before the writer accounts for it.
             # Its next write proves the queue now holds only the suffix.
-            assert await asyncio.to_thread(suffix.wait, 1)
+            assert await asyncio.to_thread(suffix.wait, vt_timeout(10))
             pending = asyncio.create_task(child.drain())
             await asyncio.sleep(0)
             assert not pending.done() and child.write_buffer_size == 1023
             if release:
                 resume.set()
                 try:
-                    await child.wait_for("confirmed", timeout=5)
-                    async with asyncio.timeout(5):
+                    await child.wait_for("confirmed", timeout=vt_timeout(10))
+                    async with asyncio.timeout(vt_timeout(10)):
                         while not child.eof:
                             await asyncio.sleep(0.002)
                         assert await child.process.wait() == 0
                     assert not pending.done()
                 finally:
                     report.set()
-                await asyncio.wait_for(pending, 1)
+                await asyncio.wait_for(pending, vt_timeout(10))
                 assert sum(accepted) == 1024
                 await child.aclose()
                 assert child.returncode == 0

@@ -14,6 +14,17 @@ Programs that clear whole lines before redrawing them spend less time
 erasing cells with the default background. Each cleared row keeps its
 identity. Previously published frames retain their text and styles.
 
+#### Timeouts say what the child was doing (#306)
+
+When a wait on a spawned program expires, the {exc}`~libvt.errors.WaitTimeout`
+message ends with the direct child's state. On Linux, a child whose status has
+not been collected yet reports its `/proc` state (for example `child running`,
+`child sleeping`, `child stopped`, or `child exited`; see
+{doc}`topics/session-waits`). Once the exit status is collected, every platform
+reports `child exited with status N`. {exc}`~libvt.errors.RunTimeout` keeps the
+state from before {func}`~libvt.session.run` or {func}`~libvt.aio.run` ended
+the child.
+
 ### Fixes
 
 #### Switching a running terminal to Python (#296)

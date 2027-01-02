@@ -341,6 +341,10 @@ class Observer:
         self._closed = False
         self._wakes: list[abc.Callable[[], None]] = []
         self._acknowledge: abc.Callable[[], None] | None = None
+        # Weak like _source: an observer does not own the session it reads.
+        self._child_state: (
+            abc.Callable[[], abc.Callable[[], str | None] | None] | None
+        ) = None
         self._evaluating = False
 
     def _notify(self) -> None:
@@ -418,6 +422,7 @@ class Observer:
 
     def _next(self, timeout: float | None, scan: _Scan | None = None) -> Frame:
         self._hub.guard()
+        timed_out: WaitTimeout | None = None
         with self._hub.condition:
             if not _wait_condition(
                 self._hub.condition,
@@ -430,10 +435,13 @@ class Observer:
                 ),
                 timeout,
             ):
-                raise self._wait_error(WaitTimeout)
-            ready = self._poll(scan=scan)
-            assert ready is not None
-            return ready
+                timed_out = self._wait_error(WaitTimeout, describe=False)
+            else:
+                ready = self._poll(scan=scan)
+                assert ready is not None
+                return ready
+        self._attach_child_state(timed_out)
+        raise timed_out
 
     def _poll(
         self, wake: abc.Callable[[], None] | None = None, scan: _Scan | None = None
@@ -461,11 +469,22 @@ class Observer:
                 self._wakes.append(wake)
             return None
 
-    def _wait_error[E: WaitTimeout | EndOfStream](self, kind: type[E]) -> E:
+    def _attach_child_state(self, error: WaitTimeout) -> None:
+        if self._child_state is None:
+            return
+        describe = self._child_state()
+        if describe is not None:
+            error._set_child_state(describe())
+
+    def _wait_error[E: WaitTimeout | EndOfStream](
+        self, kind: type[E], *, describe: bool = True
+    ) -> E:
         error = kind("observation", self.last)
         source = self._source() if self._source is not None else None
         if source is not None and source._pubs is self._hub:
             error.parser_state = source.parser_state
+        if describe and isinstance(error, WaitTimeout):
+            self._attach_child_state(error)
         return error
 
     def _unlisten(self, wake: abc.Callable[[], None]) -> None:

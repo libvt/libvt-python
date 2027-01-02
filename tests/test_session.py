@@ -22,6 +22,7 @@ if t.TYPE_CHECKING:
 
 def test_session_drives_a_master_above_the_select_limit(
     monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """A host with many open files can still read and write an echoing PTY."""
     if sys.platform == "win32":
@@ -47,9 +48,9 @@ def test_session_drives_a_master_above_the_select_limit(
     monkeypatch.setattr(os, "openpty", open_high_master)
     with vt.spawn([sys.executable, "-c", "print(input()[::-1])"]) as p:
         p.send_line("pine")
-        p.drain(timeout=1)
-        assert p.wait_eof(timeout=1).lines[:2] == ("pine", "enip")
-        assert p.wait_exit(timeout=1) == 0
+        p.drain(timeout=vt_timeout(10))
+        assert p.wait_eof(timeout=vt_timeout(10)).lines[:2] == ("pine", "enip")
+        assert p.wait_exit(timeout=vt_timeout(10)) == 0
 
 
 def test_process_ack_and_rejected_resize() -> None:
@@ -611,7 +612,10 @@ def test_cooked_input_keeps_the_echo_and_final_ack(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX direct child reaping")
-def test_cancel_native_one_shot_while_input_is_blocked(tmp_path: pathlib.Path) -> None:
+def test_cancel_native_one_shot_while_input_is_blocked(
+    tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
+) -> None:
     """Cancellation joins the blocked input owner and reaps the native process."""
     import asyncio
     import concurrent.futures
@@ -640,13 +644,13 @@ def test_cancel_native_one_shot_while_input_is_blocked(tmp_path: pathlib.Path) -
             aio.run(command, input=b"k" * 200_000, backend=PosixPty(mode="raw"))
         )
         try:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(vt_timeout(10)):
                 while not pidfile.exists():
                     await asyncio.sleep(0.005)
         finally:
             running.cancel()
             try:
-                done, _ = await asyncio.wait([running], timeout=1)
+                done, _ = await asyncio.wait([running], timeout=vt_timeout(10))
                 assert running in done
                 with pytest.raises(asyncio.CancelledError):
                     await running
@@ -841,7 +845,9 @@ def test_master_write_eio_after_hangup_reports_input_closure(
 
 
 def test_close_preserves_bytes_already_in_the_hung_up_native_channel(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """Native master reads cover every accepted guest byte across concurrent close."""
     import threading
@@ -870,14 +876,14 @@ def test_close_preserves_bytes_already_in_the_hung_up_native_channel(
 
     def gated_read(channel: _posix.Channel) -> bytes | None:
         started.set()
-        assert release.wait(10)
+        assert release.wait(vt_timeout(25))
         return native_read(channel)
 
     monkeypatch.setattr(_posix.Channel, "read", gated_read)
 
     def gated_close(channel: _posix.Channel) -> None:
         freeing.set()
-        assert release_fd.wait(10)
+        assert release_fd.wait(vt_timeout(25))
         native_close(channel)
 
     monkeypatch.setattr(_posix.Channel, "close", gated_close)
@@ -885,18 +891,19 @@ def test_close_preserves_bytes_already_in_the_hung_up_native_channel(
     with vt.spawn(command, backend=PosixPty(mode="raw"), raw_limit=10000) as p:
         closer = threading.Thread(target=p.close)
         try:
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + vt_timeout(10)
             while not accepted.exists() and time.monotonic() < deadline:
                 time.sleep(0.005)
-            assert int(accepted.read_bytes()) == 8200 and started.is_set()
+            assert accepted.exists() and int(accepted.read_bytes()) == 8200
+            assert started.wait(vt_timeout(10))
             assert p.capture().raw_total == 0
             closer.start()
-            assert p.wait_exit(timeout=5) < 0
+            assert p.wait_exit(timeout=vt_timeout(10)) < 0
             with pytest.raises(WaitTimeout) as blocked:
                 p.wait_closed(timeout=0.01)
             assert blocked.value.phase == "close"
             release.set()
-            assert freeing.wait(5)
+            assert freeing.wait(vt_timeout(10))
             with pytest.raises(WaitTimeout) as trailer:
                 p.wait_closed(timeout=0.01)
             assert trailer.value.capture and trailer.value.capture.raw_total == 8200
@@ -904,9 +911,9 @@ def test_close_preserves_bytes_already_in_the_hung_up_native_channel(
             release.set()
             release_fd.set()
             if closer.ident:
-                closer.join(5)
+                closer.join(vt_timeout(10))
         assert not closer.is_alive()
-        capture = p.wait_closed(timeout=1)
+        capture = p.wait_closed(timeout=vt_timeout(10))
         assert capture.raw_tail == b"0123456789abcdef" * 512 + b"TAIL_END"
         assert capture.raw_total == 8200 and "TAIL_END" in capture.frame.text
         assert capture.end_reason == "closed" and capture.eof
@@ -1097,7 +1104,10 @@ def test_native_long_finite_deadline_waits_for_real_input_and_exit() -> None:
 
 @pytest.mark.skipif(os.name != "posix", reason="native POSIX pixel geometry")
 @pytest.mark.parametrize("driver", ["spawn", "open_pty"])
-def test_native_pixel_geometry_matches_the_accepted_resize(driver: str) -> None:
+def test_native_pixel_geometry_matches_the_accepted_resize(
+    driver: str,
+    vt_timeout: t.Callable[[float], float],
+) -> None:
     """Read native pixels and negotiated resize replies from the same child."""
     import asyncio
 
@@ -1147,25 +1157,31 @@ for stage in ("next", "large", "clear"):
             backend=PosixPty(mode="raw"),
         ) as child:
             assert (
-                "start:3,18,162,51:" in child.wait_for("start:", timeout=4).logical_text
+                "start:3,18,162,51:"
+                in child.wait_for("start:", timeout=vt_timeout(10)).logical_text
             )
             for stage, pixels, native, reply in cases:
                 child.resize(rows=4, cols=32, cell_pixels=pixels)
                 child.send(b"!")
                 assert (
-                    child.wait_for(expected(stage, native, reply)).cell_pixels == pixels
+                    child.wait_for(
+                        expected(stage, native, reply), timeout=vt_timeout(10)
+                    ).cell_pixels
+                    == pixels
                 )
-            assert child.wait_exit(timeout=3) == 0
+            assert child.wait_exit(timeout=vt_timeout(10)) == 0
         return
 
     async def exercise() -> None:
         async with aio.open_pty(argv, rows=3, cols=18, tty_mode="raw") as child:
-            frame = await child.wait_for("start:", timeout=4)
+            frame = await child.wait_for("start:", timeout=vt_timeout(10))
             assert "start:3,18,144,48:" in frame.logical_text
             for stage, pixels, native, reply in cases:
                 await child.resize(rows=4, cols=32, cell_pixels=pixels)
                 await child.send(b"!")
-                frame = await child.wait_for(expected(stage, native, reply))
+                frame = await child.wait_for(
+                    expected(stage, native, reply), timeout=vt_timeout(10)
+                )
                 assert frame.cell_pixels == pixels
             assert await child.process.wait() == 0
 
@@ -1178,6 +1194,7 @@ for stage in ("next", "large", "clear"):
 @pytest.mark.parametrize("fail", [False, True])
 def test_idle_native_hold_expires_on_the_reader_and_reaps_a_failed_callback(
     fail: bool,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """The same reader delivers the open and timeout while the slave is idle."""
     import threading
@@ -1207,15 +1224,15 @@ def test_idle_native_hold_expires_on_the_reader_and_reaps_a_failed_callback(
     ) as process:
         if fail:
             with pytest.raises(BackendError) as caught:
-                process.wait_for("held", timeout=2)
+                process.wait_for("held", timeout=vt_timeout(10))
             assert caught.value.__cause__ is problem
             assert caught.value.operation == "sync_timeout"
             assert caught.value.capture.frame.text == "base"
-            assert process.wait_exit(timeout=3) != 0
+            assert process.wait_exit(timeout=vt_timeout(10)) != 0
         else:
-            assert process.wait_for("held", timeout=2).text == "held"
+            assert process.wait_for("held", timeout=vt_timeout(10)).text == "held"
             process.send(b"x")
-            assert process.wait_closed(timeout=3).frame.text == "held!"
+            assert process.wait_closed(timeout=vt_timeout(10)).frame.text == "held!"
         assert [reason for reason, _ in visits] == ["stream", "timeout"]
         assert visits[0][1] == visits[1][1] != threading.get_ident()
 
@@ -1715,7 +1732,9 @@ def test_deferred_native_clipboard_answers_use_the_readers_order() -> None:
     assert seen[0][1] != threading.get_ident()
 
 
-def test_observer_cannot_wait_on_its_own_event_callback() -> None:
+def test_observer_cannot_wait_on_its_own_event_callback(
+    vt_timeout: t.Callable[[float], float],
+) -> None:
     """A callback cannot block the reader that publishes its next frame."""
     if sys.platform == "win32":
         pytest.skip("requires a transparent PTY for the child bell")
@@ -1733,11 +1752,11 @@ def test_observer_cannot_wait_on_its_own_event_callback() -> None:
 
     guest = "print('ready', flush=True); input(); print('\\aACK')"
     with vt.spawn([sys.executable, "-c", guest], on_event=receive) as child:
-        child.wait_for("ready")
+        child.wait_for("ready", timeout=vt_timeout(10))
         with child.observe() as reader:
             child.send_line("go")
-            assert "ACK" in reader.wait_for("ACK").text
-        assert child.wait_exit() == 0
+            assert "ACK" in reader.wait_for("ACK", timeout=vt_timeout(10)).text
+        assert child.wait_exit(timeout=vt_timeout(10)) == 0
     assert len(seen) == 1
 
 
@@ -2215,7 +2234,10 @@ def test_conpty_channel_handle_lifecycle_and_hresult() -> None:
     ids=["evicted", "expired", "too-large"],
 )
 def test_a_pty_releases_clipboard_requests_it_cannot_deliver(
-    extra: bytes, budget: int, expected: str | None
+    extra: bytes,
+    budget: int,
+    expected: str | None,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """Losing a buffered decision frees its slot before the next read."""
     import asyncio
@@ -2239,14 +2261,14 @@ def test_a_pty_releases_clipboard_requests_it_cannot_deliver(
                 max_events=1, max_event_bytes=budget, max_pending_requests=1
             ),
         ) as child:
-            await child.wait_for("READY", timeout=3)
+            await child.wait_for("READY", timeout=vt_timeout(10))
             buffered = child.terminal.drain_events()
             if expected is None:
                 assert buffered == ()
             else:
                 assert buffered == (events.TitleChanged(expected, "window"),)
             await child.send(b"x")
-            await child.wait_for("NEXT", timeout=3)
+            await child.wait_for("NEXT", timeout=vt_timeout(10))
             (request,) = child.terminal.drain_events()
             assert isinstance(request, events.ClipboardRead)
             assert request.selection == "c"
@@ -2259,6 +2281,7 @@ def test_a_pty_releases_clipboard_requests_it_cannot_deliver(
 
 def test_ignored_sigchld_with_live_sibling_does_not_block_or_inherit(
     monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """An ignored SIGCHLD with a slow sibling stays non-blocking and resets in child."""
     if sys.platform == "win32":
@@ -2286,20 +2309,18 @@ def test_ignored_sigchld_with_live_sibling_does_not_block_or_inherit(
     try:
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)
         sibling = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(20)"]
+            [sys.executable, "-c", "import time; time.sleep(60)"]
         )
-        started = time.monotonic()
         script = (
             "import signal; print('DFL', "
             "signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL)"
         )
         with vt.spawn([sys.executable, "-u", "-c", script]) as child:
-            assert child.wait_for("DFL True", timeout=5)
+            assert child.wait_for("DFL True", timeout=vt_timeout(10))
             with pytest.raises(BackendError):
-                child.wait_exit(timeout=5)
-            child.wait_closed(timeout=5)
-        elapsed = time.monotonic() - started
-        assert elapsed < 5.0
+                child.wait_exit(timeout=vt_timeout(10))
+            child.wait_closed(timeout=vt_timeout(10))
+        assert sibling.poll() is None
         has_exit_monitor = (
             sys.platform == "linux"
             and hasattr(os, "pidfd_open")
@@ -2312,7 +2333,7 @@ def test_ignored_sigchld_with_live_sibling_does_not_block_or_inherit(
         if sibling is not None:
             sibling.kill()
             with contextlib.suppress(ChildProcessError):
-                sibling.wait(timeout=5)
+                sibling.wait(timeout=vt_timeout(10))
 
 
 def test_kqueue_spawned_child_wait_avoids_blocking_waitpid_and_popen_wait(

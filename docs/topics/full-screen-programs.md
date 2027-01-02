@@ -46,14 +46,14 @@ than CPython's.
 ... print("RAN:" + input("cmd> "))
 ... '''
 >>> with vt.spawn([sys.executable, "-c", child], rows=6, cols=40) as program:
-...     prompt = program.wait_for("cmd> ", timeout=5)
+...     prompt = program.wait_for("cmd> ", timeout=15)
 ...     with program.observe() as seen:
 ...         program.send_text("hell")
 ...         program.send_key("tab")
-...         completed = seen.wait_for_appearance("hello", timeout=5)
+...         completed = seen.wait_for_appearance("hello", timeout=15)
 ...     program.send_key("enter")
-...     status = program.wait_exit(timeout=5)
-...     final = program.wait_eof(timeout=5)
+...     status = program.wait_exit(timeout=15)
+...     final = program.wait_eof(timeout=15)
 >>> row = prompt.cursor.row
 >>> completed.lines[row]
 'cmd> hello'
@@ -97,15 +97,15 @@ output with {py:meth}`~libvt.session.Session.wait_eof`.
 ... print("CHOSE:" + curses.wrapper(main))
 ... '''
 >>> with vt.spawn([sys.executable, "-c", child], rows=6, cols=30) as program:
-...     menu = program.wait_for(lambda frame: frame[1, 2].style.reverse, timeout=5)
+...     menu = program.wait_for(lambda frame: frame[1, 2].style.reverse, timeout=15)
 ...     program.send_key("down")
 ...     moved = program.wait_for(
 ...         lambda frame: frame[2, 2].style.reverse and not frame[1, 2].style.reverse,
-...         timeout=5,
+...         timeout=15,
 ...     )
 ...     program.send_key("enter")
-...     status = program.wait_exit(timeout=5)
-...     final = program.wait_eof(timeout=5)
+...     status = program.wait_exit(timeout=15)
+...     final = program.wait_eof(timeout=15)
 >>> menu.lines[0], menu.buffer_kind, menu[1, 2].style.reverse
 ('Pick one:', 'alternate', True)
 >>> moved.lines[2], moved[1, 2].style.reverse
@@ -214,15 +214,15 @@ terminal.
 >>> if sys.platform != "win32" and shutil.which("fzf"):
 ...     command = "printf 'apple\nbanana\ncherry\n' | fzf --height=100% --no-mouse --no-color --no-unicode"
 ...     with vt.spawn(["sh", "-c", command], rows=8, cols=40) as program:
-...         listing = program.wait_for("banana", timeout=5)
+...         listing = program.wait_for("banana", timeout=15)
 ...         program.send_text("che")
 ...         narrowed = program.wait_for(
 ...             lambda frame: any(line.startswith("> cherry") for line in frame.lines),
-...             timeout=5,
+...             timeout=15,
 ...         )
 ...         program.send_key("enter")
-...         assert program.wait_exit(timeout=5) == 0
-...         assert "cherry" in program.wait_eof(timeout=5).lines
+...         assert program.wait_exit(timeout=15) == 0
+...         assert "cherry" in program.wait_eof(timeout=15).lines
 ```
 
 ## Write the same test for pytest
