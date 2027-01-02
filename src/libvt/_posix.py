@@ -31,6 +31,30 @@ from .frame import CellPixels, Size
 
 _PIDFD_SIGNAL_PROCESS_GROUP = 4
 _CLOSE_READ_LIMIT = 256
+_CHILD_STATES = {
+    b"R": "running",
+    b"S": "sleeping",
+    b"D": "in uninterruptible sleep",
+    b"T": "stopped",
+    b"t": "stopped by a tracer",
+    b"Z": "exited",
+    b"X": "exited",
+}
+
+
+def child_state(pid: int) -> str | None:
+    """Describe a direct child from Linux ``/proc``, or None when unknown."""
+    if sys.platform != "linux" or pid <= 0:
+        return None
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_bytes()
+        # The command name can contain spaces and parentheses.
+        state, parent = stat.rpartition(b") ")[2].split()[:2]
+        # A reaped PID can already name a process that somebody else started.
+        ours = int(parent) == os.getpid()
+    except (OSError, ValueError):
+        return None
+    return _CHILD_STATES.get(state) if ours else None
 
 
 def _open_pidfd(pid: int) -> int | None:

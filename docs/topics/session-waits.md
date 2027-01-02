@@ -118,7 +118,11 @@ base
 ## Handle a missed observation
 
 * {py:exc}`~libvt.errors.WaitTimeout` carries the condition, last frame and
-  parser state. A process capture adds raw bytes and EOF evidence.
+  parser state. A process capture adds raw bytes and EOF evidence. Once the
+  exit status is collected, the message ends with `child exited with status N`
+  on every platform. On Linux, a child whose status has not been collected yet
+  reports its `/proc` state: `running`, `sleeping`, `in uninterruptible sleep`,
+  `stopped`, `stopped by a tracer` or `exited`.
 * {py:exc}`~libvt.errors.EndOfStream` means the peer ended before the condition
   matched.
 * {py:exc}`~libvt.errors.ObservationGap` means a bounded subscription lost

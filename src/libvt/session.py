@@ -6,6 +6,7 @@ import collections
 import contextlib
 import errno
 import os
+import sys
 import threading
 import time
 import types
@@ -384,6 +385,15 @@ class Session:
                 self._eof,
             )
 
+    def _child_state(self) -> str | None:
+        """Describe the direct child, or None when this session has none."""
+        return None
+
+    def _timed_out(self, phase: str, timeout: float | None = None) -> WaitTimeout:
+        error = WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
+        error._set_child_state(self._child_state())
+        return error
+
     def observe(self, *, capacity: int = 64, max_bytes: int = 8_388_608) -> Observer:
         """Register a reader for subsequent publications and its initial frame.
 
@@ -391,13 +401,16 @@ class Session:
         :meth:`~libvt.terminal.Terminal.observe` describes.
         """
         with self._cv:
-            return self._term.observe(capacity=capacity, max_bytes=max_bytes)
+            watcher = self._term.observe(capacity=capacity, max_bytes=max_bytes)
+            watcher._child_state = weakref.WeakMethod(self._child_state)
+            return watcher
 
     @contextlib.contextmanager
     def _waiting_observer(self) -> abc.Generator[Observer, None, None]:
         with self._cv:
             watcher = self._term._observe(coalesce=True)
             watcher._acknowledge = self._waiter_advanced
+            watcher._child_state = weakref.WeakMethod(self._child_state)
             self._waiting.add(watcher)
         try:
             yield watcher
@@ -522,15 +535,18 @@ class Session:
         self, phase: str, check: abc.Callable[[], bool], timeout: float | None
     ) -> None:
         self._guard()
+        timed_out = False
         with self._cv:
             if not _wait_condition(
                 self._cv, lambda: check() or self._failure or self._closed, timeout
             ):
-                raise WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
-            if self._failure:
+                timed_out = True
+            elif self._failure:
                 raise self._failure
-            if not check():
+            elif not check():
                 raise ClosedSession(phase)
+        if timed_out:
+            raise self._timed_out(phase, timeout)
 
     def wait_eof(self, *, timeout: float | None = None) -> Frame:
         """Wait for actual peer EOF and the final parser publication."""
@@ -548,12 +564,15 @@ class Session:
         """Return the final capture or raise the stored backend failure."""
         self._guard()
         deadline = _deadline(timeout)
+        timed_out = False
         with self._cv:
             if not _wait_condition(self._cv, self._closed_ready, timeout):
-                phase = "close"
-                raise WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
-            if self._failure:
+                timed_out = True
+            elif self._failure:
                 raise self._failure
+        if timed_out:
+            phase = "close"
+            raise self._timed_out(phase, timeout)
         try:
             return self._closed_capture(deadline)
         except WaitTimeout as error:
@@ -746,7 +765,7 @@ class Process(Session):
                     seconds = deadline - time.monotonic()
                     if seconds <= 0:
                         phase = "close"
-                        raise WaitTimeout(phase, self.frame, self.capture())
+                        raise self._timed_out(phase)
                     worker.join(min(seconds, threading.TIMEOUT_MAX))
         return super()._closed_capture(deadline)
 
@@ -911,6 +930,23 @@ class Process(Session):
                 self._child_error = exc
                 self._notify_state()
 
+    def _child_state(self) -> str | None:
+        with self._cv:
+            code = self._rc
+            child_error = self._child_error
+            pid = self.pid
+        if code is not None:
+            return f"exited with status {code}"
+        if (
+            sys.platform != "linux"
+            or isinstance(child_error, ChildProcessError)
+            or pid <= 0
+        ):
+            return None
+        from ._posix import child_state
+
+        return child_state(pid)
+
     @property
     def returncode(self) -> int | None:
         """Direct-child status once observed, or None if the OS lost the status."""
@@ -979,6 +1015,7 @@ class Process(Session):
 
     def _submit(self, operation: _Submission, *, deadline: float | None = None) -> None:
         self._guard()
+        timed_out = False
         with self._writers, self._cv:
             while True:
                 self._check_write()
@@ -989,10 +1026,13 @@ class Process(Session):
                     return
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
-                    raise self._drain_timeout()
+                    timed_out = True
+                    break
                 self._cv.wait(
                     None if remaining is None else min(remaining, threading.TIMEOUT_MAX)
                 )
+        if timed_out:
+            raise self._drain_timeout()
 
     def send(self, data: abc.Buffer) -> None:
         """Copy raw wire bytes into the ordered, bounded input queue.
@@ -1054,8 +1094,7 @@ class Process(Session):
         self._submit(_line(text, sanitize))
 
     def _drain_timeout(self, timeout: float | None = None) -> WaitTimeout:
-        phase = "drain"
-        return WaitTimeout(phase, self.frame, self.capture(), timeout=timeout)
+        return self._timed_out("drain", timeout)
 
     def _drained(self, target: int) -> bool:
         if self._written >= target:
@@ -1073,10 +1112,13 @@ class Process(Session):
     def drain(self, *, timeout: float | None = None) -> None:
         """Wait for the native acceptance of the bytes queued at entry."""
         self._guard()
+        timed_out = False
         with self._cv:
             target = self._admitted
             if not _wait_condition(self._cv, lambda: self._drained(target), timeout):
-                raise self._drain_timeout(timeout)
+                timed_out = True
+        if timed_out:
+            raise self._drain_timeout(timeout)
 
     def _input_chunks(self, value: bytes | str) -> tuple[int, abc.Iterator[bytes]]:
         with self._cv:
@@ -1115,10 +1157,13 @@ class Process(Session):
             delivery,
         )
 
-    def _run_timeout(self, phase: str, timeout: float) -> RunTimeout:
-        return RunTimeout(
-            phase, self.capture(), self._command, timeout, self.returncode
+    def _run_timeout(self, cause: WaitTimeout, timeout: float) -> RunTimeout:
+        error = RunTimeout(
+            cause.phase, self.capture(), self._command, timeout, self.returncode
         )
+        # Cleanup has ended the child since the wait gave up on it.
+        error._set_child_state(cause._child_state)
+        return error
 
     def wait_exit(self, *, timeout: float | None = None) -> int:
         """Wait for the direct child's status independently of output EOF."""
@@ -1127,14 +1172,16 @@ class Process(Session):
             if not _wait_condition(
                 self._cv, lambda: self._exit_notified or self._child_error, timeout
             ):
-                msg = "exit"
-                raise WaitTimeout(msg, self.frame, self.capture(), timeout=timeout)
-            if self._child_error:
+                pass
+            elif self._child_error:
                 raise BackendError(
                     self.backend.name, "wait_exit", self.capture()
                 ) from self._child_error
-            assert self._rc is not None
-            return self._rc
+            else:
+                assert self._rc is not None
+                return self._rc
+        phase = "exit"
+        raise self._timed_out(phase, timeout)
 
     def wait_eof(self, *, timeout: float | None = None) -> Frame:
         """Wait for the final frame on a backend that supports natural EOF."""
@@ -1609,7 +1656,7 @@ def run(
     except WaitTimeout as exc:
         if child is None or timeout is None:
             raise
-        raise child._run_timeout(exc.phase, timeout) from None
+        raise child._run_timeout(exc, timeout) from None
     result = child._completed(rc, requested)
     if check:
         result.check_returncode()
