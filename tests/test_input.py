@@ -211,3 +211,66 @@ def test_pointer_filter_and_paste_preflight() -> None:
     assert is_safe_paste("A\r\nB") and not is_safe_paste("A\r\nB", bracketed=False)
     for code in (*range(9), 11, 12, *range(14, 32), *range(127, 160)):
         assert not is_safe_paste("a" + chr(code) + "b")
+
+
+def test_logical_click_uses_live_mouse_modes() -> None:
+    """One click encodes the reports allowed by the same live mouse mode."""
+    term = vt.Terminal()
+    click = Mouse("click", (2, 10), "left")
+    assert term.encode(click) == b""
+    with pytest.raises(ValueError, match="button"):
+        Mouse("click", (2, 10))
+    term.feed(b"\x1b[?9h")
+    assert term.encode(click) == b"\x1b[M +#"
+    term.feed(b"\x1b[?1000h")
+    assert term.encode(click) == b"\x1b[M +#\x1b[M#+#"
+    term.feed(b"\x1b[?1006h")
+    assert term.encode(click) == b"\x1b[<0;11;3M\x1b[<0;11;3m"
+    published = term.frame
+    term.feed(b"\x1b[?2026h\x1b[?1000l")
+    assert term.frame is published
+    assert term.encode(click) == b""
+    term.feed(b"\x1b[?1002;1016h")
+    with pytest.raises(UnsupportedFeature, match="geometry"):
+        term.encode(click)
+    pixel = Mouse("click", (2, 10), "right", frozenset({"ctrl"}), (84, 40))
+    assert term.encode(pixel) == b"\x1b[<18;84;40M\x1b[<18;84;40m"
+    with pytest.raises(ValueError, match="button"):
+        Mouse("click", (2, 10), "wheel_up")
+
+
+def test_invalid_click_preserves_drag_history() -> None:
+    """An invalid click cannot end an accepted drag on a standalone tracker."""
+    from libvt.input import InputState, MouseTracker
+
+    tracker = MouseTracker()
+    state = InputState(mouse_tracking=1002)
+    drag = Mouse("drag", (1, 2), "left")
+    assert tracker.filter_event(drag, state=state) is drag
+    for button in (None, True, False, -1, 3, 64, 65, "wheel_down"):
+        with pytest.raises(ValueError, match="button"):
+            tracker.filter_event(Mouse("click", (1, 2), button), state=state)
+        assert tracker.filter_event(drag, state=state) is None
+    click = Mouse("click", (1, 2), 0)
+    assert tracker.filter_event(click, state=state) is click
+    assert tracker.filter_event(drag, state=state) is drag
+
+
+@pytest.mark.parametrize("tracking", [0, 9, 1000, 1002, 1003])
+@pytest.mark.parametrize("encoding", [0, 1005, 1006, 1015, 1016])
+def test_click_matches_independent_edges(tracking: int, encoding: int) -> None:
+    """All coordinate encodings share button numbers, clipping and modifiers."""
+    from libvt.input import InputState, KeyModifier, MouseButton, encode
+
+    state = InputState(mouse_tracking=tracking, mouse_encoding=encoding)
+    pixels = CellPixels(7, 13)
+    position = (-1, 2015)
+    mods: frozenset[KeyModifier] = frozenset({"shift", "ctrl", "alt"})
+    buttons: tuple[MouseButton, ...] = ("left", "middle", "right")
+    for number, button in enumerate(buttons):
+        click = Mouse("click", position, number, mods)
+        press = Mouse("press", position, button, mods)
+        release = Mouse("release", position, button, mods)
+        assert encode(click, state, cell_pixels=pixels) == encode(
+            press, state, cell_pixels=pixels
+        ) + encode(release, state, cell_pixels=pixels)

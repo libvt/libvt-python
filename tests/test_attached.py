@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import os
 import sys
 from pathlib import Path
@@ -421,7 +422,10 @@ def test_posix_and_windows_visual_masks_retain_original_wire() -> None:
     assert r.replay().frame.lines == ("/tmp/a/x", "C:\\work\\a\\x")
 
 
-def test_live_drag_filter_and_atomic_empty_line() -> None:
+def test_live_drag_filter_and_atomic_empty_line(
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: collections.abc.Callable[[float], float],
+) -> None:
     """Writer admission owns drag history, text negotiation and whole-line packets."""
     from libvt.frame import CellPixels
     from libvt.input import Mouse
@@ -449,7 +453,7 @@ def test_live_drag_filter_and_atomic_empty_line() -> None:
             with pytest.raises(UnsafePasteError, match="newline"):
                 await s.paste("one\ntwo")
             reader.feed_data(b"\x1b[?1002;1006;2004h\x1b[>31uREADY")
-            await s.wait_for("READY", timeout=2)
+            await s.wait_for("READY", timeout=vt_timeout(10))
             press = Mouse("press", (1, 2), "left")
             move = Mouse("move", (1, 2), "left")
             shifted = Mouse("move", (1, 2), "left", frozenset({"shift"}))
@@ -458,7 +462,7 @@ def test_live_drag_filter_and_atomic_empty_line() -> None:
             await s.send_line("")
             await s.send_line("x")
             await s.send_text("水é")
-            await s.drain(timeout=2)
+            await s.drain(timeout=vt_timeout(10))
             assert writer.chunks == [
                 b"\x1b[<0;3;2M",
                 b"\x1b[<36;3;2M",
@@ -466,17 +470,32 @@ def test_live_drag_filter_and_atomic_empty_line() -> None:
                 b"\x1b[0;;120u\x1b[13u",
                 b"\x1b[0;;27700:233u",
             ]
+            click = Mouse("click", (1, 2), "left", frozenset({"shift"}))
+            with monkeypatch.context() as limits:
+                limits.setattr(s._stream, "_input_limit", 10)
+                with pytest.raises(ValueError, match="exceeds byte limit"):
+                    await s.send_event(click)
+            await s.send_event(shifted)
+            await s.send_event(click)
+            await s.send_event(shifted)
+            await s.drain(timeout=vt_timeout(10))
+            assert writer.chunks[5:] == [
+                b"\x1b[<4;3;2M\x1b[<4;3;2m",
+                b"\x1b[<36;3;2M",
+            ]
             reader.feed_data(b"\x1b[?1016hNEXT")
-            await s.wait_for("NEXT", timeout=2)
+            await s.wait_for("NEXT", timeout=vt_timeout(10))
             for _ in range(2):
                 await s.send_event(move)
-            await s.drain(timeout=2)
+            await s.drain(timeout=vt_timeout(10))
             assert writer.chunks[-2:] == [b"\x1b[<32;20;24M"] * 2
 
     asyncio.run(check())
 
 
-def test_cancelled_drag_leaves_next_motion_and_input_order_intact() -> None:
+def test_cancelled_mouse_input_leaves_next_motion_and_input_order_intact(
+    vt_timeout: collections.abc.Callable[[float], float],
+) -> None:
     """A stalled writer may change modes and cancel earlier work before admission."""
     from libvt.input import Mouse
 
@@ -502,26 +521,37 @@ def test_cancelled_drag_leaves_next_motion_and_input_order_intact() -> None:
         reader = asyncio.StreamReader()
         async with aio.attach(reader, Writer()) as stream:
             reader.feed_data(b"\x1b[?1002;1006hready")
-            await stream.wait_for("ready", timeout=2)
-            await stream.send(bytes(8_388_608))
-            await asyncio.wait_for(entered.wait(), 2)
-            move = Mouse("move", (0, 1), "left")
-            abandoned = asyncio.create_task(stream.send_event(move))
+            await stream.wait_for("ready", timeout=vt_timeout(10))
+            held = Mouse("move", (0, 0), "left")
+            await stream.send_event(held)
+            await stream.send(bytes(stream._stream._input_limit - stream._stream.bytes))
+            await asyncio.wait_for(entered.wait(), vt_timeout(10))
+            move = Mouse("move", (0, 1), "left", pixels=(11, 8))
+            click = Mouse("click", (0, 1), "middle", pixels=(13, 8))
+            for event in (move, click):
+                abandoned = asyncio.create_task(stream.send_event(event))
+                await asyncio.sleep(0)
+                assert not abandoned.done()
+                abandoned.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await abandoned
+            await asyncio.wait_for(stream.send_event(held), vt_timeout(10))
+            first = asyncio.create_task(stream.send_event(click))
+            second = asyncio.create_task(stream.send_text("é"))
+            third = asyncio.create_task(stream.send_event(move))
             await asyncio.sleep(0)
-            assert not abandoned.done()
-            abandoned.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await abandoned
-            first = asyncio.create_task(stream.send_text("é"))
-            second = asyncio.create_task(stream.send_event(move))
-            await asyncio.sleep(0)
-            reader.feed_data(b"\x1b[>24uMODE")
-            await stream.wait_for("MODE", timeout=2)
-            assert not first.done() and not second.done()
+            reader.feed_data(b"\x1b[>24u\x1b[?1016hMODE")
+            await stream.wait_for("MODE", timeout=vt_timeout(10))
+            assert not first.done() and not second.done() and not third.done()
             release.set()
-            await asyncio.wait_for(asyncio.gather(first, second), 2)
-            await stream.drain(timeout=2)
-            assert calls[1:] == [b"\x1b[0;;233u", b"\x1b[<32;2;1M"]
+            await asyncio.wait_for(asyncio.gather(first, second, third), vt_timeout(10))
+            await stream.drain(timeout=vt_timeout(10))
+            assert calls[0] == b"\x1b[<32;1;1M"
+            assert calls[2:] == [
+                b"\x1b[<1;13;8M\x1b[<1;13;8m",
+                b"\x1b[0;;233u",
+                b"\x1b[<32;11;8M",
+            ]
 
     asyncio.run(check())
 

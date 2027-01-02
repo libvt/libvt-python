@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import typing as t
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .errors import UnsafePasteError, UnsupportedFeature
 from .frame import CellPixels, PixelPosition, Position
@@ -13,7 +13,9 @@ type KeyAction = t.Literal["press", "repeat", "release"]
 type KeyModifier = t.Literal[
     "shift", "alt", "ctrl", "super", "hyper", "meta", "capslock", "numlock"
 ]
-type MouseAction = t.Literal["press", "release", "move", "motion", "drag", "wheel"]
+type MouseAction = t.Literal[
+    "press", "release", "click", "move", "motion", "drag", "wheel"
+]
 type MouseButton = t.Literal["left", "middle", "right", "wheel_up", "wheel_down"]
 
 
@@ -81,13 +83,29 @@ class Paste:
 
 @dataclass(frozen=True, slots=True)
 class Mouse:
-    """A pointer action at a zero-based cell and optional pixel position."""
+    """A pointer action at a zero-based cell and optional pixel position.
+
+    A click combines both edges under one input state. Construct it with
+    a left, middle or right button (0, 1 or 2). Any other value, including
+    a boolean, raises ValueError even when tracking is off.
+
+    Give the cell as (row, column) and optional pixels as (x, y). Pixel
+    reports use the cell center when only cell dimensions are available.
+    """
 
     action: MouseAction
     position: Position | tuple[int, int]
     button: int | MouseButton | None = None
     modifiers: frozenset[KeyModifier] = frozenset()
     pixels: PixelPosition | tuple[int, int] | None = None
+
+    def __post_init__(self) -> None:
+        """Reject invalid clicks before a tracker can forget a drag."""
+        if self.action == "click" and (
+            isinstance(self.button, bool) or _button(self) not in (0, 1, 2)
+        ):
+            msg = "click requires a left, middle or right button"
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +222,7 @@ class MouseTracker:
     def _next(
         self, event: Mouse, state: InputState
     ) -> tuple[Mouse | None, _Drag | None]:
-        if not state.mouse_tracking or event.action == "release":
+        if not state.mouse_tracking or event.action in ("release", "click"):
             return event, None
         row, col = event.position
         button = _button(event)
@@ -502,6 +520,10 @@ def encode(
     if isinstance(event, Key):
         return _key(event, state, encoding)
     if isinstance(event, Mouse):
+        if event.action == "click":
+            return _mouse(replace(event, action="press"), state, cell_pixels) + _mouse(
+                replace(event, action="release"), state, cell_pixels
+            )
         return _mouse(event, state, cell_pixels)
     if isinstance(event, Paste):
         return paste_text(event, state.bracketed_paste, encoding)
