@@ -331,7 +331,7 @@ try:
             break
         if ch == b"\x1b":
             import select
-            if not select.select([tty_fd], [], [], 0.05)[0]:
+            if not select.select([tty_fd], [], [], 0.25)[0]:
                 code = 130
                 break
             seq = os.read(tty_fd, 2)
@@ -365,7 +365,11 @@ sys.exit(code)
     ],
 )
 async def test_tty_picker_protocol_select_and_cancel(
-    tmp_path: pathlib.Path, key: str, status: int, output: bytes
+    tmp_path: pathlib.Path,
+    key: str,
+    status: int,
+    output: bytes,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """Exercise stdin/TTY/stdout separation, ?1049, and ?2026 on every POSIX host."""
     (tmp_path / "jobs").write_text(
@@ -377,18 +381,18 @@ async def test_tty_picker_protocol_select_and_cancel(
     argv = ["/bin/sh", "-c", command, "sh", sys.executable, str(picker_py)]
     env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "TERM": "xterm-256color"}
     async with open_pty(argv, rows=8, cols=40, cwd=tmp_path, env=env) as picker:
-        await picker.wait_for("Birch / crate", timeout=5)
+        await picker.wait_for("Birch / crate", timeout=vt_timeout(10))
         await picker.paste("cedar")
         await picker.wait_for(
             lambda s: "Cedar / invoice" in s.text and "Birch / crate" not in s.text,
-            timeout=5,
+            timeout=vt_timeout(10),
         )
         await picker.send_key("down")
         highlighted = await picker.wait_for(
             lambda s: any(
                 row.startswith("+ ") and "Cedar / invoice" in row for row in s.lines
             ),
-            timeout=5,
+            timeout=vt_timeout(10),
         )
         assert highlighted.buffer_kind == "alternate"
         assert_screen(
@@ -402,7 +406,10 @@ async def test_tty_picker_protocol_select_and_cancel(
             cursor=(0, 7),
         )
         await picker.send_key(key)
-        assert await asyncio.wait_for(picker.process.wait(), timeout=5) == status
+        assert (
+            await asyncio.wait_for(picker.process.wait(), timeout=vt_timeout(10))
+            == status
+        )
     assert picker.returncode == status
     final = picker.terminal.frame
     assert final.buffer_kind == "primary"

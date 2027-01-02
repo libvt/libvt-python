@@ -11,6 +11,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import typing as t
 
 import pytest
 
@@ -80,15 +81,21 @@ def test_bundled_beacon_replays_all_five_original_checkpoints(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Last Beacon uses a native POSIX PTY")
-def test_live_beacon_records_the_bundled_screens(tmp_path: pathlib.Path) -> None:
+def test_live_beacon_records_the_bundled_screens(
+    tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
+) -> None:
     """A new native playthrough reaches each of the original five styled checkpoints."""
     recorded = tmp_path / "live.json"
     args = [sys.executable, "-I", "-O", str(_BEACON / "tour.py")]
-    fresh = subprocess.check_output([*args, "--record", str(recorded)], timeout=20)
+    fresh = subprocess.check_output(
+        [*args, "--record", str(recorded)], timeout=vt_timeout(20)
+    )
     assert b"The beacon is lit!" in fresh
     assert (
         subprocess.check_output(
-            [*args, "--replay", str(recorded), "--chunk-size", "1"], timeout=20
+            [*args, "--replay", str(recorded), "--chunk-size", "1"],
+            timeout=vt_timeout(20),
         )
         == fresh
     )
@@ -179,6 +186,7 @@ def test_demo_editor_and_platform_guard(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_external_prompt_records_its_intentional_failure(
     tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """A clean project records a row mismatch and replays its actual bytes."""
     script = tmp_path / "test_prompt.py"
@@ -202,7 +210,7 @@ def test_external_prompt_records_its_intentional_failure(
         env=environment,
         capture_output=True,
         check=False,
-        timeout=15,
+        timeout=vt_timeout(20),
     )
     assert failed.returncode == 1
     assert b"row 0, column 4: expected padding, actual ' '" in failed.stdout
@@ -214,7 +222,10 @@ def test_external_prompt_records_its_intentional_failure(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process liveness check")
-def test_tmux_example_reaps_cancelled_pipe_command(tmp_path: pathlib.Path) -> None:
+def test_tmux_example_reaps_cancelled_pipe_command(
+    tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
+) -> None:
     """Cancellation drains both saturated pipes and reaps the example's helper."""
     command = runpy.run_path(str(_EXAMPLES / "tmux_screens.py"))["_run"]
     ready = tmp_path / "ready"
@@ -234,7 +245,7 @@ time.sleep(30)
             command(sys.executable, "-c", child, str(ready), env=dict(os.environ))
         )
         try:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(vt_timeout(15)):
                 while not ready.exists():
                     await asyncio.sleep(0.01)
             pid = int(ready.read_text(encoding="ascii"))

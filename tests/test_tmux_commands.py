@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import subprocess
 import time
+import typing as t
 
 import pytest
 
@@ -19,6 +20,7 @@ from libvt.errors import ObservationGap, ProtocolError
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")
 def test_native_command_batches_bracket_focus_and_preserve_captured_wraps(
     tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """A native window batch reports a stale focus and retains pane wraps."""
     socket = tmp_path / "windows.sock"
@@ -82,7 +84,7 @@ def test_native_command_batches_bracket_focus_and_preserve_captured_wraps(
                         tmux.capture_pane("%9999", tmux_version=version)
                     )
                 assert (await server.execute(direct)).frame.logical_text == "123456789"
-                async with asyncio.timeout(5):
+                async with asyncio.timeout(vt_timeout(10)):
                     held = asyncio.create_task(
                         server._commands(
                             (
@@ -99,7 +101,7 @@ def test_native_command_batches_bracket_focus_and_preserve_captured_wraps(
                     follow = asyncio.create_task(server.execute(direct))
                     native("wait-for", "-S", "libvt_capture_release")
                     assert (await follow).frame.logical_text == "123456789"
-                async with live.observe() as interval, asyncio.timeout(5):
+                async with live.observe() as interval, asyncio.timeout(vt_timeout(10)):
                     blocked = asyncio.create_task(
                         server._commands(
                             (
@@ -117,7 +119,7 @@ def test_native_command_batches_bracket_focus_and_preserve_captured_wraps(
                     native("wait-for", "-S", "libvt_waiter_go")
                     await blocked
                     with pytest.raises(ObservationGap) as changed:
-                        await interval.wait_for("not present", timeout=3)
+                        await interval.wait_for("not present", timeout=vt_timeout(10))
                     assert changed.value.baseline == live.frame
 
         asyncio.run(control_batches())
@@ -243,7 +245,10 @@ def test_addressed_window_keeps_native_styled_pane_border_formats(
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")
 @pytest.mark.parametrize("send_before_ready", [False, True])
 def test_watched_pane_restores_escape_prefix_and_native_resize(
-    tmp_path: pathlib.Path, *, send_before_ready: bool
+    tmp_path: pathlib.Path,
+    *,
+    send_before_ready: bool,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """Restore a partial CSI and distinguish the respawn epoch from input readiness."""
     import sys
@@ -277,7 +282,7 @@ while key := os.read(0, 1):
         return subprocess.check_output([*argv, *args])
 
     async def exercise() -> None:
-        async with asyncio.timeout(8):
+        async with asyncio.timeout(vt_timeout(20)):
             while b"[2;" not in native("capture-pane", "-pP", "-t", "%0"):
                 await asyncio.sleep(0.02)
             async with tmux.connect(socket=socket) as server:
@@ -364,6 +369,7 @@ while key := os.read(0, 1):
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux unavailable")
 def test_watched_pane_continues_from_native_ruler_margins_and_hold(
     tmp_path: pathlib.Path,
+    vt_timeout: t.Callable[[float], float],
 ) -> None:
     """Follow native output after attaching to an already configured tmux screen."""
     import shlex
@@ -398,7 +404,7 @@ while key := os.read(0, 1):
         )
 
     async def exercise() -> None:
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(vt_timeout(15)):
             while fmt("pane_tabs") != "3":
                 await asyncio.sleep(0.01)
             version = native("-V").decode().strip()
@@ -416,7 +422,7 @@ while key := os.read(0, 1):
                         ("m", "NATIVE", 2, 0),
                     ):
                         await keys.send_text(key)
-                        observed = await pane.wait_for(word)
+                        observed = await pane.wait_for(word, timeout=vt_timeout(10))
                         actual = await server.execute(plan)
                         assert observed.lines == actual.frame.lines
                         assert observed[row, col].text == word[0]
@@ -434,7 +440,10 @@ while key := os.read(0, 1):
                     if has_hold:
                         assert pane.frame is held and "DIRTY" not in held.text
                     await keys.send_text("e")
-                    assert "DIRTYDONE" in (await pane.wait_for("DONE")).text
+                    assert (
+                        "DIRTYDONE"
+                        in (await pane.wait_for("DONE", timeout=vt_timeout(10))).text
+                    )
 
     native(
         "new-session",

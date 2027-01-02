@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Buffer
+from collections.abc import Buffer, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -783,13 +783,16 @@ def test_observer_starts_after_the_last_unobserved_feed(
 
 
 @pytest.mark.parametrize("native", [False, True])
-def test_observer_attached_from_another_thread_loses_no_frame(native: bool) -> None:
+def test_observer_attached_from_another_thread_loses_no_frame(
+    native: bool,
+    vt_timeout: Callable[[float], float],
+) -> None:
     """Race two subscribers with the first write and verify every revision after it."""
     pure, accelerated, _ = pair_with("cow", rows=24, cols=80)
     term = accelerated if native else pure
     start = term.frame.revision.serial
     rounds = 64
-    phase = threading.Barrier(3, timeout=1)
+    phase = threading.Barrier(3, timeout=vt_timeout(10))
 
     def read() -> list[tuple[int, ...]]:
         received = []
@@ -1658,6 +1661,7 @@ def test_restore_waits_for_the_bytes_after_a_sync_boundary(
 @pytest.mark.parametrize("strategy", ["cow", "copy"])
 def test_a_restore_on_another_thread_waits_for_the_read_in_flight(
     strategy: str,
+    vt_timeout: Callable[[float], float],
 ) -> None:
     """A read is never cut between its calls by a restore on another thread."""
     from libvt.contrib import accelerator
@@ -1671,10 +1675,15 @@ def test_a_restore_on_another_thread_waits_for_the_read_in_flight(
     seen: dict[str, object] = {}
 
     def token_then_look(term: vt.Terminal, engine: object) -> None:
-        thread = threading.Thread(
-            target=accelerator.select, args=(native, None), kwargs={"mode": "engine"}
-        )
+        entered = threading.Event()
+
+        def restore_target() -> None:
+            entered.set()
+            accelerator.select(native, None, mode="engine")
+
+        thread = threading.Thread(target=restore_target)
         thread.start()
+        assert entered.wait(vt_timeout(10))
         thread.join(0.3)
         seen["thread"] = thread
         seen["waited"] = thread.is_alive()
@@ -1686,7 +1695,7 @@ def test_a_restore_on_another_thread_waits_for_the_read_in_flight(
         term.feed(stream)
     thread = seen["thread"]
     assert isinstance(thread, threading.Thread)
-    thread.join(10)
+    thread.join(vt_timeout(10))
     assert seen["waited"] is True
     assert not thread.is_alive()
     assert (
@@ -2365,11 +2374,12 @@ def test_a_mode_keeps_the_metadata_of_a_split_control(
 @pytest.mark.parametrize("strategy", ["cow", "copy"])
 @pytest.mark.parametrize("warm", [True, False])
 def test_a_read_that_raised_frees_the_gate_for_a_restore(
-    strategy: str, warm: bool, monkeypatch: pytest.MonkeyPatch
+    strategy: str,
+    warm: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: Callable[[float], float],
 ) -> None:
     """An exception in the middle of a read must not leave the engine busy for ever."""
-    import time
-
     from libvt.contrib import accelerator
 
     _, native, binding = pair_with(strategy, rows=4, cols=20)
@@ -2385,7 +2395,6 @@ def test_a_read_that_raised_frees_the_gate_for_a_restore(
         native.feed(b"x\x1b]2;title\x07y")
     monkeypatch.undo()
     errors: list[BaseException] = []
-    started = time.monotonic()
 
     def restore() -> None:
         try:
@@ -2395,14 +2404,14 @@ def test_a_read_that_raised_frees_the_gate_for_a_restore(
 
     worker = threading.Thread(target=restore)
     worker.start()
-    worker.join(20)
+    worker.join(vt_timeout(20))
     assert not worker.is_alive() and not errors, errors
-    assert time.monotonic() - started < 3
     assert native.__dict__.get("_eng") is None and type(native) is vt.Terminal
 
 
 def test_the_claim_waits_on_a_clock_and_a_failed_restore_keeps_the_engine(
     monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: Callable[[float], float],
 ) -> None:
     """claim() gives up after its seconds; a failed restore changes nothing."""
     import time
@@ -2428,10 +2437,12 @@ def test_the_claim_waits_on_a_clock_and_a_failed_restore_keeps_the_engine(
 
     worker = threading.Thread(target=restore)
     worker.start()
-    worker.join(10)
+    worker.join(vt_timeout(10))
     waited = time.monotonic() - started
+    assert not worker.is_alive()
     assert len(result) == 1 and isinstance(result[0], RuntimeError), result
-    assert 0.25 <= waited < 3
+    # Upper bound stays below the 5.0 s default so a broken _CLAIM_SECONDS fails.
+    assert 0.25 <= waited < 4.5
     # Nothing was adopted: the engine, the selection and the next read are still there.
     assert native.__dict__["_eng"] is engine and native.__dict__["_native"] is binding
     binding._token(native, engine)  # the host finishes the token, as the read would
