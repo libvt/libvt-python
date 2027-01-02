@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Buffer, Callable
+from collections.abc import Buffer, Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -2462,6 +2462,37 @@ def test_a_read_interrupted_before_its_seal_frees_the_gate(
     term.feed(b"!")
     assert term.frame.lines[0] == (seen + b"!").decode()
     assert recorder is None or recorder.tail() == seen + b"!"
+
+
+@pytest.mark.parametrize("exit_kind", ["throw", "close"])
+def test_paused_batch_throw_does_not_abandon_a_later_read(
+    exit_kind: Literal["throw", "close"],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Throwing into or closing a paused read must not call _abandon_input."""
+    from libvt.contrib import accelerator
+
+    term = vt.Terminal()
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY, mode="engine")
+    calls: list[str] = []
+    abandon = term._abandon_input
+
+    def record() -> None:
+        calls.append("abandon")
+        abandon()
+
+    monkeypatch.setattr(term, "_abandon_input", record)
+    batches = term._feed_batches(BEGIN + b"one" + END + b"two")
+    assert isinstance(batches, Generator)
+    next(batches)
+    assert term.frame.lines[0] == "one"
+    if exit_kind == "throw":
+        with pytest.raises(KeyboardInterrupt):
+            batches.throw(KeyboardInterrupt)
+    else:
+        batches.close()
+    assert calls == []
 
 
 def test_the_claim_waits_on_a_clock_and_a_failed_restore_keeps_the_engine(
