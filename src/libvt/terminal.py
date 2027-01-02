@@ -70,6 +70,7 @@ from .host import ReportedDirectory, _shell_bytes, reported
 from .input import InputEvent, InputState, encode
 from .modes import _ANSI_INSERT, _ANSI_NEWLINE, _WIRE_MODES, DecMode, ModeSet
 from .observation import Observer, Publications, View
+from .recorder import _passive_recorder
 from .status import ProgramStatus, StatusState, _report
 from .style import Hyperlink, Style, sgr, wire
 from .unicode import width as glyph_width
@@ -647,7 +648,7 @@ class Terminal:
 
     def _native_blocker(self) -> str | None:
         """Identify terminal state that requires Python dispatch or publication."""
-        if self._recorders or self._raw_recorder is not None:
+        if self._recorders or not _passive_recorder(self._raw_recorder):
             return "recorder attached"
         if self._on_event is not None:
             return "event handler attached"
@@ -702,10 +703,13 @@ class Terminal:
             state = self.__dict__
             binding = state.get("_native_binding")
             parser = state.get("_nparser")
-            if state["_on_event"] is not None or state["_raw_recorder"] is not None:
-                # A handler or sink set on a live terminal sees every later byte.
+            if state["_on_event"] is not None:
                 self._quiesce_native()
-            elif binding is not None and parser is not None:
+            elif (
+                state["_raw_recorder"] is None
+                and binding is not None
+                and parser is not None
+            ):
                 raw = wire_bytes(data)
                 try:
                     if self._listeners:
@@ -725,14 +729,21 @@ class Terminal:
                 return
         raw = wire_bytes(data)
         self._begin_feed(raw)
-        self._ingest(raw)
-        self._commit_input()
+        try:
+            self._ingest(raw)
+            self._commit_input()
+        except BaseException:
+            self._abandon_input()
+            raise
 
     def _begin_feed(self, raw: bytes) -> None:
         if self._finished or self._failed:
             msg = "terminal requires hard reset"
             raise ValueError(msg)
         if self._raw_recorder is not None and raw:
+            # Exporting the input buffer can replace the callback.
+            if self._eng is not None and not _passive_recorder(self._raw_recorder):
+                self._quiesce_native()
             self._raw_recorder.on_feed(memoryview(raw))
 
     def _commit_input(self) -> None:
@@ -744,6 +755,12 @@ class Terminal:
                 return
         self._journal("publish")
         self._publish()
+
+    def _abandon_input(self) -> None:
+        """Free an attached engine's gate when a read raised before its seal."""
+        engine = self._eng
+        if engine is not None:
+            engine.leave()
 
     def _journalled_actions(self, raw: bytes) -> abc.Iterator[parser._Token]:
         origin = self._parser.offset
@@ -770,6 +787,9 @@ class Terminal:
             # update boundary: the engine hands mode 2026 back instead of applying the
             # whole read before the caller can look.
             return engine.actions(self, raw, own_sync=not journal)
+        if self._eng is not None:
+            # A restore clears the selection before it adopts the grid.
+            self._quiesce_native()
         return self._journalled_actions(raw) if journal else self._parser._tokens(raw)
 
     def _ingest(self, raw: bytes, *, native: bool = True) -> None:
@@ -780,12 +800,20 @@ class Terminal:
         """Yield execution between existing publications from one input read."""
         self._begin_feed(raw)
         published = self._serial
-        for action in self._input_actions(raw, journal=True):
-            self._dispatch(action)
-            if self._serial != published:
-                yield
-                published = self._serial
-        self._commit_input()
+        try:
+            for action in self._input_actions(raw, journal=True):
+                self._dispatch(action)
+                if self._serial != published:
+                    yield
+                    published = self._serial
+            self._commit_input()
+        except GeneratorExit:
+            # A caller dropped the read between publications, where Python owns the
+            # grid. A late close must not free the gate of a read that began since.
+            raise
+        except BaseException:
+            self._abandon_input()
+            raise
 
     def feed_until(
         self,
@@ -821,27 +849,32 @@ class Terminal:
         start = offset
         self._flags = Boundary(0)
         try:
-            engine = self._native  # A restore can clear the selection during the check.
-            if engine is not None and not stop & Boundary.GROUND:
-                offset += engine.prefix(
-                    self,
-                    raw[offset:],
-                    not stop & (Boundary.SYNC_START | Boundary.SYNC_END),
-                )
-            if offset < len(raw) and self._eng is not None:
-                self._quiesce_native()  # Python takes the rest, a byte at a time
-            while offset < len(raw):
-                offset += 1
-                self._ingest(raw[offset - 1 : offset], native=False)
-                if self._parser.ground:
-                    self._flags |= Boundary.GROUND
-                if self._flags & stop:
-                    break
-                self._flags = Boundary(0)
-        finally:
-            if self._raw_recorder is not None and start < offset:
-                self._raw_recorder.on_feed(memoryview(raw)[start:offset])
-        self._commit_input()
+            try:
+                # A restore can clear the selection during the check.
+                engine = self._native
+                if engine is not None and not stop & Boundary.GROUND:
+                    offset += engine.prefix(
+                        self,
+                        raw[offset:],
+                        not stop & (Boundary.SYNC_START | Boundary.SYNC_END),
+                    )
+                if offset < len(raw) and self._eng is not None:
+                    self._quiesce_native()  # Python takes the rest, a byte at a time
+                while offset < len(raw):
+                    offset += 1
+                    self._ingest(raw[offset - 1 : offset], native=False)
+                    if self._parser.ground:
+                        self._flags |= Boundary.GROUND
+                    if self._flags & stop:
+                        break
+                    self._flags = Boundary(0)
+            finally:
+                if self._raw_recorder is not None and start < offset:
+                    self._raw_recorder.on_feed(memoryview(raw)[start:offset])
+            self._commit_input()
+        except BaseException:
+            self._abandon_input()
+            raise
         return Step(offset, self._flags & stop, offset == len(raw))
 
     def finish(self) -> None:

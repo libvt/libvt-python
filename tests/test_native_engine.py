@@ -25,7 +25,9 @@ from libvt.config import Policy
 from libvt.errors import ObservationGap
 from libvt.frame import Position
 from libvt.observation import Observer, frame_bytes
+from libvt.recorder import FlightRecorder
 from libvt.style import Style
+from libvt.terminal import Boundary
 from tests.implementation_contract import (
     NO_ENGINE,
     engine_library,
@@ -2409,6 +2411,59 @@ def test_a_read_that_raised_frees_the_gate_for_a_restore(
     assert native.__dict__.get("_eng") is None and type(native) is vt.Terminal
 
 
+@pytest.mark.parametrize(
+    ("recorded", "warm", "entry"),
+    [
+        (True, True, "feed"),
+        (True, True, "feed_until"),
+        (True, True, "batches"),
+        (False, False, "feed"),  # a warm read without a recorder takes the fast path
+        (False, True, "feed_until"),
+        (False, True, "batches"),
+    ],
+)
+def test_a_read_interrupted_before_its_seal_frees_the_gate(
+    recorded: bool,
+    warm: bool,
+    entry: str,
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: Callable[[float], float],
+) -> None:
+    """An interrupt after the engine applied a read must not hold its gate."""
+    from libvt.contrib import _native_engine, accelerator
+
+    recorder = FlightRecorder() if recorded else None
+    term = vt.Terminal(recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY, mode="engine")
+    if warm:
+        term.feed(b"warm")
+    binding = served(term)
+    seen = (b"warm" if warm else b"") + b"read"
+
+    def interrupt(*args: object) -> None:
+        # Stands in for Ctrl-C or a signal timeout that lands before the seal.
+        raise KeyboardInterrupt
+
+    reads: dict[str, Callable[[bytes], object]] = {
+        "feed": term.feed,
+        "feed_until": term.feed_until,
+        "batches": lambda data: list(term._feed_batches(data)),
+    }
+    with monkeypatch.context() as patch:
+        patch.setattr(binding, "commit", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            reads[entry](b"read")
+    assert binding.counters()["bytes_applied"] == len(seen)  # the engine took the read
+    monkeypatch.setattr(_native_engine, "_CLAIM_SECONDS", 0.3)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(accelerator.select, term, None).result(timeout=vt_timeout(10))
+    assert term.__dict__.get("_eng") is None and term._native is None
+    term.feed(b"!")
+    assert term.frame.lines[0] == (seen + b"!").decode()
+    assert recorder is None or recorder.tail() == seen + b"!"
+
+
 def test_the_claim_waits_on_a_clock_and_a_failed_restore_keeps_the_engine(
     monkeypatch: pytest.MonkeyPatch,
     vt_timeout: Callable[[float], float],
@@ -2827,6 +2882,32 @@ def test_short_mixed_control_reads_cooldown_avoids_attach_thrashing(
     assert counters["refusals"]["short read during hand-back cooldown"] > 0
 
 
+@pytest.mark.parametrize(
+    "chunk", [b"x\x1b[1Lok", b"\x1b[3;1H\x1b[1L" + b"x" * 48 + b"\r\n"]
+)
+def test_short_recorded_reads_after_a_native_prefix(chunk: bytes) -> None:
+    """A warm engine still charges for reattaching after a line edit."""
+    from libvt.contrib import accelerator
+
+    recorder = FlightRecorder(max_bytes=64)
+    pure = vt.Terminal(rows=24, cols=80)
+    native = vt.Terminal(rows=24, cols=80, recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(pure, None)
+    accelerator.select(native, LIBRARY)
+    for term in (pure, native):
+        term.feed(b"hello")
+    binding = served(native)
+    assert binding.counters()["bytes_applied"] == 5
+    for _ in range(128):
+        pure.feed(chunk)
+        native.feed(chunk)
+    same(pure, native)
+    assert binding.counters()["attaches"] <= 6
+    assert recorder.total_bytes == 5 + 128 * len(chunk)
+    assert recorder.tail() == (chunk * 128)[-64:]
+
+
 def test_unhashable_terminal_subclass_skips_cooldown_cleanly() -> None:
     """An unhashable Terminal subclass is refused without TypeError in actions()."""
     from libvt.contrib import _native_engine
@@ -2843,3 +2924,154 @@ def test_unhashable_terminal_subclass_skips_cooldown_cleanly() -> None:
     term.feed(b"subclass\r\nok")
     assert term.frame.lines[:2] == ("subclass", "ok")
     assert binding.counters()["refusals"]["terminal or grid subclass"] >= 1
+
+
+def test_default_fixture_records_native_input_once(
+    vt_terminal: vt.Terminal,
+    vt_recorder: FlightRecorder,
+    pytestconfig: pytest.Config,
+) -> None:
+    """Keep the raw tail across attachment, later reads and a partial step."""
+    from libvt.contrib import accelerator
+
+    assert LIBRARY is not None
+    accelerator.select(vt_terminal, LIBRARY, mode="engine")
+    binding = served(vt_terminal)
+    vt_terminal.feed(b"one")
+    vt_terminal.feed(b"two")
+    step = vt_terminal.feed_until(
+        b"!three" + BEGIN + b"held", offset=1, stop=Boundary.SYNC_START
+    )
+    assert step.offset == 6 + len(BEGIN)
+    assert vt_recorder.tail() == b"onetwothree" + BEGIN
+    assert vt_recorder.total_bytes == 11 + len(BEGIN)
+    expected = 0 if pytestconfig.getoption("--vt-replay-dir") else 11
+    assert binding.counters()["bytes_applied"] == expected
+
+
+@pytest.mark.parametrize(
+    "kind", ["subclass", "instance", "class", "buffer", "descriptor", "resize"]
+)
+def test_custom_flight_recorder_stays_in_python(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """A customized recorder can run user code and must keep Python dispatch."""
+    from libvt.contrib import accelerator
+
+    class Custom(FlightRecorder):
+        pass
+
+    recorder = Custom() if kind == "subclass" else FlightRecorder()
+    term = vt.Terminal(recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY, mode="engine")
+    term.feed(b"start")
+    binding = served(term)
+    expected = 0 if kind == "subclass" else 5
+    assert binding.counters()["bytes_applied"] == expected
+    original = recorder.on_feed
+
+    def record(data: memoryview) -> None:
+        assert term._eng is None
+        original(data)
+
+    class Hook:
+        def __get__(
+            self, instance: FlightRecorder | None, owner: type[FlightRecorder]
+        ) -> Callable[[memoryview], None]:
+            assert instance is recorder
+            return record
+
+    class Input:
+        def __buffer__(self, flags: int) -> memoryview:
+            monkeypatch.setattr(recorder, "on_feed", record)
+            return memoryview(b"first")
+
+    if kind == "instance":
+        monkeypatch.setattr(recorder, "on_feed", record)
+    elif kind == "class":
+        monkeypatch.setattr(FlightRecorder, "on_feed", staticmethod(record))
+    elif kind == "descriptor":
+        monkeypatch.setattr(FlightRecorder, "on_feed", Hook())
+    elif kind == "resize":
+        monkeypatch.setattr(recorder, "on_resize", recorder.on_resize)
+
+    term.feed(Input() if kind == "buffer" else b"first")
+    term.feed_until(b"next")
+    assert recorder.tail() == b"startfirstnext"
+    assert binding.counters()["bytes_applied"] == expected
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_restore_before_native_apply_keeps_one_raw_read(
+    monkeypatch: pytest.MonkeyPatch,
+    partial: bool,
+) -> None:
+    """Restore Python between prefix selection and applying a recorded read."""
+    from libvt.contrib import accelerator
+
+    recorder = FlightRecorder()
+    term = vt.Terminal(recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY, mode="engine")
+    term.feed(b"before")
+    binding = served(term)
+    assert binding.counters()["bytes_applied"] == 6
+    _restore_before_apply(monkeypatch, binding)
+    expected = b"beforeafter"
+    with term.observe() as seen:
+        if partial:
+            step = term.feed_until(
+                b"!after" + BEGIN + b"suffix", offset=1, stop=Boundary.SYNC_START
+            )
+            assert step.offset == 6 + len(BEGIN)
+            expected += BEGIN
+        else:
+            term.feed(b"after")
+        assert (
+            seen.wait_for_appearance("beforeafter", timeout=0).lines[0] == "beforeafter"
+        )
+    assert term._native is None
+    assert term.frame.lines[0] == "beforeafter"
+    assert recorder.total_bytes == len(expected)
+    assert recorder.tail() == expected
+
+
+def test_restore_claimed_before_recorded_feed(
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: Callable[[float], float],
+) -> None:
+    """Python must adopt the grid before writing a read to it."""
+    from libvt.contrib import accelerator
+
+    recorder = FlightRecorder(max_bytes=5)
+    term = vt.Terminal(recorder=recorder)
+    assert LIBRARY is not None
+    accelerator.select(term, LIBRARY)
+    term.feed(b"one")
+    binding = served(term)
+    detach = binding._detach
+    claimed = threading.Event()
+    resume = threading.Event()
+    writer = threading.current_thread()
+
+    def pause_restore(owner: vt.Terminal) -> None:
+        if threading.current_thread() is not writer:
+            claimed.set()
+            assert resume.wait(vt_timeout(25))
+        detach(owner)
+
+    monkeypatch.setattr(binding, "_detach", pause_restore)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        restore = pool.submit(accelerator.select, term, None)
+        try:
+            assert claimed.wait(vt_timeout(10))
+            term.feed(b"two")
+        finally:
+            resume.set()
+        restore.result(timeout=vt_timeout(10))
+    term.feed(b"!")
+    assert term.frame.lines[0] == "onetwo!"
+    assert term._parser.offset == recorder.total_bytes == 7
+    assert recorder.tail() == b"etwo!"

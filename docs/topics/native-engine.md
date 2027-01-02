@@ -24,10 +24,16 @@ The first {py:class}`~libvt.terminal.Terminal` you construct loads the engine,
 and every terminal it can serve then uses it. Importing {py:mod}`libvt` loads
 nothing. The engine is used only when the package imports, its ABI matches, the
 CPU is supported and a known-answer self-test passes. Otherwise the terminal
-stays on pure Python, with no message. PyPy always stays on pure Python. A
-terminal with a recorder, an event handler, strict protocol diagnostics or
-limits wider than the engine's integers runs in Python. So do subclasses of
-`Terminal`.
+stays on pure Python, with no message. PyPy always stays on pure Python.
+
+The {fixture}`vt_terminal` fixture can use the engine while its
+{py:class}`~libvt.recorder.FlightRecorder` keeps the last 4 KiB of input.
+Passing `--vt-replay-dir` attaches a {doc}`replay journal <failure-replay>`
+and switches the fixture to Python.
+
+Custom recorders, replay journals, event handlers, strict protocol diagnostics
+and limits wider than the engine's integers require Python. So do subclasses
+of `Terminal`.
 
 `LIBVT_IMPLEMENTATION` is read once, at that first construction:
 

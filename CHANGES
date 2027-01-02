@@ -8,6 +8,14 @@ _Notes on the upcoming release will go here._
 
 ### What's new
 
+#### Native engine runs with the built-in byte tail (#298)
+
+The {fixture}`vt_terminal` fixture now runs the native engine while its
+{class}`~libvt.recorder.FlightRecorder` keeps the last 4 KiB of input. Custom
+recorders, replay journals (`--vt-replay-dir`), event handlers, and strict
+diagnostics still run in Python. An interrupted read also frees the engine
+gate so a later switch back to Python completes instead of timing out.
+
 #### Faster full-line erases in Python (#295)
 
 Programs that clear whole lines before redrawing them spend less time

@@ -71,6 +71,21 @@ class FlightRecorder:
         self._count = 0
 
 
+_BUILTIN_FEED = FlightRecorder.on_feed
+_BUILTIN_RESIZE = FlightRecorder.on_resize
+
+
+def _passive_recorder(recorder: TerminalRecorder | None) -> bool:
+    """Only the unmodified byte tail can run while the engine owns the grid."""
+    return recorder is None or (
+        type(recorder) is FlightRecorder
+        and "on_feed" not in vars(recorder)
+        and "on_resize" not in vars(recorder)
+        and vars(FlightRecorder).get("on_feed") is _BUILTIN_FEED
+        and vars(FlightRecorder).get("on_resize") is _BUILTIN_RESIZE
+    )
+
+
 class CompositeRecorder:
     """Deliver each operation to its attached recorders in declaration order."""
 
