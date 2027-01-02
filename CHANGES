@@ -1,10 +1,18 @@
 # Changelog
 
-## libvt 0.0.1a16 (Yet to be released)
+## libvt 0.0.1a17 (Yet to be released)
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libvt 0.0.1a16 (2027-01-02)
+
+`libvt` 0.0.1a16 runs the native engine alongside the built-in
+`FlightRecorder` byte tail, delays repeated native transfers during line
+edits, submits mouse clicks as one event, and appends direct child state to
+wait timeouts. It also tightens `CSI t` window operations, frees the native
+gate on interrupted reads, and adds an offline scrubbed-screen diff report.
 
 ### What's new
 
