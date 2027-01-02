@@ -2,9 +2,10 @@
 
 # Native engine
 
-Precompiled platform wheels bundle the native engine (`libvt._vtengine`) directly
-under `libvt` for CPython on supported architectures, while unsupported platforms
-and PyPy receive the pure-Python `py3-none-any` wheel with no runtime dependencies.
+Precompiled platform wheels bundle the native engine (`libvt._vtengine`)
+directly under `libvt` for CPython on supported architectures, while
+unsupported platforms and PyPy receive the pure-Python `py3-none-any` wheel
+with no runtime dependencies.
 
 ```console
 $ pip install libvt
@@ -14,7 +15,8 @@ To build a bundled native wheel from a checkout, ensure a C11 compiler (`gcc` on
 Linux, `clang` on macOS/Windows) and CPython headers are available, then run
 `LIBVT_BUILD_NATIVE=1 uv build --wheel` (set `CC=clang` to select Clang on
 Linux). For editable checkout testing, `./native/libvt-native` can also be
-installed via `uv sync --frozen && uv pip install --no-deps --reinstall ./native/libvt-native`.
+installed via
+`uv sync --frozen && uv pip install --no-deps --reinstall ./native/libvt-native`.
 
 On a regular CPython build, emulation holds the GIL. A free-threaded build
 serializes calls to each engine separately. Readers can retain a published

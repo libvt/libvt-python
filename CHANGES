@@ -81,9 +81,10 @@ The blocking and async examples wait for the program to confirm the click.
 
 #### Compare two screens offline (#299)
 
-The {doc}`report example <topics/visual-snapshots>` writes a styled diff and
-the current viewport to one offline HTML file with hyperlinks stripped and
-concealed cells blanked. Review unmatched text before sharing it.
+The {ref}`offline failure report example <topics-snapshots-offline-report>`
+writes a styled diff and the current viewport to one offline HTML file with
+hyperlinks stripped and concealed cells blanked. Review unmatched text before
+sharing it.
 
 ## libvt 0.0.1a15 (2026-12-19)
 

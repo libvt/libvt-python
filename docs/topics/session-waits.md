@@ -122,7 +122,8 @@ base
   exit status is collected, the message ends with `child exited with status N`
   on every platform. On Linux, a child whose status has not been collected yet
   reports its `/proc` state: `running`, `sleeping`, `in uninterruptible sleep`,
-  `stopped`, `stopped by a tracer` or `exited`.
+  `stopped`, `stopped by a tracer` or `exited`. Other platforms omit live
+  child state.
 * {py:exc}`~libvt.errors.EndOfStream` means the peer ended before the condition
   matched.
 * {py:exc}`~libvt.errors.ObservationGap` means a bounded subscription lost
