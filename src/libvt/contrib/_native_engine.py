@@ -39,6 +39,7 @@ from .._implementation import NativeAdmissionError
 from .._packed import _COLUMN, PackedRow, blank_columns, blank_metrics
 from ..config import Limits
 from ..frame import (
+    BLANK,
     Cell,
     Frame,
     Position,
@@ -71,6 +72,9 @@ _DSR = 1_000_000  # token code of CSI 5 n and CSI 6 n: base + parameter
 # also the engine's autowrap). The engine hands each to the host as a token and goes on.
 _FLAG_MODES = (1, 6, 7, 8, 25, 66, 67, 1004, 2004)
 _REENTRY_BYTES_PER_ROW = 64  # see NativeBinding._python
+_EDIT = re.compile(rb"\x1b\[[0-9]*[@LMPST]")
+_ERASE_OR_REPEAT = re.compile(rb"\x1b\[[0-9;:?]*[JKXb]")
+_PRINTABLE_ASCII = bytes(range(0x20, 0x7F))
 _START_MODES = frozenset((*_FLAG_MODES, 2026))
 _PRIVATE = re.compile(rb"\x1b\[\?([0-9]{1,4})[hl]")
 _MODE = 2_000_000  # token code of CSI ? n h and l: base + 2 n + (1 for h)
@@ -122,6 +126,38 @@ def _escape_native(raw: bytes) -> bool:
         found = _PRIVATE.match(raw, 0, 12)
         return found is not None and int(found[1]) in _START_MODES
     return True
+
+
+def _next_retry(raw: bytes, pos: int, at: int, worth: int) -> int:
+    """Delay a retry through repeats of the control Python just handled."""
+    if not 0 < at - pos <= 64:
+        return at
+    marker = raw[pos:at]
+    # Only editing counts may vary. For a query or style the parameter
+    # can decide whether the engine owns the sequence.
+    edit = _EDIT.fullmatch(marker) is not None
+    limit = at + worth
+    while at < limit:
+        if edit:
+            match = _EDIT.search(raw, at, limit)
+            if match is None:
+                break
+            start, end = match.span()
+        else:
+            start = raw.find(marker, at, limit)
+            if start < 0:
+                break
+            end = start + len(marker)
+        # Allow a redraw line with a few controls or a short UTF-8 label.
+        # Even a short erase or repeat can update the entire viewport.
+        if start - at > 192:
+            break
+        gap = raw[at:start]
+        other = gap.translate(None, _PRINTABLE_ASCII)
+        if len(other) > 16 or other.count(b"\x1b") > 8 or _ERASE_OR_REPEAT.search(gap):
+            break
+        at = end
+    return at
 
 
 type _Key = tuple[int, int, int, int]
@@ -601,7 +637,8 @@ def _payload(row: Row, cols: int) -> _Payload | str:
         styles = columns.styles
         palette = (
             None
-            if len(styles) == 1 and not any(_style_key(styles[0]))
+            if len(styles) == 1
+            and (styles[0] is BLANK.style or not any(_style_key(styles[0])))
             else tuple(_style_key(style) for style in styles)
         )
     except (ValueError, UnicodeEncodeError):
@@ -773,14 +810,19 @@ class NativeBinding:
         # a byte, so a hand-back is only worth leaving for when the rest of the read
         # is longer than _REENTRY_BYTES_PER_ROW bytes a row.
         worth = _REENTRY_BYTES_PER_ROW * term._g.size.rows if ran else 0
+        retry_at = pos
+        short_run = False
         while pos < total:
             parser = term._parser
-            origin = parser.offset
             tokens = parser._tokens(raw[pos:])
+            if not retry or total - pos <= worth:
+                yield from tokens
+                return
+            origin = parser.offset
             reenter = False
             for action in tokens:
                 yield action
-                if retry and parser.ground:
+                if parser.ground:
                     at = pos + parser.offset - origin
                     # Two actions are yielded while the byte that ended them is still
                     # to be acted on: a partial scalar flushed by a control byte, and a
@@ -789,8 +831,13 @@ class NativeBinding:
                         type(action) is Print
                         and (raw[at - 1] < 0x20 or raw[at - 1] == 0x7F)
                     )
+                    if short_run and not unflushed:
+                        short_run = False
+                        if raw[pos] < 0x20:
+                            retry_at = _next_retry(raw, pos, at, worth)
                     if (
                         not unflushed
+                        and at >= retry_at
                         and at < total
                         and total - at >= worth
                         and self._starts_native(term, raw[at : at + 12])
@@ -806,6 +853,7 @@ class NativeBinding:
             if retry:
                 worth = _REENTRY_BYTES_PER_ROW * term._g.size.rows
             pos += consumed
+            short_run = retry and consumed < worth
 
     # -- publication: what Terminal asks of an attached engine -------------------------
 

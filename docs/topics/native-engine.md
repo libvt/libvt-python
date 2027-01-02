@@ -61,24 +61,23 @@ busy until it finishes or hands back the remaining bytes. With older
 standalone engines, Python handles the synchronized update boundaries.
 
 The engine hands a sequence it does not own back at its exact byte. Python
-parses that sequence, and the engine takes the read up again where Python
-stopped, so the rest of the read is still applied natively. A read that starts
-with such a sequence, such as `ESC [ ? 1049 h`, joins the engine once Python has
-handled it. Python's changes earlier in the read stay unpublished until the read
-ends: the engine compares with the frame published before the read, so a read
-publishes exactly as the pure path does. After a hand-back the engine is
-re-entered only when at least 64 bytes for each row of the terminal remain,
-because an attach and an adoption copy every row. `ESC 7`, `ESC 8`, `CSI s` and
-`CSI u` run in the engine.
+handles `ESC [ ? 1049 h`, for example, and repairs a wide glyph in the last
+cell when the scroll region excludes the bottom row. The engine handles
+`ESC 7`, `ESC 8`, `CSI s` and `CSI u` itself.
 
-A wide glyph in the last cell of the last row, when a scroll region leaves that
-row outside it, also goes to Python, which repairs the row. The re-entry rule is
-the same: the engine takes the rest of the read up again only when at least 64
-bytes for each row remain after the glyph, that is 384 bytes at 6 rows, 768 at
-12 and 1,536 at 24. Fewer bytes stay in Python to the end of the read. Frames
-and checkpoints do not change, only the time: a program that draws such a glyph
-on a status line under a scroll region has Python parse up to that many bytes of
-each read that does.
+Once the parser finishes a sequence in Python, the engine can take over
+again. Both paths publish the same frames, including synchronized updates
+that finish partway through a read.
+
+Each transfer copies the viewport. After a hand-back, the engine usually
+retries only if at least 64 bytes per row remain in the read. On a 24-row
+terminal that means 1,536 bytes. If the engine soon hands back another
+control, Python looks ahead by at most that many bytes for repeats.
+
+For example, Python can handle a series of insert-line commands in one
+pass, even when the number of lines changes. The engine can still handle
+a block of text between edits, or an erase or repeat command that updates
+many cells. The parser processes every byte.
 
 Native memory has two costs that a frame's byte count does not show. A frame you
 hold keeps the style table of the generation it was published in: the table
@@ -103,39 +102,25 @@ True
 
 ## How read size changes the engine's share
 
-The engine applies a read up to the first sequence it does not own. Python
-finishes the read from there, and the engine takes it up again only at a point
-where at least 64 bytes for each row of the terminal remain and what follows is
-something the engine owns. A read that ends before the next unowned sequence
-loses nothing after it, so the same bytes in smaller reads leave less to Python.
-The frame, history, cursor, replies and checkpoint are the same for every split;
-only the share, and with it the speed, moves.
+Read size affects how often the engine can resume. A lower native share
+can still mean a faster redraw if it saves repeated copies of the viewport.
+Time your own calls to {py:meth}`~libvt.terminal.Terminal.feed` and check
+the transfer count with {py:func}`~libvt.contrib.accelerator.counters`.
 
-The contract suite replays 67 streams, 40,315 bytes in all, under seven splits
-and records the share of bytes the engine applied. On CPython 3.15 on aarch64:
+The contract suite compares frames, replies and checkpoints for each
+split across Python and native runs. The table shows the share of bytes
+the engine applied on CPython 3.15.2 on Linux aarch64. Each split covers
+67 streams, 40,315 bytes in all.
 
 | Split of every stream | Share applied by the engine |
 | --- | --- |
-| one read | 56.1% |
-| 1 byte per read | 90.0% |
-| 2 bytes per read | 89.4% |
-| 7 bytes per read | 87.9% |
-| 64 bytes per read | 79.5% |
-| 4,096 bytes per read | 65.9% |
-| seeded random sizes | 62.2% |
-
-One stream moves far more than the total. An 11 KB stream that scatters line
-edits, reverse index and the alternate screen through coloured text is 0.3%
-native as one read and 96% native as one-byte reads. A recorded case that opens
-with the alternate screen and a held update goes from 8% to 83%, and a stream
-that switches character sets from 28% to 71%. A stream that opens with insert
-mode stays in Python under every split.
-
-This dependence is accepted for now. The engine's table of handled sequences and
-its re-entry rule are speed work that comes after the features, so the suite
-does not fail on a low share. It fails on a different record, and on a native
-run that applies no byte of a stream that begins with ordinary text or a colour
-change.
+| one read | 51.9% |
+| 1 byte per read | 88.5% |
+| 2 bytes per read | 85.7% |
+| 7 bytes per read | 82.6% |
+| 64 bytes per read | 51.8% |
+| 4,096 bytes per read | 60.2% |
+| seeded random sizes | 53.0% |
 
 Print the shares on your machine with:
 

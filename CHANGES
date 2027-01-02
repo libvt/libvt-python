@@ -8,6 +8,13 @@ _Notes on the upcoming release will go here._
 
 ### What's new
 
+#### Fewer native transfers during line edits (#301)
+
+When one read contains repeated line edits, Python can handle several
+together before returning the screen to the
+{ref}`native engine <topics-native-engine>`. This reduces viewport copies
+during redraws. The engine may report fewer bytes applied for the same input.
+
 #### Send a mouse click as one event (#300)
 
 Pass `Mouse("click", (row, col), "left")` to
