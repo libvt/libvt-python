@@ -321,3 +321,124 @@ while (key := os.read(0, 1)) != b"!":
         wires: list[bytes] = []
         mux.draw(wires.append)
         assert wires == [b""]
+
+
+@pytest.mark.parametrize("color", [31, 32])
+def test_failure_report_preserves_color_and_omits_links(color: int) -> None:
+    """Hidden OSC 8 fields disappear even when visible text wraps at a wide glyph."""
+    term = Terminal(rows=4, cols=12)
+    frames = []
+    for side, digits, ink in (("old", "1234", 31), ("new", "9876", color)):
+        term.feed(
+            (
+                f"\x1b[H\x1b[2J\x1b]2;{side}title\x07"
+                f"\x1b]8;id={side}id;https://example.invalid/{side}token\x07"
+                f"\x1b[{ink}m{side}token{digits}界</pre><script>&"
+                "\x1b[m\x1b]8;;\x07"
+            ).encode()
+        )
+        frames.append(term.frame)
+    before, after = frames
+    rules = [(r"\w{3}token", "[token]")]
+    masks = [r"\d+"]
+    example = runpy.run_path(str(_EXAMPLES / "failure_report.py"))
+    report = example["failure_report"](before, after, scrubbers=rules, mask=masks)
+    for side, frame in zip(("old", "new"), frames, strict=True):
+        link = frame[1, 1].hyperlink
+        assert link and link.id == f"{side}id"
+        assert frame.title == f"{side}title"
+        assert side + "id" not in report
+        assert side + "token" not in report
+        assert frame.title not in report
+    for forbidden in (
+        "https:",
+        "1234",
+        "9876",
+        "href=",
+        "link=",
+        "<script",
+        "\x1b",
+        "replay",
+    ):
+        assert forbidden not in report
+    assert "│[token]···· │↪" in report
+    assert "│界&lt;/pre&gt;&lt;scr│↪" in report
+    assert "│ipt&gt;&amp;" in report
+    assert "cell 0,11 width=0 role=spacer" in report
+    assert "cell 1,1 width=0 role=continuation" in report
+    assert "cursor 2,5 block visible" in report
+    if color == 32:
+        assert "- style 0,0:11 fg=ansi:red" in report
+        assert "+ style 0,0:11 fg=ansi:green" in report
+    else:
+        assert "(unchanged)" in report
+
+
+def test_failure_report_projects_both_screens_before_comparing() -> None:
+    """Rules apply to both sides, even with single-pass inputs and split UTF-8."""
+    example = runpy.run_path(str(_EXAMPLES / "failure_report.py"))
+    term = Terminal(rows=2, cols=40)
+    frames = []
+    for side in ("old", "new"):
+        wire = (
+            f"\x1b[H\x1b[2J{side} public user42 key56 "
+            f"\x1b]8;id=secret{side};https://secret.invalid/{side}\x07"
+            "\x1b[8mhidden界e\u0301\x1b[m\x1b]8;;\x07!\r\n"
+            "</pre><img src=x onerror=alert(1)>\u202e"
+        ).encode()
+        if side == "old":
+            term.feed(wire)
+        else:
+            for value in wire:
+                term.feed(bytes([value]))
+        frames.append(term.frame)
+    report = example["failure_report"](
+        *frames, scrubbers=iter([(r"user\d+", "USER")]), mask=iter([r"key\d+"])
+    )
+    assert "hidden" not in report
+    assert "界" not in report and "\u0301" not in report
+    assert "secretold" not in report and "secretnew" not in report
+    assert "secret.invalid" not in report
+    assert "user42" not in report and "key56" not in report
+    assert (
+        'http-equiv="Content-Security-Policy" '
+        "content=\"default-src 'none'; style-src 'unsafe-inline'; "
+        "base-uri 'none'; form-action 'none'\""
+    ) in report
+    for side, frame in zip(("old", "new"), frames, strict=True):
+        assert f"{side} public USER ·····       \u3000 !" in report
+        assert "hidden界e\u0301!" in frame.text
+    assert "cell 0,28 width=2 role=wide" in report
+    assert "cell 0,29 width=0 role=continuation" in report
+    assert "&lt;/pre&gt;&lt;img" in report and "<img" not in report
+    assert "\u202e" not in report
+    assert "Review" in report and "before sharing" in report
+
+
+def test_failure_report_rejects_oversized_viewports() -> None:
+    """Reject either oversized input before rendering the comparison."""
+    example = runpy.run_path(str(_EXAMPLES / "failure_report.py"))
+    small = Terminal(rows=1, cols=1).frame
+    large = Terminal(rows=129, cols=128).frame
+    for before, after in ((small, large), (large, small)):
+        with pytest.raises(ValueError, match="cells"):
+            example["failure_report"](before, after, scrubbers=(), mask=())
+    dense = Terminal(rows=64, cols=64)
+    dense.feed(("e" + "\u0301" * 16 + "\x1b[4095b").encode())
+    for before, after in ((small, dense.frame), (dense.frame, small)):
+        with pytest.raises(ValueError, match="code points"):
+            example["failure_report"](before, after, scrubbers=(), mask=())
+
+
+def test_failure_report_shows_palette_changes_without_scrollback() -> None:
+    """An indexed color can change while the glyph and its style stay the same."""
+    example = runpy.run_path(str(_EXAMPLES / "failure_report.py"))
+    term = Terminal(rows=1, cols=10)
+    term.feed(b"private\r\n\x1b[38;5;19mA")
+    before = term.frame
+    term.feed(b"\x1b]4;19;#abcdef\x07")
+    report = example["failure_report"](before, term.frame, scrubbers=(), mask=())
+    assert before.history[0].text == "private"
+    assert "private" not in report
+    assert "- style 0,0:1 fg=index:19 bg=default #0000af" in report
+    assert "+ style 0,0:1 fg=index:19 bg=default #abcdef" in report
