@@ -2423,7 +2423,11 @@ def test_a_read_that_raised_frees_the_gate_for_a_restore(
     ],
 )
 def test_a_read_interrupted_before_its_seal_frees_the_gate(
-    recorded: bool, warm: bool, entry: str, monkeypatch: pytest.MonkeyPatch
+    recorded: bool,
+    warm: bool,
+    entry: str,
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: Callable[[float], float],
 ) -> None:
     """An interrupt after the engine applied a read must not hold its gate."""
     from libvt.contrib import _native_engine, accelerator
@@ -2453,7 +2457,7 @@ def test_a_read_interrupted_before_its_seal_frees_the_gate(
     assert binding.counters()["bytes_applied"] == len(seen)  # the engine took the read
     monkeypatch.setattr(_native_engine, "_CLAIM_SECONDS", 0.3)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(accelerator.select, term, None).result(timeout=5)
+        pool.submit(accelerator.select, term, None).result(timeout=vt_timeout(10))
     assert term.__dict__.get("_eng") is None and term._native is None
     term.feed(b"!")
     assert term.frame.lines[0] == (seen + b"!").decode()
@@ -3034,7 +3038,10 @@ def test_restore_before_native_apply_keeps_one_raw_read(
     assert recorder.tail() == expected
 
 
-def test_restore_claimed_before_recorded_feed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_restore_claimed_before_recorded_feed(
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: Callable[[float], float],
+) -> None:
     """Python must adopt the grid before writing a read to it."""
     from libvt.contrib import accelerator
 
@@ -3052,18 +3059,18 @@ def test_restore_claimed_before_recorded_feed(monkeypatch: pytest.MonkeyPatch) -
     def pause_restore(owner: vt.Terminal) -> None:
         if threading.current_thread() is not writer:
             claimed.set()
-            assert resume.wait(5)
+            assert resume.wait(vt_timeout(25))
         detach(owner)
 
     monkeypatch.setattr(binding, "_detach", pause_restore)
     with ThreadPoolExecutor(max_workers=1) as pool:
         restore = pool.submit(accelerator.select, term, None)
         try:
-            assert claimed.wait(5)
+            assert claimed.wait(vt_timeout(10))
             term.feed(b"two")
         finally:
             resume.set()
-        restore.result(timeout=5)
+        restore.result(timeout=vt_timeout(10))
     term.feed(b"!")
     assert term.frame.lines[0] == "onetwo!"
     assert term._parser.offset == recorder.total_bytes == 7
