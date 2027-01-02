@@ -800,11 +800,16 @@ class Terminal:
         """Yield execution between existing publications from one input read."""
         self._begin_feed(raw)
         published = self._serial
+        yielded = False
         try:
             for action in self._input_actions(raw, journal=True):
                 self._dispatch(action)
                 if self._serial != published:
-                    yield
+                    yielded = True
+                    try:
+                        yield
+                    finally:
+                        yielded = False
                     published = self._serial
             self._commit_input()
         except GeneratorExit:
@@ -812,7 +817,8 @@ class Terminal:
             # grid. A late close must not free the gate of a read that began since.
             raise
         except BaseException:
-            self._abandon_input()
+            if not yielded:
+                self._abandon_input()
             raise
 
     def feed_until(
