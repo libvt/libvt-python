@@ -17,8 +17,8 @@ during redraws. The engine may report fewer bytes applied for the same input.
 
 #### Send a mouse click as one event (#300)
 
-Pass `Mouse("click", (row, col), "left")` to
-{meth}`~libvt.session.Process.send_event` to queue a press and release using
+Pass a {class}`~libvt.input.Mouse` click (`Mouse("click", (row, col), "left")`)
+to {meth}`~libvt.session.Process.send_event` to queue a press and release using
 the same live modes. X10 tracking sends only the press.
 
 #### Native engine runs with the built-in byte tail (#298)
@@ -26,8 +26,7 @@ the same live modes. X10 tracking sends only the press.
 The {fixture}`vt_terminal` fixture now runs the native engine while its
 {class}`~libvt.recorder.FlightRecorder` keeps the last 4 KiB of input. Custom
 recorders, replay journals (`--vt-replay-dir`), event handlers, and strict
-diagnostics still run in Python. An interrupted read also frees the engine
-gate so a later switch back to Python completes instead of timing out.
+diagnostics still run in Python.
 
 #### Faster full-line erases in Python (#295)
 
@@ -47,6 +46,13 @@ state from before {func}`~libvt.session.run` or {func}`~libvt.aio.run` ended
 the child.
 
 ### Fixes
+
+#### Interrupted reads free the native gate (#298)
+
+An exception raised after the native engine applies a read now releases the
+engine gate across {meth}`~libvt.terminal.Terminal.feed`,
+{meth}`~libvt.terminal.Terminal.feed_until`, and batched ingestion so a later
+switch back to Python completes instead of timing out.
 
 #### Switching a running terminal to Python (#296)
 

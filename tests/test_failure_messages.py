@@ -478,10 +478,10 @@ time.sleep(60)
 """
 
 
-def settle(pid: int, letter: str) -> None:
+def settle(pid: int, letter: str, timeout: float = 30.0) -> None:
     """Wait until the kernel reports ``letter`` as the state of ``pid``."""
     stat = pathlib.Path(f"/proc/{pid}/stat")
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + timeout
     while True:
         raw = stat.read_bytes()
         after = raw.rpartition(b") ")[2]
@@ -501,12 +501,15 @@ def settle(pid: int, letter: str) -> None:
     ],
 )
 def test_every_blocking_wait_names_the_state(
-    program: str, letter: str, state: str
+    program: str,
+    letter: str,
+    state: str,
+    vt_timeout: collections.abc.Callable[[float], float],
 ) -> None:
     """Screen, observer, exit, output and close waits all report it."""
     with spawn([sys.executable, "-c", program], rows=3, cols=12) as child:
-        child.wait_for("ready", timeout=30)
-        settle(child.pid, letter)
+        child.wait_for("ready", timeout=vt_timeout(30))
+        settle(child.pid, letter, timeout=vt_timeout(30))
         with child.observe() as frames:
             for wait in (
                 lambda: child.wait_for("never", timeout=0),
@@ -524,12 +527,14 @@ def test_every_blocking_wait_names_the_state(
 
 @needs_proc
 @pytest.mark.asyncio
-async def test_every_async_wait_names_the_state() -> None:
+async def test_every_async_wait_names_the_state(
+    vt_timeout: collections.abc.Callable[[float], float],
+) -> None:
     """The awaitable waits report the same state as the blocking ones."""
     argv = [sys.executable, "-c", STOPPED]
     async with aio.spawn(argv, rows=3, cols=12) as child:
-        await child.wait_for("ready", timeout=30)
-        await asyncio.to_thread(settle, child.pid, "T")
+        await child.wait_for("ready", timeout=vt_timeout(30))
+        await asyncio.to_thread(settle, child.pid, "T", vt_timeout(30))
         async with child.observe() as frames:
             for wait in (
                 lambda: child.wait_for("never", timeout=0),
@@ -561,15 +566,17 @@ def test_a_run_reports_the_state_before_it_ended_the_child() -> None:
 
 
 @needs_proc
-def test_an_exited_child_reports_its_status() -> None:
+def test_an_exited_child_reports_its_status(
+    vt_timeout: collections.abc.Callable[[float], float],
+) -> None:
     """A descendant can hold the terminal open after the child is gone."""
     import contextlib
     import signal
 
     with spawn([sys.executable, "-c", ORPHAN], rows=3, cols=12) as child:
         try:
-            child.wait_for("ready", timeout=30)
-            assert child.wait_exit(timeout=30) == 3
+            child.wait_for("ready", timeout=vt_timeout(30))
+            assert child.wait_exit(timeout=vt_timeout(30)) == 3
             with pytest.raises(WaitTimeout) as caught:
                 child.wait_eof(timeout=0)
         finally:
@@ -581,10 +588,11 @@ def test_an_exited_child_reports_its_status() -> None:
 
 def test_exited_status_is_reported_without_linux_proc(
     monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: collections.abc.Callable[[float], float],
 ) -> None:
     """Exit status reporting works on every platform once returncode is known."""
     with spawn([sys.executable, "-c", "import sys; sys.exit(7)"], rows=3, cols=12) as p:
-        assert p.wait_exit(timeout=30) == 7
+        assert p.wait_exit(timeout=vt_timeout(30)) == 7
         with monkeypatch.context() as patch:
             patch.setattr(sys, "platform", "darwin")
             assert p._child_state() == "exited with status 7"
@@ -595,13 +603,14 @@ def test_exited_status_is_reported_without_linux_proc(
 @needs_proc
 def test_lost_child_and_invalid_pid_report_no_state(
     monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: collections.abc.Callable[[float], float],
 ) -> None:
     """A lost child status or non-positive PID never queries another process."""
     from libvt._posix import child_state
 
     assert child_state(-1) is None
     with spawn([sys.executable, "-c", BLOCKED], rows=3, cols=12) as child:
-        child.wait_for("ready", timeout=30)
+        child.wait_for("ready", timeout=vt_timeout(30))
         with monkeypatch.context() as patch:
             patch.setattr(child, "_child_error", ChildProcessError("lost"))
             assert child._child_state() is None
@@ -637,11 +646,14 @@ def test_child_state_parses_tricky_comm_names(
 
 
 @needs_proc
-def test_drain_timeout_reports_child_state(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_drain_timeout_reports_child_state(
+    monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: collections.abc.Callable[[float], float],
+) -> None:
     """A timed-out drain includes the direct child's process state."""
     with spawn([sys.executable, "-c", BLOCKED], rows=3, cols=12) as child:
-        child.wait_for("ready", timeout=30)
-        settle(child.pid, "S")
+        child.wait_for("ready", timeout=vt_timeout(30))
+        settle(child.pid, "S", timeout=vt_timeout(30))
         monkeypatch.setattr(child, "_drained", lambda _target: False)
         with pytest.raises(WaitTimeout) as caught:
             child.drain(timeout=0)
@@ -651,13 +663,14 @@ def test_drain_timeout_reports_child_state(monkeypatch: pytest.MonkeyPatch) -> N
 @needs_proc
 def test_submit_timeout_reports_child_state_without_locks(
     monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: collections.abc.Callable[[float], float],
 ) -> None:
     """Process._submit releases _writers and _cv before reading child state."""
     import threading
 
     with spawn([sys.executable, "-c", BLOCKED], rows=3, cols=12) as child:
-        child.wait_for("ready", timeout=30)
-        settle(child.pid, "S")
+        child.wait_for("ready", timeout=vt_timeout(30))
+        settle(child.pid, "S", timeout=vt_timeout(30))
         observed: dict[str, bool] = {}
         real_state = child._child_state
 
@@ -673,7 +686,7 @@ def test_submit_timeout_reports_child_state_without_locks(
 
             t_probe = threading.Thread(target=probe)
             t_probe.start()
-            t_probe.join(timeout=5)
+            t_probe.join(timeout=vt_timeout(5))
             observed["cv_free"] = free
             return real_state()
 
@@ -688,15 +701,17 @@ def test_submit_timeout_reports_child_state_without_locks(
 @needs_proc
 @pytest.mark.parametrize("delay", [0.0, 0.05])
 def test_async_submit_timeout_reports_child_state_without_locks(
-    monkeypatch: pytest.MonkeyPatch, delay: float
+    monkeypatch: pytest.MonkeyPatch,
+    delay: float,
+    vt_timeout: collections.abc.Callable[[float], float],
 ) -> None:
     """AsyncProcess._submit releases _writers and _cv before reading child state."""
     import threading
 
     async def drive() -> tuple[dict[str, bool], str, BaseException | None]:
         async with aio.spawn([sys.executable, "-c", BLOCKED], rows=3, cols=12) as child:
-            await child.wait_for("ready", timeout=30)
-            settle(child.pid, "S")
+            await child.wait_for("ready", timeout=vt_timeout(30))
+            settle(child.pid, "S", timeout=vt_timeout(30))
             observed: dict[str, bool] = {}
             real_state = child._process._child_state
 
@@ -712,7 +727,7 @@ def test_async_submit_timeout_reports_child_state_without_locks(
 
                 t_probe = threading.Thread(target=probe)
                 t_probe.start()
-                t_probe.join(timeout=5)
+                t_probe.join(timeout=vt_timeout(5))
                 observed["cv_free"] = free
                 return real_state()
 
@@ -730,11 +745,13 @@ def test_async_submit_timeout_reports_child_state_without_locks(
 
 
 @needs_proc
-def test_the_state_survives_copying_and_pickling() -> None:
+def test_the_state_survives_copying_and_pickling(
+    vt_timeout: collections.abc.Callable[[float], float],
+) -> None:
     """A worker process sends the whole message to the reporting one."""
     with spawn([sys.executable, "-c", STOPPED], rows=3, cols=12) as child:
-        child.wait_for("ready", timeout=30)
-        settle(child.pid, "T")
+        child.wait_for("ready", timeout=vt_timeout(30))
+        settle(child.pid, "T", timeout=vt_timeout(30))
         with pytest.raises(WaitTimeout) as caught:
             child.wait_for("never", timeout=0)
     error = caught.value
@@ -757,6 +774,7 @@ def test_a_recycled_process_id_is_not_described() -> None:
 @needs_proc
 def test_an_unreadable_state_leaves_the_timeout_alone(
     monkeypatch: pytest.MonkeyPatch,
+    vt_timeout: collections.abc.Callable[[float], float],
 ) -> None:
     """Running out of descriptors cannot replace the error being reported."""
 
@@ -764,7 +782,7 @@ def test_an_unreadable_state_leaves_the_timeout_alone(
         raise OSError(24, "Too many open files", str(path))
 
     with spawn([sys.executable, "-c", BLOCKED], rows=3, cols=12) as child:
-        child.wait_for("ready", timeout=30)
+        child.wait_for("ready", timeout=vt_timeout(30))
         with monkeypatch.context() as patch:
             patch.setattr(pathlib.Path, "read_bytes", refuse)
             with pytest.raises(WaitTimeout) as caught:

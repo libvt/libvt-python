@@ -69,10 +69,12 @@ Once the parser finishes a sequence in Python, the engine can take over
 again. Both paths publish the same frames, including synchronized updates
 that finish partway through a read.
 
-Each transfer copies the viewport. After a hand-back, the engine usually
-retries only if at least 64 bytes per row remain in the read. On a 24-row
-terminal that means 1,536 bytes. If the engine soon hands back another
-control, Python looks ahead by at most that many bytes for repeats.
+Each transfer copies the viewport. After Python finishes a handed-back
+sequence, the engine retries only when at least 64 bytes per row remain in
+the read. On a 24-row terminal that means 1,536 bytes. Between hand-backs,
+re-entry requires strictly more than that threshold. If the engine soon
+hands back another control, Python looks ahead by at most that many bytes
+for repeats.
 
 For example, Python can handle a series of insert-line commands in one
 pass, even when the number of lines changes. The engine can still handle

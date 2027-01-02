@@ -87,7 +87,7 @@ class Mouse:
 
     A click combines both edges under one input state. Construct it with
     a left, middle or right button (0, 1 or 2). Any other value, including
-    a boolean, raises ValueError even when tracking is off.
+    a boolean, raises ``ValueError`` even when tracking is off.
 
     Give the cell as (row, column) and optional pixels as (x, y). Pixel
     reports use the cell center when only cell dimensions are available.
