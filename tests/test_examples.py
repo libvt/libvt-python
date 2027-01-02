@@ -382,7 +382,8 @@ def test_failure_report_projects_both_screens_before_comparing() -> None:
     for side in ("old", "new"):
         wire = (
             f"\x1b[H\x1b[2J{side} public user42 key56 "
-            "\x1b[8mhidden界e\u0301\x1b[m!\r\n"
+            f"\x1b]8;id=secret{side};https://secret.invalid/{side}\x07"
+            "\x1b[8mhidden界e\u0301\x1b[m\x1b]8;;\x07!\r\n"
             "</pre><img src=x onerror=alert(1)>\u202e"
         ).encode()
         if side == "old":
@@ -395,10 +396,20 @@ def test_failure_report_projects_both_screens_before_comparing() -> None:
         *frames, scrubbers=iter([(r"user\d+", "USER")]), mask=iter([r"key\d+"])
     )
     assert "hidden" not in report
+    assert "界" not in report and "\u0301" not in report
+    assert "secretold" not in report and "secretnew" not in report
+    assert "secret.invalid" not in report
     assert "user42" not in report and "key56" not in report
+    assert (
+        'http-equiv="Content-Security-Policy" '
+        "content=\"default-src 'none'; style-src 'unsafe-inline'; "
+        "base-uri 'none'; form-action 'none'\""
+    ) in report
     for side, frame in zip(("old", "new"), frames, strict=True):
-        assert f"{side} public USER ····· " in report
+        assert f"{side} public USER ·····       \u3000 !" in report
         assert "hidden界e\u0301!" in frame.text
+    assert "cell 0,28 width=2 role=wide" in report
+    assert "cell 0,29 width=0 role=continuation" in report
     assert "&lt;/pre&gt;&lt;img" in report and "<img" not in report
     assert "\u202e" not in report
     assert "Review" in report and "before sharing" in report
@@ -414,8 +425,9 @@ def test_failure_report_rejects_oversized_viewports() -> None:
             example["failure_report"](before, after, scrubbers=(), mask=())
     dense = Terminal(rows=64, cols=64)
     dense.feed(("e" + "\u0301" * 16 + "\x1b[4095b").encode())
-    with pytest.raises(ValueError, match="code points"):
-        example["failure_report"](small, dense.frame, scrubbers=(), mask=())
+    for before, after in ((small, dense.frame), (dense.frame, small)):
+        with pytest.raises(ValueError, match="code points"):
+            example["failure_report"](before, after, scrubbers=(), mask=())
 
 
 def test_failure_report_shows_palette_changes_without_scrollback() -> None:

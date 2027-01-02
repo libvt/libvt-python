@@ -292,7 +292,7 @@ assert "job ····: failure" in report
 pathlib.Path("failure.html").write_text(report, encoding="utf-8")
 ```
 
-The example omits scrollback and hyperlink targets. It blanks concealed
+The example omits scrollback and hyperlinks. It blanks concealed
 cells, applies your substitutions, then masks matching cells on both
 screens. Use trusted regular expressions. Each viewport can contain up to
 16,384 cells and 65,536 code points.
