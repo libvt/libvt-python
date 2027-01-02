@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections.abc
 import os
 import pathlib
 import sys
@@ -223,7 +224,9 @@ print('GOT2=' + input())
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="raw POSIX PTY application")
-def test_native_line_frames_and_pointer_replies_reach_the_guest() -> None:
+def test_native_line_frames_and_pointer_replies_reach_the_guest(
+    vt_timeout: collections.abc.Callable[[float], float],
+) -> None:
     """Check the PTY bytes received by a mode-aware application after resize."""
     from libvt.backends import PosixPty
     from libvt.input import Mouse
@@ -246,18 +249,18 @@ os.write(1, b'RECEIVED ' + data.replace(b'\x1b', b'ESC') + b'\r\n')
         cols=80,
         backend=PosixPty(mode="raw"),
     ) as child:
-        child.wait_for("READY", timeout=15)
+        child.wait_for("READY", timeout=vt_timeout(15))
         child.send_line("pear")
         child.send_line("")
-        frame = child.wait_for("HEX1=0d", timeout=15)
+        frame = child.wait_for("HEX1=0d", timeout=vt_timeout(15))
         encoded = next(line[5:] for line in frame.lines if line.startswith("HEX0="))
         assert bytes.fromhex(encoded) == b"pear\r"
         child.resize(rows=6, cols=44)
         child.send_event(Mouse("click", (1, 2), "left"))
-        child.drain(timeout=15)
-        received = child.wait_for("ESC[<0;3;2MESC[<0;3;2m", timeout=15)
+        child.drain(timeout=vt_timeout(15))
+        received = child.wait_for("ESC[<0;3;2MESC[<0;3;2m", timeout=vt_timeout(15))
         assert "RECEIVED ESC[48;6;44;" in received.unwrapped_text
-        assert child.wait_exit(timeout=15) == 0
+        assert child.wait_exit(timeout=vt_timeout(15)) == 0
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="application-controlled raw PTY")
