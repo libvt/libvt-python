@@ -1168,11 +1168,12 @@ class Process(Session):
     def wait_exit(self, *, timeout: float | None = None) -> int:
         """Wait for the direct child's status independently of output EOF."""
         self._guard()
+        timed_out = False
         with self._cv:
             if not _wait_condition(
                 self._cv, lambda: self._exit_notified or self._child_error, timeout
             ):
-                pass
+                timed_out = True
             elif self._child_error:
                 raise BackendError(
                     self.backend.name, "wait_exit", self.capture()
@@ -1180,8 +1181,11 @@ class Process(Session):
             else:
                 assert self._rc is not None
                 return self._rc
-        phase = "exit"
-        raise self._timed_out(phase, timeout)
+        if timed_out:
+            phase = "exit"
+            raise self._timed_out(phase, timeout)
+        msg = "unreachable wait_exit state"
+        raise AssertionError(msg)
 
     def wait_eof(self, *, timeout: float | None = None) -> Frame:
         """Wait for the final frame on a backend that supports natural EOF."""
